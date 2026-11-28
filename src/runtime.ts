@@ -914,7 +914,7 @@ export class StrataGateRuntime {
   /** 只读已有画像；表不存在就返回 null，绝不打开可写存储。 */
   private readProfileOverview(): { snapshot: ReturnType<SqliteStorage['getProfileSnapshot']>; changes: ReturnType<SqliteStorage['getProfileChanges']> } | null {
     if (this.config.database === ':memory:' || !existsSync(this.config.database)) return null
-    const database = new DatabaseSync(this.config.database, { readOnly: true })
+    const database = new DatabaseSync(this.config.database, { readOnly: true, timeout: 5000 })
     try {
       const names = new Set((database.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('persistent_profile', 'persistent_profile_changes')").all() as Array<{ name: string }>).map((row) => row.name))
       if (!names.has('persistent_profile') || !names.has('persistent_profile_changes')) return null
@@ -4202,7 +4202,7 @@ export class StrataGateRuntime {
    */
   private readVectorSetting(key: VectorSettingKey): string | null {
     if (this.config.database === ':memory:' || !existsSync(this.config.database)) return null
-    const database = new DatabaseSync(this.config.database, { readOnly: true })
+    const database = new DatabaseSync(this.config.database, { readOnly: true, timeout: 5000 })
     try {
       const table = database.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'stratagate_dsh_settings'").get()
       if (!table) return null
@@ -4223,7 +4223,7 @@ export class StrataGateRuntime {
     // normal storage adapter first so the file gets the supported schema
     // before the settings metadata table is added.
     this.profileStore()
-    const database = new DatabaseSync(this.config.database)
+    const database = new DatabaseSync(this.config.database, { timeout: 5000 })
     try {
       database.exec('PRAGMA busy_timeout = 5000')
       database.exec(`
@@ -4239,9 +4239,16 @@ export class StrataGateRuntime {
         ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
       `)
       const now = new Date().toISOString()
-      for (const key of VECTOR_SETTING_KEYS) {
-        const value = values[key]
-        if (value !== undefined) statement.run(`vector.${key}`, value, now)
+      database.exec('BEGIN IMMEDIATE')
+      try {
+        for (const key of VECTOR_SETTING_KEYS) {
+          const value = values[key]
+          if (value !== undefined) statement.run(`vector.${key}`, value, now)
+        }
+        database.exec('COMMIT')
+      } catch (error) {
+        try { database.exec('ROLLBACK') } catch { /* preserve original write error */ }
+        throw error
       }
     } finally {
       database.close()
@@ -4251,7 +4258,7 @@ export class StrataGateRuntime {
   /** Read one scalar runtime setting from the shared settings table. */
   private readRuntimeSetting(key: string): string | null {
     if (this.config.database === ':memory:' || !existsSync(this.config.database)) return null
-    const database = new DatabaseSync(this.config.database, { readOnly: true })
+    const database = new DatabaseSync(this.config.database, { readOnly: true, timeout: 5000 })
     try {
       if (!database.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'stratagate_dsh_settings'").get()) return null
       const row = database.prepare('SELECT value FROM stratagate_dsh_settings WHERE key = ?').get(key) as { value: string } | undefined
@@ -4267,7 +4274,7 @@ export class StrataGateRuntime {
   private writeRuntimeSetting(key: string, value: string): void {
     if (this.config.database === ':memory:') return
     this.profileStore()
-    const database = new DatabaseSync(this.config.database)
+    const database = new DatabaseSync(this.config.database, { timeout: 5000 })
     try {
       database.exec('PRAGMA busy_timeout = 5000')
       database.exec(`
@@ -4291,7 +4298,7 @@ export class StrataGateRuntime {
     const remembered = this.workspaceNames.get(namespace)
     if (remembered) return remembered
     if (this.config.database === ':memory:' || !existsSync(this.config.database)) return null
-    const database = new DatabaseSync(this.config.database, { readOnly: true })
+    const database = new DatabaseSync(this.config.database, { readOnly: true, timeout: 5000 })
     try {
       if (!database.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'stratagate_dsh_workspaces'").get()) {
         return null

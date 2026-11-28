@@ -243,4 +243,13 @@ describe('durable one-time Event duplicate repair', () => {
       expect(host.memory.listEvents().filter(({ status }) => status === 'archived')).toHaveLength(1)
     } finally { await host.close() }
   })
+
+  it('configures a 5000ms busy_timeout on its SQLite connection', async () => {
+    const host = await fixture()
+    try {
+      const db = (host.journal as unknown as { database: DatabaseSync }).database
+      const row = db.prepare('PRAGMA busy_timeout').get() as { timeout?: number; busy_timeout?: number }
+      expect(row.timeout ?? row.busy_timeout).toBe(5000)
+    } finally { await host.close() }
+  })
 })

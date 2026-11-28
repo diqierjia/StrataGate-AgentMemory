@@ -130,7 +130,7 @@ export class DshMetadataStore {
         this.setSettingValue('graphPolicyMigration', '1')
       }
       this.database.exec('COMMIT')
-    } catch (error) { this.database.exec('ROLLBACK'); throw error }
+    } catch (error) { try { this.database.exec('ROLLBACK') } catch { /* preserve original error */ } throw error }
   }
 
   private settingValue(key: string): string | null {
@@ -153,7 +153,7 @@ export class DshMetadataStore {
       this.setSettingValue('graphControl', JSON.stringify(control))
       this.database.exec('COMMIT')
       return next
-    } catch (error) { this.database.exec('ROLLBACK'); throw error }
+    } catch (error) { try { this.database.exec('ROLLBACK') } catch { /* preserve original error */ } throw error }
   }
 
   /** Database-wide, durable reservation before any historical model attempt.
@@ -184,7 +184,7 @@ export class DshMetadataStore {
       this.database.exec('COMMIT')
       return permitted
     } catch (error) {
-      this.database.exec('ROLLBACK')
+      try { this.database.exec('ROLLBACK') } catch { /* preserve original error */ }
       throw error
     }
   }

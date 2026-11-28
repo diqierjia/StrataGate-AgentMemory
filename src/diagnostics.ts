@@ -148,7 +148,7 @@ export class DiagnosticsRecorder {
         db.exec('DELETE FROM stratagate_dsh_diagnostic_daily WHERE rowid NOT IN (SELECT rowid FROM stratagate_dsh_diagnostic_daily ORDER BY day DESC LIMIT 10000)')
         db.exec('COMMIT')
         this.pending = []
-      } catch (error) { db.exec('ROLLBACK'); throw error }
+      } catch (error) { try { db.exec('ROLLBACK') } catch { /* preserve original error */ } throw error }
     } catch { this.writeFailures++ /* Collection must never fail a chat or memory task. */ }
   }
 
