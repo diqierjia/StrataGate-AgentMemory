@@ -146,6 +146,8 @@ export interface MemoryCitation {
   evidenceRef: string;
   batchId: string;
   detailKind: 'eventId' | 'nodeId' | 'elementId' | 'blockId';
+  namespace?: string;
+  workspace?: string;
   level?: number;
   expanded?: boolean;
 }

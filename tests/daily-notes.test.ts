@@ -1,6 +1,7 @@
 import { mkdtemp, readFile, rm, mkdir, writeFile, readdir } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { createHash } from 'node:crypto'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import LlmRuntime from '@deepseek-ai/dsh-llm'
@@ -33,7 +34,41 @@ describe('daily Markdown storage', () => {
     expect(await readFile(`${path}.bak`, 'utf8')).not.toContain('## C')
     expect(await readdir(notes.directory(ns))).toEqual(expect.arrayContaining([`${date}.md`, `${date}.md.bak`]))
     expect((await readdir(notes.directory(ns))).length).toBe(2)
-    expect((await notes.read('other')).dates).toEqual([])
+    expect((await notes.read('other')).dates).toEqual([{ date, titles: ['A', 'B', 'C'] }])
+  })
+  it('migrates all legacy dates once without losing colliding titles or originals', async () => {
+    const { root, notes } = await fixture()
+    const legacy = (name: string) => join(root, 'daily', `ns-${createHash('sha256').update(name).digest('hex')}`)
+    const first = legacy('workspace-a'), second = legacy('workspace-b')
+    await mkdir(first, { recursive: true }); await mkdir(second, { recursive: true })
+    const a = '# 2026-10-28\n\n## Same\nworkspace A original\n'
+    const b = '# 2026-10-28\n\n## Same\nworkspace B original\n'
+    await writeFile(join(first, '2026-10-28.md'), a)
+    await writeFile(join(second, '2026-10-28.md'), b)
+    await writeFile(join(first, '2026-10-01.md'), '# 2026-10-01\n\n## Older\nkeep me\n')
+    const [one, two] = await Promise.all([notes.read('a', { date: '2026-10-28' }), notes.read('b', { date: '2026-10-28' })])
+    expect(one.content).toBe(two.content)
+    expect(one.content).toContain(a); expect(one.content).toContain(b)
+    expect(await readFile(join(first, '2026-10-28.md'), 'utf8')).toBe(a)
+    expect((await notes.dates('any'))).toEqual(['2026-10-28', '2026-10-01'])
+    expect((await notes.snapshot('other', 'Project B'))).toContain('Current workspace: Project B')
+    await notes.write('other', { date: '2026-10-28', title: 'Same', old_text: 'workspace B original', content: 'workspace B updated' })
+    expect((await notes.read('a', { date: '2026-10-28' })).content).toContain('workspace B updated')
+    expect((await notes.read('a', { date: '2026-10-28' })).content!.match(/workspace A original/g)).toHaveLength(1)
+  })
+  it('resumes an interrupted migration after publishing without duplicating the legacy text', async () => {
+    const { root, notes } = await fixture()
+    const source = `ns-${createHash('sha256').update('old').digest('hex')}`
+    const state = join(root, 'daily', '.global-migration')
+    const old = join(root, 'daily', source)
+    const name = '2026-10-28.md'
+    await mkdir(state, { recursive: true }); await mkdir(old, { recursive: true }); await mkdir(notes.directory(''), { recursive: true })
+    const before = '# existing\n'; const after = `${before}\n## old\nlegacy\n`
+    await writeFile(join(old, name), '## old\nlegacy\n')
+    await writeFile(join(notes.directory(''), name), after)
+    await writeFile(join(state, `${source}-${name}.json`), JSON.stringify({ before, after }))
+    expect((await notes.read('any', { date: '2026-10-28' })).content).toBe(after)
+    expect((await notes.read('again', { date: '2026-10-28' })).content).toBe(after)
   })
   it('rejects duplicates with current item text; unique replacement and deletion retain a backup', async () => {
     const { notes } = await fixture(); const args = { date: '2026-10-28', title: '修复', content: '当前：等待\n原因：失败' }
@@ -144,13 +179,13 @@ describe('daily DSH integration', () => {
       expect(ctx.tools.get('memory_remember')!.description.includes('正在推进的工作进展')).toBe(enabled)
       expect(Boolean(ctx.tools.get('memory_daily_write'))).toBe(enabled)
       expect(Boolean(ctx.tools.get('memory_daily_read'))).toBe(enabled)
-      expect(prompt.contexts.some(context => context.name === 'stratagate:daily-notes')).toBe(false)
+      expect(prompt.contexts.some(context => context.name === 'stratagate:daily-notes')).toBe(enabled)
       if (!enabled) return
       expect(protocol).toContain('Notes from the 7 most recent dates')
       const execute = (name: string, args: object) => ctx.tools.get(name)!.execute(args as never, { agent, callId: 'daily-call' } as never)
       await execute('memory_daily_write', { date: '2026-10-28', title: 'A', content: '当前：原始' })
       // Empty first snapshot is fixed too.
-      expect((await assemble(agent)).contexts.some(context => context.name === 'stratagate:daily-notes')).toBe(false)
+      expect((await assemble(agent)).contexts.find(context => context.name === 'stratagate:daily-notes')!.text).toContain('No daily notes yet')
       for (let d = 1; d <= 8; d++) await execute('memory_daily_write', { date: `2026-10-${String(d).padStart(2, '0')}`, title: 'A', content: 'earlier progress' })
       const other = { session: makeSession('daily-2') } as Agent
       const context = (await assemble(other)).contexts.find(context => context.name === 'stratagate:daily-notes')!.text
