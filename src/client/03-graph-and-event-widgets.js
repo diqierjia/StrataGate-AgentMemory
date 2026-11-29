@@ -121,10 +121,7 @@
     }
 
     function workspaceProjectKey(path) {
-      let canonical = String(path || '').replaceAll('\\', '/').toLowerCase()
-      if (/^[a-z]:\/+$/.test(canonical)) canonical = canonical.slice(0, 2) + '/'
-      else if (/^\/+$/.test(canonical)) canonical = '/'
-      else canonical = canonical.replace(/\/+$/, '')
+      const canonical = String(path || '').replaceAll('\\', '/').toLowerCase()
       if (!canonical || !globalThis.crypto?.subtle) return Promise.resolve('')
       return globalThis.crypto.subtle.digest('SHA-256', new TextEncoder().encode(canonical)).then((digest) =>
         Array.from(new Uint8Array(digest).slice(0, 10), (byte) => byte.toString(16).padStart(2, '0')).join(''))
