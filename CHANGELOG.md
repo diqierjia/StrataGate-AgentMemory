@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.80
+
+- 修复长期记忆「时间线」遗漏目录中可见 `agentEvents` 的问题：在启用 Agent 记忆权重时，时间线分页、筛选、搜索与 `dashboard` 时间线视图统一纳入可见 `agentEvents`，关闭权重时继续隐藏。
+- 事件详情关联列表（`eventRelatedSummaries`）在启用 Agent 记忆权重时同步支持解析关联的未遗忘 `agentEvents`，并补充目录、时间线与 SQLite 持久化读取一致性回归测试。
+
 ## 0.3.79
 
 - 加固 SQLite 并发超时与事务安全：为 `EventDuplicateMaintenance` 读写连接及运行时设置查询补齐 `timeout: 5000` / `PRAGMA busy_timeout = 5000`，将 `writeVectorSettings` 多键写入收口进 `BEGIN IMMEDIATE` / `COMMIT` 原子事务，并为 `metadata.ts` 与 `diagnostics.ts` 的 `ROLLBACK` 补充异常保护，降低长周期大数据量写入锁竞争风险。
