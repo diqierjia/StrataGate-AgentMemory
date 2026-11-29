@@ -411,7 +411,7 @@ describe('DSH plugin composition', () => {
         expect(tool.description, tool.name).toMatch(/^This tool is provided by the StrataGate plugin\./)
       }
       const eventSearch = tools.find(({ name }) => name === 'memory_search_events')
-      expect(eventSearch?.description).toContain('This tool is provided by the StrataGate plugin. Search durable Event memories for past facts, decisions, plans, changes, preferences, outcomes, and timing. Use a focused query with the most distinctive known names, entities, versions, tools, decisions, or outcomes. Results are compact candidates; rankScore reflects retrieval order only, not confidence or factual accuracy. Expand a relevant Event when its compact fields are not enough to verify the needed detail. Optionally pass topic_id to search within a navigated topic; query may be empty to browse its events, offset continues pagination, and temporalIntent first/latest controls chronology.')
+      expect(eventSearch?.description).toContain('across workspaces by default')
       for (const name of ['memory_search_events', 'memory_search_graph', 'memory_search_raw']) {
         const description = tools.find((tool) => tool.name === name)?.description
         expect(description).toContain('retrievalStatus and retrievalHint')
@@ -427,6 +427,8 @@ describe('DSH plugin composition', () => {
           temporalIntent: { type: 'string', enum: ['first', 'latest'] },
           eventType: { type: 'string' },
           participants: { type: 'array', items: { type: 'string' } },
+          scope: { type: 'string', enum: ['all', 'current'] },
+          workspace: { type: 'string', description: '工作区名称或 namespace。' },
         },
         required: ['query'],
       })
@@ -594,9 +596,9 @@ Memory writing:
         agent, callId: 'recall-custom-title',
       } as never) as unknown as { batchId: string }
       expect(recalled).toMatchObject({
-        results: expect.arrayContaining([expect.objectContaining({
+        groups: expect.arrayContaining([expect.objectContaining({ items: expect.arrayContaining([expect.objectContaining({
           id: remembered.eventId, title: '包管理器首选 pnpm', summary: '用户偏好 pnpm 作为包管理器。',
-        })]),
+        })]) })]),
       })
       await recordUse!.execute({ batch_id: recalled.batchId, evidence_refs: [] }, {
         agent, callId: 'close-custom-title-recall',

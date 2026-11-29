@@ -5113,7 +5113,7 @@ window.__ModuleLoader__.load({
       }
       return items
     }
-    function DailyNotesPage({ namespace, usePluginSettings, setDailyInjectionDays }) {
+    function DailyNotesPage({ usePluginSettings, setDailyInjectionDays }) {
       const [index, setIndex] = React.useState(null)
       const [indexLoading, setIndexLoading] = React.useState(true)
       const [indexError, setIndexError] = React.useState('')
@@ -5133,22 +5133,21 @@ window.__ModuleLoader__.load({
       React.useEffect(() => {
         const abort = new AbortController()
         setIndexLoading(true); setIndexError(''); setOpenDay(false)
-        if (!namespace) { setIndex(null); setSelected(''); setIndexLoading(false); return () => abort.abort() }
-        void api('daily', { namespace }, { signal: abort.signal }).then(data => {
+        void api('daily', {}, { signal: abort.signal }).then(data => {
           if (abort.signal.aborted) return
           setDaysOverride(null)
           setIndex(data); setSelected(current => data.dates.includes(current) ? current : data.injectedDates[0] || data.dates[0] || '')
         }).catch(error => { if (!abort.signal.aborted) setIndexError(String(error.message || error)) }).finally(() => { if (!abort.signal.aborted) setIndexLoading(false) })
         return () => abort.abort()
-      }, [namespace, revision])
+      }, [revision])
       React.useEffect(() => {
         const abort = new AbortController()
         setNote({ loading: Boolean(selected), date: selected, markdown: '', error: '' })
-        if (selected) void api('daily/note', { namespace, date: selected }, { signal: abort.signal }).then(data => {
+        if (selected) void api('daily/note', { date: selected }, { signal: abort.signal }).then(data => {
           if (!abort.signal.aborted) setNote({ loading: false, date: selected, markdown: data.markdown, error: '' })
         }).catch(error => { if (!abort.signal.aborted) setNote({ loading: false, date: selected, markdown: '', error: String(error.message || error) }) })
         return () => abort.abort()
-      }, [namespace, selected, noteRevision])
+      }, [selected, noteRevision])
       React.useEffect(() => {
         if (Number.isInteger(liveInjectionDays)) setDaysOverride(null)
       }, [liveInjectionDays])
@@ -5165,10 +5164,10 @@ window.__ModuleLoader__.load({
         let active = true
         const controller = new AbortController()
         const wanted = dates.slice(0, 14).filter(date => !(date in digests))
-        if (!wanted.length || indexError || !namespace) return () => controller.abort()
+        if (!wanted.length || indexError) return () => controller.abort()
         void Promise.all(wanted.map(async date => {
           try {
-            const value = await api('daily/note', { namespace, date }, { signal: controller.signal })
+            const value = await api('daily/note', { date }, { signal: controller.signal })
             return [date, dailyNoteDigest(value?.markdown)]
           } catch { return [date, null] }
         })).then(entries => {
@@ -5180,7 +5179,7 @@ window.__ModuleLoader__.load({
           })
         })
         return () => { active = false; controller.abort() }
-      }, [namespace, indexError, dates.join(',')])
+      }, [indexError, dates.join(',')])
       const stepDays = async (delta) => {
         if (!setDailyInjectionDays || daySaving) return
         const next = Math.min(30, Math.max(1, injectionDays + delta))
@@ -5261,7 +5260,7 @@ window.__ModuleLoader__.load({
       return h('div', { className: 'sg-daily' },
         h('div', { className: 'sg-pg-head' },
           h('div', { className: 'sg-pg-title' }, h('i', { className: 'sg-sw sand', 'aria-hidden': 'true' }), h('h2', null, '短期记忆')),
-          h('span', { className: 'sg-pg-tag' }, enabled ? '新会话带入最近 ' + injectionDays + ' 个有笔记日期' : '已暂停注入'),
+          h('span', { className: 'sg-pg-tag' }, enabled ? '跨工作区共享 · 新会话带入最近 ' + injectionDays + ' 个有笔记日期' : '跨工作区共享 · 已暂停注入'),
           setDailyInjectionDays ? h('span', { className: 'sg-pg-end' },
             h('span', { className: 'sg-stp-label' }, '带入'),
             h('span', { className: 'sg-stp', role: 'group', 'aria-label': '带入新会话的天数' },
@@ -8332,7 +8331,7 @@ window.__ModuleLoader__.load({
       else if (section === 'overview' && view.name === 'root') content = h(OverviewPage, { key: namespace, selected: overviewSelected, loading, onOpenSection: goSection,
         dreaming: selected && namespace ? h(DreamingPanel, { key: namespace, namespace, active: true, available: true, onDirectoryChanged: refreshDirectory, onOpenDreamingSession }) : null })
       else if (section === 'profile' && view.name === 'root') content = h(ProfilePage)
-      else if (section === 'daily' && view.name === 'root') content = h(DailyNotesPage, { key: namespace, namespace, usePluginSettings, setDailyInjectionDays })
+      else if (section === 'daily' && view.name === 'root') content = h(DailyNotesPage, { usePluginSettings, setDailyInjectionDays })
       else if (!selected && section !== 'more') content = h(Empty, { title: '还没有记忆', copy: '完成一些 DSH 对话后，会话记忆和长期记忆会出现在这里。' })
       else if (view.name === 'event') content = h(EventDetail, {
         event: view.item,

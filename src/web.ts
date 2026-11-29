@@ -2200,12 +2200,21 @@ export async function handleAdminRequest(runtime: StrataGateRuntime, req: WebReq
       sendJson(res, 200, { kind, models })
     } else if (['/api/stratagate/daily', '/api/stratagate/daily/note', '/api/stratagate/daily/open-directory'].includes(path)) {
       const namespace = url.searchParams.get('namespace')?.trim() ?? ''
-      if (!namespace) throw new AdminHttpError(400, 'namespace is required')
       if (path.endsWith('/open-directory')) {
         if (req.method !== 'POST') throw new AdminHttpError(405, 'Daily directory open requires POST')
         sendJson(res, 200, await runtime.adminOpenDailyDirectory(namespace, AbortSignal.timeout(15_000)))
+      } else if (req.method === 'POST' || req.method === 'PATCH') {
+        const body = await jsonBody(req, 'Daily note', 1024 * 1024)
+        if (typeof body.title !== 'string' || typeof body.content !== 'string' || (body.date !== undefined && typeof body.date !== 'string') || (body.old_text !== undefined && typeof body.old_text !== 'string')) throw new AdminHttpError(400, 'date、title、content 或 old_text 格式无效')
+        try {
+          const result = await runtime.dailyNotes.write(namespace, { title: body.title, content: body.content, ...(typeof body.date === 'string' ? { date: body.date } : {}), ...(typeof body.old_text === 'string' ? { old_text: body.old_text } : {}) })
+          sendJson(res, 200, { scope: 'global', ...result })
+        } catch (error) {
+          if (error instanceof TypeError) throw new AdminHttpError(400, error.message)
+          throw new AdminHttpError(409, error instanceof Error ? error.message : String(error))
+        }
       } else {
-        if (req.method !== 'GET') throw new AdminHttpError(405, 'Daily notes are read-only and require GET')
+        if (req.method !== 'GET') throw new AdminHttpError(405, 'Daily notes require GET, POST or PATCH')
         if (path.endsWith('/note')) {
           const date = url.searchParams.get('date') ?? ''
           try { validDate(date) } catch { throw new AdminHttpError(400, 'date 必须是有效的 YYYY-MM-DD') }

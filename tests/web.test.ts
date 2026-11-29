@@ -1738,8 +1738,18 @@ describe('read-only daily-note admin routes', () => {
       for (const date of result.body.injectedDates) expect(snapshot).toContain('# ' + date)
       expect(snapshot).not.toContain('2020-01-01')
       expect(await request('/api/stratagate/daily/note?namespace=n&date=2026-10-28', 'GET', runtime)).toMatchObject({ status: 200, body: { date: '2026-10-28', markdown: '# 2026-10-28\n\n## A\n当前：验证 `src/client.js`\n' } })
-      expect((await request('/api/stratagate/daily?namespace=other', 'GET', runtime)).body.dates).toEqual([])
+      expect((await request('/api/stratagate/daily?namespace=other', 'GET', runtime)).body).toMatchObject({ scope: 'global', dates: result.body.dates })
+      expect((await request('/api/stratagate/daily', 'GET', runtime)).body.dates).toEqual(result.body.dates)
     }, enabled)
+  })
+  it('writes and edits one global note regardless of namespace', async () => {
+    await fixture(async runtime => {
+      const created = await request('/api/stratagate/daily', 'POST', runtime, { date: '2026-10-28', title: 'work', content: 'Project A progress' })
+      expect(created).toMatchObject({ status: 200, body: { scope: 'global', date: '2026-10-28', operation: '新增' } })
+      const updated = await request('/api/stratagate/daily/note?namespace=other', 'PATCH', runtime, { date: '2026-10-28', title: 'work', old_text: 'Project A progress', content: 'Project A done' })
+      expect(updated).toMatchObject({ status: 200, body: { scope: 'global', operation: '修改' } })
+      expect(await request('/api/stratagate/daily/note?date=2026-10-28', 'GET', runtime)).toMatchObject({ status: 200, body: { scope: 'global', markdown: '# 2026-10-28\n\n## work\nProject A done\n' } })
+    })
   })
   it('applies live daily-note edits without remounting and invalidates cached snapshots', async () => {
     await fixture(async runtime => {
@@ -1764,8 +1774,8 @@ describe('read-only daily-note admin routes', () => {
     await fixture(async runtime => {
       for (const date of ['', '2026-02-30', '../secret', '2026-1-1']) expect((await request('/api/stratagate/daily/note?namespace=n&date=' + encodeURIComponent(date), 'GET', runtime)).status).toBe(400)
       expect((await request('/api/stratagate/daily/note?namespace=n&date=2026-10-28', 'GET', runtime)).status).toBe(404)
-      expect((await request('/api/stratagate/daily', 'GET', runtime)).status).toBe(400)
-      for (const path of ['daily', 'daily/note?date=2026-10-28']) expect((await request('/api/stratagate/' + path + (path.includes('?') ? '&' : '?') + 'namespace=n', 'POST', runtime)).status).toBe(405)
+      expect((await request('/api/stratagate/daily', 'GET', runtime)).status).toBe(200)
+      expect((await request('/api/stratagate/daily', 'DELETE', runtime)).status).toBe(405)
       await mkdir(join(runtime.dailyNotes.directory('n'), '2026-10-28.md'), { recursive: true })
       const failed = await request('/api/stratagate/daily/note?namespace=n&date=2026-10-28', 'GET', runtime)
       expect(failed.status).toBe(500); expect(failed.body.error).toBeTruthy(); expect(failed.body).not.toHaveProperty('markdown')

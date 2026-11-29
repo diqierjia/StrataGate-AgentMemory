@@ -37,8 +37,9 @@ interface TopicPage {
 interface EventBatch {
   batchId: string
   evidenceRefs: string[]
-  results: Array<{ id: string }>
+  groups: Array<{ items: Array<{ id: string }> }>
 }
+const eventItems = (batch: EventBatch) => batch.groups.flatMap(group => group.items)
 
 interface TopicEventBatch extends EventBatch {
   totalSourceEvents: number | null
@@ -369,7 +370,7 @@ describe('memory topic runtime boundaries', () => {
         for (const spy of modelSpies) expect(spy).not.toHaveBeenCalled()
       }
       const before = version()
-      expect(await runtime.buildMemoryDirectory(makeSession('unknown-directory'))).toBe('')
+      expect(await runtime.buildMemoryDirectory(makeSession('unknown-directory'))).toContain('其他有记忆的工作区')
       expect(version()).toEqual(before)
       // A pre-topic namespace stays pre-topic: reading must not persist bootstrap/migration state.
       removeLegacyTopicState(database, namespace)
@@ -400,7 +401,7 @@ describe('memory topic runtime boundaries', () => {
       const topic = topics.find((item) => item.title === '部署与迁移')!
       const before = (await runtime.adminSnapshot(namespace))!
       const batch = await runtime.searchEvents(session, 'pnpm', { topicId: topic.id }) as EventBatch
-      expect(new Set(batch.results.map(({ id }) => id))).toEqual(new Set(['event-pnpm', 'event-migration']))
+      expect(new Set(eventItems(batch).map(({ id }) => id))).toEqual(new Set(['event-pnpm', 'event-migration']))
       expect(batch.evidenceRefs.every((ref) => ref.startsWith('event:'))).toBe(true)
       expect(batch.evidenceRefs).not.toContain(`topic:${topic.id}`)
       await expect(runtime.recordUse(session, 'premature', batch.evidenceRefs, batch.batchId)).rejects.toThrow()
@@ -476,8 +477,9 @@ describe('memory topic runtime boundaries', () => {
       expect(await runtime.buildMemoryDirectory(first)).toContain('甲项目主题')
       expect(await runtime.buildMemoryDirectory(second)).not.toContain('甲项目主题')
       expect(JSON.stringify(await runtime.listTopics(second))).toContain('乙项目主题')
-      await expect(runtime.expandTopic(second, firstTopics[0]!.id)).rejects.toThrow()
-      await expect(runtime.searchEvents(second, '项目', { topicId: firstTopics[0]!.id })).rejects.toThrow()
+      expect(await runtime.expandTopic(second, firstTopics[0]!.id)).toMatchObject({ namespace: firstNamespace })
+      const crossTopic = await runtime.searchEvents(second, '项目', { topicId: firstTopics[0]!.id, scope: 'current' }) as EventBatch
+      expect(eventItems(crossTopic).map(event => event.id)).toContain('same-id')
     } finally {
       await runtime.close()
       await rm(directory, { recursive: true, force: true })
@@ -533,20 +535,20 @@ describe('memory topic runtime boundaries', () => {
       const [topic] = await seed(database, namespace, events)
       const first = await runtime.searchEvents(session, '', { topicId: topic!.id, offset: 0, limit: 20 }) as TopicEventBatch
       expect(first).toMatchObject({ totalSourceEvents: 25, offset: 0, nextOffset: 20 })
-      expect(first.results).toHaveLength(20)
+      expect(eventItems(first)).toHaveLength(20)
       const secondBefore = await runtime.searchEvents(session, '', { topicId: topic!.id, offset: 20, limit: 20 }) as TopicEventBatch
       expect(secondBefore).toMatchObject({ totalSourceEvents: 25, offset: 20, nextOffset: null })
-      expect(secondBefore.results).toHaveLength(5)
-      expect(new Set([...first.results, ...secondBefore.results].map(({ id }) => id)).size).toBe(25)
+      expect(eventItems(secondBefore)).toHaveLength(5)
+      expect(new Set([...eventItems(first), ...eventItems(secondBefore)].map(({ id }) => id)).size).toBe(25)
       await runtime.assess(session, {
         verdict: 'sufficient', evidence_refs: [first.evidenceRefs[0]!],
         fit: '采用这一原始事件。', missing: '', next_strategy: 'answer',
       }, first.batchId)
       await runtime.recordUse(session, 'first-page-adoption', [first.evidenceRefs[0]!], first.batchId)
       const secondAfter = await runtime.searchEvents(session, '', { topicId: topic!.id, offset: 20, limit: 20 }) as TopicEventBatch
-      expect(secondAfter.results.map(({ id }) => id)).toEqual(secondBefore.results.map(({ id }) => id))
+      expect(eventItems(secondAfter).map(({ id }) => id)).toEqual(eventItems(secondBefore).map(({ id }) => id))
       const firstAfter = await runtime.searchEvents(session, '', { topicId: topic!.id, offset: 0, limit: 20 }) as TopicEventBatch
-      expect(firstAfter.results.map(({ id }) => id)).toEqual(first.results.map(({ id }) => id))
+      expect(eventItems(firstAfter).map(({ id }) => id)).toEqual(eventItems(first).map(({ id }) => id))
     } finally {
       await runtime.close()
       await rm(directory, { recursive: true, force: true })
@@ -677,7 +679,7 @@ describe('memory topic runtime boundaries', () => {
       expect(page.topics).toEqual([expect.objectContaining({ isFallback: true, sourceEventCount: 1 })])
       expect(await runtime.buildMemoryDirectory(session)).toContain('pnpm 部署决定')
       const batch = await runtime.searchEvents(session, 'pnpm') as EventBatch
-      expect(batch.results.map(({ id }) => id)).toEqual(['event-pnpm'])
+      expect(eventItems(batch).map(({ id }) => id)).toEqual(['event-pnpm'])
       expect(adoption(await runtime.adminSnapshot(namespace))).toEqual(before)
       expect(topicCalls).not.toHaveBeenCalled()
     } finally {
@@ -1239,7 +1241,7 @@ describe('memory topic runtime boundaries', () => {
       expect(JSON.stringify(await runtime.listTopics(session))).not.toContain('海棠')
       const before = adoption(await runtime.adminSnapshot(namespace))
       const batch = await runtime.searchEvents(session, '普通资料') as EventBatch
-      expect(batch.results.map(({ id }) => id)).toEqual(['public'])
+      expect(eventItems(batch).map(({ id }) => id)).toEqual(['public'])
       expect(adoption(await runtime.adminSnapshot(namespace))).toEqual(before)
       ready = true
       await worker.runBackgroundNamespace(namespace)
@@ -1252,7 +1254,7 @@ describe('memory topic runtime boundaries', () => {
       expect(topicProjector).toHaveBeenCalledTimes(2)
       expect(errors.length).toBeGreaterThanOrEqual(1)
       ready = false
-      expect((await runtime.searchEvents(session, '普通资料') as EventBatch).results.map(({ id }) => id)).toEqual(['public'])
+      expect(eventItems(await runtime.searchEvents(session, '普通资料') as EventBatch).map(({ id }) => id)).toEqual(['public'])
     } finally {
       settle({ topics: [] })
       await running?.catch(() => {})

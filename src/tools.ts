@@ -27,10 +27,11 @@ function sessionOf(exec: ToolRunContext): Session {
 export function registerMemoryTools(ctx: Context, runtime: StrataGateRuntime): void {
   ctx.tools.register(defineTool({
     name: 'memory_search_experiences',
-    description: 'This tool is provided by the StrataGate plugin. 在当前记忆空间查找从历史整理出的故障排查方法、可复用经验及其来源。先核对经验的适用条件，把它作为参考资料。',
-    parameters: { query: { type: 'string', required: true }, limit: { type: 'integer' }, offset: { type: 'integer' } },
+    description: 'This tool is provided by the StrataGate plugin. 跨工作区查找故障排查方法、可复用经验及其来源，结果按工作区分组；先核对适用条件。',
+    parameters: { query: { type: 'string', required: true }, limit: { type: 'integer' }, offset: { type: 'integer' },
+      scope: { type: 'string', enum: ['all', 'current'] as const }, workspace: { type: 'string', description: '工作区名称或 namespace。' } },
     output: jsonOutput,
-    execute: async (args, exec) => runtime.searchExperiences(sessionOf(exec), args.query, args.limit, args.offset) as never,
+    execute: async (args, exec) => runtime.searchExperiences(sessionOf(exec), args.query, args.limit, args.offset, { scope: args.scope, workspace: args.workspace }) as never,
   }))
 
   ctx.tools.register(defineTool({
@@ -95,12 +96,14 @@ export function registerMemoryTools(ctx: Context, runtime: StrataGateRuntime): v
 
   ctx.tools.register(defineTool({
     name: 'memory_list_topics',
-    description: 'This tool is provided by the StrataGate plugin. 浏览当前记忆空间的主题目录。可按分类分页，或用 query 查主题名称及简介。未整理的事件也有入口。目录仅供导航，不创建证据批次，不强化记忆；需要主题脉络时调用 memory_expand_topic；需要事实证据可直接 memory_search_events(topic_id)，并评估来源事件。',
+    description: 'This tool is provided by the StrataGate plugin. 浏览主题目录，默认当前工作区；scope=all 或 workspace 可切换。目录仅供导航，不创建证据批次；需要事实证据可调用 memory_search_events(topic_id)。',
     parameters: {
       query: { type: 'string', description: '可选的主题关键词；省略时浏览完整目录。' },
       category: { type: 'string', enum: ['preferences', 'decisions', 'work', 'relationships', 'other'] as const },
       offset: { type: 'integer', description: '从第几项开始，使用返回的 nextOffset 继续。' },
       limit: { type: 'integer', description: '每页 1-20 项，默认 12 项。' },
+      scope: { type: 'string', enum: ['all', 'current'] as const },
+      workspace: { type: 'string', description: '工作区名称或 namespace。' },
     },
     output: jsonOutput,
     execute: async (args, exec) => runtime.listTopics(sessionOf(exec), args) as never,
@@ -109,14 +112,14 @@ export function registerMemoryTools(ctx: Context, runtime: StrataGateRuntime): v
   ctx.tools.register(defineTool({
     name: 'memory_expand_topic',
     description: 'This tool is provided by the StrataGate plugin. 展开一个记忆主题，查看有事件来源的历史、决定、变化和待确认事项；返回覆盖范围及省略数量。概览用于导航，不是事实证据，也不创建证据批次。使用 memory_search_events 的 topic_id 检索真实来源，再按既有评估与采用流程使用。概览尚未生成或已失效时，仍可通过关联事件继续检索。',
-    parameters: { id: { type: 'string', required: true, description: '目录返回的主题 ID。' } },
+    parameters: { id: { type: 'string', required: true, description: '目录返回的主题 ID。' }, workspace: { type: 'string' } },
     output: jsonOutput,
-    execute: async (args, exec) => runtime.expandTopic(sessionOf(exec), args.id) as never,
+    execute: async (args, exec) => runtime.expandTopic(sessionOf(exec), args.id, args.workspace) as never,
   }))
 
   ctx.tools.register(defineTool({
     name: 'memory_search_events',
-    description: 'This tool is provided by the StrataGate plugin. Search durable Event memories for past facts, decisions, plans, changes, preferences, outcomes, and timing. Use a focused query with the most distinctive known names, entities, versions, tools, decisions, or outcomes. Results are compact candidates; rankScore reflects retrieval order only, not confidence or factual accuracy. Expand a relevant Event when its compact fields are not enough to verify the needed detail. Optionally pass topic_id to search within a navigated topic; query may be empty to browse its events, offset continues pagination, and temporalIntent first/latest controls chronology.' + SEARCH_RESULT_GUIDANCE,
+    description: 'This tool is provided by the StrataGate plugin. Search durable Event memories across workspaces by default; results are grouped by workspace. Use scope=current or workspace to narrow. rankScore is ranking only. Pass topic_id to search a topic; query may be empty and offset continues pagination.' + SEARCH_RESULT_GUIDANCE,
     parameters: {
       query: { type: 'string', required: true, description: 'A focused query for the target historical memory. Prefer explicit names, entities, versions, tools, decisions, or outcomes over vague references. May be empty when browsing a supplied topic_id.' },
       topic_id: { type: 'string', description: '目录中的主题 ID；限定真实来源事件，空 query 可浏览。' },
@@ -125,6 +128,8 @@ export function registerMemoryTools(ctx: Context, runtime: StrataGateRuntime): v
       temporalIntent: { type: 'string', enum: ['first', 'latest'] as const },
       eventType: { type: 'string' },
       participants: { type: 'array', items: { type: 'string' } },
+      scope: { type: 'string', enum: ['all', 'current'] as const },
+      workspace: { type: 'string', description: '工作区名称或 namespace。' },
     },
     output: jsonOutput,
     execute: async (args, exec) => runtime.searchEvents(sessionOf(exec), args.query, {
@@ -134,33 +139,38 @@ export function registerMemoryTools(ctx: Context, runtime: StrataGateRuntime): v
       ...(args.temporalIntent ? { temporalIntent: args.temporalIntent } : {}),
       ...(args.eventType ? { eventType: args.eventType } : {}),
       ...(args.participants ? { participants: args.participants } : {}),
+      ...(args.scope ? { scope: args.scope } : {}),
+      ...(args.workspace ? { workspace: args.workspace } : {}),
     }) as never,
   }))
 
   const graphDefinitions = [defineTool({
     name: 'memory_search_graph',
-    description: 'This tool is provided by the StrataGate plugin. Search the Event-backed Knowledge Graph for current state and query-relevant history. Results explicitly label current, historical, or both; historical matches never imply current truth, disputed records remain marked, and Event evidence is bounded to the match. Endpoint names and aliases can match relations, while relation text alone is ranking context. rankScore is ranking-only, never confidence or factual accuracy.' + SEARCH_RESULT_GUIDANCE,
+    description: 'This tool is provided by the StrataGate plugin. Search the Event-backed Knowledge Graph across workspaces by default; results are grouped by workspace. Use scope=current or workspace to narrow. Results distinguish current and historical information; rankScore is ranking only.' + SEARCH_RESULT_GUIDANCE,
     parameters: {
       query: { type: 'string', required: true },
       limit: { type: 'integer', description: 'Maximum results, 1-20.' },
+      scope: { type: 'string', enum: ['all', 'current'] as const },
+      workspace: { type: 'string', description: '工作区名称或 namespace。' },
     },
     output: jsonOutput,
-    execute: async (args, exec) => runtime.searchGraph(sessionOf(exec), args.query, args.limit ?? 8) as never,
+    execute: async (args, exec) => runtime.searchGraph(sessionOf(exec), args.query, args.limit ?? 8, { scope: args.scope, workspace: args.workspace }) as never,
   }), defineTool({
     name: 'memory_expand_graph_node',
     description: 'This tool is provided by the StrataGate plugin. Expand one Knowledge Graph node through the same Event-authoritative view as search: dynamic current state, marked disputed records, retrievable history, and bounded supporting Event evidence. Forgotten or archived Event provenance is never exposed.',
-    parameters: { id: { type: 'string', required: true } },
+    parameters: { id: { type: 'string', required: true }, workspace: { type: 'string' } },
     output: jsonOutput,
-    execute: async (args, exec) => runtime.expandGraphNode(sessionOf(exec), args.id) as never,
+    execute: async (args, exec) => runtime.expandGraphNode(sessionOf(exec), args.id, args.workspace) as never,
   }), defineTool({
     name: 'memory_expand_element',
     description: 'This tool is provided by the StrataGate plugin. Expand an Element card, optionally as it was at an ISO date. The result is a new evidence batch and must be assessed.',
     parameters: {
+      workspace: { type: 'string', description: '工作区名称或 namespace。' },
       id: { type: 'string', required: true },
       at: { type: 'string' },
     },
     output: jsonOutput,
-    execute: async (args, exec) => runtime.expandElement(sessionOf(exec), args.id, args.at) as never,
+    execute: async (args, exec) => runtime.expandElement(sessionOf(exec), args.id, args.at, args.workspace) as never,
   })]
   let graphDisposers: Array<() => void> = []
   let syncAssessmentTool = () => {}
@@ -177,21 +187,23 @@ export function registerMemoryTools(ctx: Context, runtime: StrataGateRuntime): v
 
   ctx.tools.register(defineTool({
     name: 'memory_search_raw',
-    description: 'This tool is provided by the StrataGate plugin. Search archived messages when summarized memories are insufficient. Returns compact raw hits (message id, blockId, excerpt, role, and time); use memory_expand_block with blockId for complete source details. By default searches the whole current namespace; use scope=session for the active thread. Returns evidence refs and batchId for assessment.' + SEARCH_RESULT_GUIDANCE,
+    description: 'This tool is provided by the StrataGate plugin. Search archived messages across workspaces by default; results are grouped by workspace. Use scope=current or session, or workspace to narrow. Use memory_expand_block with blockId for complete source details. Returns evidence refs and batchId for assessment.' + SEARCH_RESULT_GUIDANCE,
     parameters: {
       query: { type: 'string', required: true },
       limit: { type: 'integer' },
-      scope: { type: 'string', enum: ['namespace', 'session'] as const, description: 'Search range. Defaults to namespace for compatibility with historical raw search behavior.' },
+      scope: { type: 'string', enum: ['all', 'current', 'namespace', 'session'] as const, description: 'Defaults to all; namespace is an alias for current.' },
+      workspace: { type: 'string', description: '工作区名称或 namespace。' },
     },
     output: jsonOutput,
-    execute: async (args, exec) => runtime.searchRaw(sessionOf(exec), args.query, args.limit, args.scope) as never,
+    execute: async (args, exec) => runtime.searchRaw(sessionOf(exec), args.query, args.limit, args.scope, args.workspace) as never,
   }))
 
   ctx.tools.register(defineTool({
     name: 'memory_get_blocks',
-    description: 'This tool is provided by the StrataGate plugin. Browse a paginated block directory containing id, title, turnRange, the layer actually injected into the model, and targetLevel when the decay target differs; use memory_expand_block for source content. Defaults to blocks with the active threadId only (oldest-first unless order="latest" is passed); use scope=namespace to browse every thread and legacy unthreaded blocks in the current namespace. Reports counts, offset, limit, nextOffset, latestBlockId, and emptyReason; use nextOffset to continue.',
+    description: 'This tool is provided by the StrataGate plugin. Browse paginated conversation Blocks. Defaults to the current session; use scope=namespace for the current workspace, scope=all for grouped workspaces, or workspace to select one. Use memory_expand_block for source content.',
     parameters: {
-      scope: { type: 'string', enum: ['session', 'namespace'] as const, description: 'Query range. Defaults to session to preserve existing isolation behavior.' },
+      scope: { type: 'string', enum: ['session', 'namespace', 'all'] as const, description: 'Query range. Defaults to session.' },
+      workspace: { type: 'string', description: '工作区名称或 namespace。' },
       offset: { type: 'integer', description: '从第几项开始，使用返回的 nextOffset 继续。' },
       limit: { type: 'integer', description: '每页 1-20 项，默认 12 项。' },
       order: { type: 'string', enum: ['oldest', 'latest'] as const, description: 'Sort order: oldest (default) or latest (newest blocks first).' },
@@ -204,21 +216,23 @@ export function registerMemoryTools(ctx: Context, runtime: StrataGateRuntime): v
     name: 'memory_expand_block',
     description: 'This tool is provided by the StrataGate plugin. Expand one historical conversation Block to a more detailed layer (L0-L5 or "next"). Use it when a Block checkpoint lacks the detail needed for the current task, choosing L4 (near-verbatim transcript) or L5 (complete raw messages) for exact wording; pass the Block id shown in the checkpoint or returned by memory_get_blocks. The result is a new evidence batch and must be assessed.',
     parameters: {
+      workspace: { type: 'string', description: '工作区名称或 namespace。' },
       id: { type: 'string', required: true },
       target: { oneOf: [{ type: 'string' }, { type: 'integer' }], description: 'Target level: "L0" (title/tags), "L1" (summary), "L2" (key points), "L3" (condensed), "L4" (near-verbatim transcript), "L5" (complete raw messages and tool records), or "next" (one level deeper than current).' },
     },
     output: jsonOutput,
-    execute: async (args, exec) => runtime.expandBlock(sessionOf(exec), args.id, args.target) as never,
+    execute: async (args, exec) => runtime.expandBlock(sessionOf(exec), args.id, args.target, args.workspace) as never,
   }))
 
   ctx.tools.register(defineTool({
     name: 'memory_expand_event',
     description: 'This tool is provided by the StrataGate plugin. Retrieve one complete Event card by id along with bounded source message excerpts and a sourceHint pointing to memory_expand_block for full surrounding turns. The result is a new evidence batch and must be assessed.',
     parameters: {
+      workspace: { type: 'string', description: '工作区名称或 namespace。' },
       id: { type: 'string', required: true },
     },
     output: jsonOutput,
-    execute: async (args, exec) => runtime.expandEvent(sessionOf(exec), args.id) as never,
+    execute: async (args, exec) => runtime.expandEvent(sessionOf(exec), args.id, args.workspace) as never,
   }))
 
   let assessmentDisposer: (() => void) | undefined
@@ -272,7 +286,7 @@ export function registerMemoryTools(ctx: Context, runtime: StrataGateRuntime): v
   if (runtime.dailyNotesEnabled) {
     ctx.tools.register(defineTool({
       name: 'memory_daily_write',
-      description: `This tool is provided by the StrataGate plugin. 写入或更新当前记忆空间的每日工作笔记（按日期记录进展、阶段结果、有效失败、阻塞与下一步，供后续会话接续）。
+      description: `This tool is provided by the StrataGate plugin. 写入或更新跨工作区共享的每日工作笔记；当前工作区名称见每日笔记注入头，记录事项时自然写清所属工作区（按日期记录进展、阶段结果、有效失败、阻塞与下一步，供后续会话接续）。
 
 - 新增：省略 old_text，提供 title 与 content（date 默认今天）。当天已有同名事项时工具会返回现有全文，请改用 old_text 局部更新；跨天接续工作时可简注前日来源，只写新进展。
 - 修改/删除：提供 title、old_text 与 content（content 为空字符串表示删除）。old_text 须取自本会话读取或工具返回的最新原文且唯一匹配；会话开始注入的笔记可能已过期，若失败请按返回的当前全文合并重试。
@@ -288,7 +302,7 @@ export function registerMemoryTools(ctx: Context, runtime: StrataGateRuntime): v
     }))
     ctx.tools.register(defineTool({
       name: 'memory_daily_read',
-      description: 'This tool is provided by the StrataGate plugin. 读取或检索当前记忆空间的每日工作笔记：仅传 date 读该日全文，传 query 检索近期笔记，都不传则列出近期日期与事项标题。最近几个有记录日期的笔记已在会话开始时注入，需要更早日期、关键词检索或编辑前获取最新原文时调用。笔记属于工作记录而非事实证据，不触发 Evidence Gate；未命中不证明没有记录。',
+      description: 'This tool is provided by the StrataGate plugin. 读取或检索跨工作区共享的每日工作笔记：仅传 date 读该日全文，传 query 检索近期笔记，都不传则列出近期日期与事项标题。最近几个有记录日期的笔记已在会话开始时注入，需要更早日期、关键词检索或编辑前获取最新原文时调用。笔记属于工作记录而非事实证据，不触发 Evidence Gate；未命中不证明没有记录。',
       parameters: {
         date: { type: 'string', description: 'YYYY-MM-DD，要读取或限定检索的日期。' },
         query: { type: 'string', description: '检索关键词，优先使用项目名、文件名、事项名称等具体词。' },
@@ -327,6 +341,7 @@ export function registerMemoryTools(ctx: Context, runtime: StrataGateRuntime): v
     name: 'memory_update_event',
     description: 'This tool is provided by the StrataGate plugin. 修改或更正一条既有 Event 记忆卡（派生 Event 与主动记忆均支持，含置顶或安全卡），或将旧卡标记为被本卡替代（supersedesEventIds），不改动原始对话记录。必须先获得用户明确授权并传入 user_authorized=true。',
     parameters: {
+      workspace: { type: 'string', description: '工作区名称或 namespace。' },
       id: { type: 'string', required: true, description: '要修改的 Event ID。' },
       title: { type: 'string', description: '新的标题（1-200 字符）；省略则保持不变。' },
       summary: { type: 'string', description: '新的摘要内容（1-12000 字符）；省略则保持不变。' },
@@ -340,6 +355,7 @@ export function registerMemoryTools(ctx: Context, runtime: StrataGateRuntime): v
       ...(args.summary !== undefined ? { summary: args.summary } : {}),
       ...(args.supersedesEventIds !== undefined ? { supersedesEventIds: args.supersedesEventIds } : {}),
       userAuthorized: args.user_authorized,
+      ...(args.workspace !== undefined ? { workspace: args.workspace } : {}),
     }) as never,
   }))
 
@@ -347,11 +363,12 @@ export function registerMemoryTools(ctx: Context, runtime: StrataGateRuntime): v
     name: 'memory_forget',
     description: 'This tool is provided by the StrataGate plugin. 遗忘一条不再需要的既有 Event 记忆卡（派生 Event 与主动记忆均支持，含置顶或安全卡），使其不再参与后续召回与激活。必须先获得用户明确授权并传入 user_authorized=true。',
     parameters: {
+      workspace: { type: 'string', description: '工作区名称或 namespace。' },
       id: { type: 'string', required: true, description: '要遗忘的 Event ID。' },
       user_authorized: { type: 'boolean', required: true, description: '必须为 true，确认已获用户明确授权。' },
       reason: { type: 'string', description: '可选的遗忘原因说明。' },
     },
     output: jsonOutput,
-    execute: async (args, exec) => runtime.forgetAgentMemory(sessionOf(exec), args.id, args.user_authorized, args.reason) as never,
+    execute: async (args, exec) => runtime.forgetAgentMemory(sessionOf(exec), args.id, args.user_authorized, args.reason, args.workspace) as never,
   }))
 }

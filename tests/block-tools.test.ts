@@ -111,10 +111,10 @@ describe('block tools through the real DSH output boundary', () => {
       expect(all.results.map(({ id }) => id)).toEqual(host.memory.listBlocks().map(({ id }) => id))
       expect(all.total).toBe(4)
       const raw = await host.call('memory_search_raw', { query: 'scope-marker', scope: 'session', limit: 20 })
-      expect(raw.results).toHaveLength(1)
-      expect(raw.results[0]).toMatchObject({ blockId: own.id, message: { threadId: String(host.session.id) } })
+      expect((raw as any).groups.flatMap((group: any) => group.items)).toHaveLength(1)
+      expect((raw as any).groups[0].items[0]).toMatchObject({ blockId: own.id, message: { threadId: String(host.session.id) } })
       const rawAll = await host.call('memory_search_raw', { query: 'scope-marker', scope: 'namespace', limit: 20 })
-      expect(rawAll.results).toHaveLength(4)
+      expect((rawAll as any).groups.flatMap((group: any) => group.items)).toHaveLength(4)
       const source = host.memory.listBlocks().find(({ id }) => id === recorded.sourceBlockId)!
       const rawBefore = structuredClone(source.l5Raw)
       for (const target of ['L3', 'L4', 'L5']) {

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.78
+
+- 每日笔记（短期记忆）升级为跨工作区共享的全局纯 Markdown 存储（`daily/global/YYYY-MM-DD.md`），首次读写或注入时自动无损合并迁移旧按工作区分存的历史笔记；前端「短期记忆」页同步接入全局接口并标注「跨工作区共享」。
+- 保持上下文自动注入干净聚焦：常驻画像与每日笔记全局注入，会话记忆（Block）与长期记忆自动浮现/主题目录仅注入当前工作区，并在目录末尾附带极轻量的其他有记忆工作区清单。
+- 关键词搜索工具（`memory_search_events`、`memory_search_graph`、`memory_search_experiences`、`memory_search_raw`）默认跨全工作区检索并按工作区分组返回（组头声明工作区、条目不重复字段以节省 token），支持按 `scope`/`workspace` 筛选；`memory_get_blocks` 与 `memory_list_topics` 支持按需切换其他工作区。
+- 打通跨工作区 `memory_expand_*`、Evidence Gate 评估与采纳强化回写原工作区，以及经授权的 `memory_update_event` / `memory_forget`，并增加多工作区同 ID 歧义保护。
+
 ## 0.3.76
 
 - 修复全新空库（0 工作区）下记忆面板停止后台轮询导致无法自动发现新工作区的 Bug，并监听宿主 `useWorkspaces` 变化主动防抖刷新，新工作区与新会话无需干等 30 秒。

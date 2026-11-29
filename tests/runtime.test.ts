@@ -11,6 +11,7 @@ import type { ResolvedConfig } from '../src/config.js'
 import type { DshModelBridge } from '../src/llm.js'
 import { feedbackDraftUrl, StrataGateRuntime } from '../src/runtime.js'
 import { AGENT_FEEDBACK_ENABLED, registerMemoryTools } from '../src/tools.js'
+import { dreamingTool } from '../src/dreaming.js'
 
 const fakeModels = {
   run: async <T>(_session: Session, operation: () => Promise<T>): Promise<T> => operation(),
@@ -37,6 +38,10 @@ async function enableGraph(runtime: StrataGateRuntime) {
   await runtime.adminGraphControl('enable', preview.token)
 }
 
+function groupedItems<T = Record<string, unknown>>(batch: unknown): T[] {
+  return (batch as { groups: Array<{ items: T[] }> }).groups.flatMap((group) => group.items)
+}
+
 function turnEvents(turn = 1): SessionEvent[] {
   const offset = (turn - 1) * 4
   const userText = turn === 1 ? 'remember pnpm' : `remember pnpm ${turn}`
@@ -61,6 +66,82 @@ function turnEvents(turn = 1): SessionEvent[] {
 }
 
 describe('DSH runtime ingestion', () => {
+  it('routes cross-workspace evidence and protects ambiguous IDs from writes', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'stratagate-cross-workspace-'))
+    const runtime = new StrataGateRuntime({ database: join(directory, 'memory.db'), namespaceMode: 'project', namespacePrefix: 'dsh', globalNamespace: 'global', blockTurnSize: 1, blockDecayLambda: 0.3, ingestSubagents: false, maxOutputTokens: 2048 }, fakeModels)
+    const a = { ...session, id: 'cross-a', header: { ...session.header, cwd: 'C:\\work\\Alpha' } } as Session
+    const b = { ...session, id: 'cross-b', header: { ...session.header, cwd: 'C:\\work\\Beta' } } as Session
+    try {
+      const space = (value: Session) => (runtime as unknown as { space(value: Session): Promise<StrataGate> }).space(value)
+      const ma = await space(a); const mb = await space(b)
+      const ba = (await ma.appendTurn({ user: 'shared keyword alpha', assistant: 'yes', threadId: String(a.id) })).sealedBlock!
+      const bb = (await mb.appendTurn({ user: 'shared keyword beta', assistant: 'yes', threadId: String(b.id) })).sealedBlock!
+      await ma.addEvent({ id: 'duplicate', title: 'shared Alpha', summary: 'alpha', sourceBlockId: ba.id, sourceMessageIds: [] })
+      await mb.addEvent({ id: 'duplicate', title: 'shared Beta', summary: 'beta', sourceBlockId: bb.id, sourceMessageIds: [] })
+      const unique = await mb.addEvent({ id: 'beta-only', title: 'unique beta keyword', summary: 'beta evidence', sourceBlockId: bb.id, sourceMessageIds: [] })
+      const grouped = await runtime.searchEvents(a, 'shared') as { groups: Array<{ workspace: string; items: Array<Record<string, unknown>> }> }
+      expect(grouped.groups.map(g => g.workspace)).toEqual(['Alpha', 'Beta'])
+      for (const item of grouped.groups.flatMap(g => g.items)) { expect(item).not.toHaveProperty('workspace'); expect(item).not.toHaveProperty('namespace') }
+      await expect(runtime.expandEvent(a, 'duplicate')).rejects.toThrow(/Ambiguous ID.*Alpha.*Beta/)
+      await expect(runtime.updateAgentMemoryEvent(a, { id: 'duplicate', title: 'bad', userAuthorized: true })).rejects.toThrow(/Ambiguous ID/)
+      await expect(runtime.forgetAgentMemory(a, 'duplicate', true)).rejects.toThrow(/Ambiguous ID/)
+      await runtime.searchEvents(a, 'shared', { workspace: 'Beta' })
+      expect((await runtime.expandEvent(a, 'duplicate') as any).results).toMatchObject({ namespace: runtime.namespaceFor(b) })
+      const search = await runtime.searchEvents(a, 'unique beta keyword') as { batchId: string; evidenceRefs: string[] }
+      expect(search.evidenceRefs).toContain(`event:${unique.id}`)
+      const expanded = await runtime.expandEvent(a, unique.id) as { batchId: string; evidenceRefs: string[]; results: { namespace: string } }
+      expect(expanded.results.namespace).toBe(runtime.namespaceFor(b))
+      const before = mb.listAllEvents().find(e => e.id === unique.id)!.weight.mentionCount
+      await runtime.assess(a, { verdict: 'sufficient', evidence_refs: expanded.evidenceRefs, fit: 'matched', missing: '', next_strategy: 'answer' }, expanded.batchId)
+      await runtime.recordUse(a, 'cross-workspace', expanded.evidenceRefs, expanded.batchId)
+      expect(mb.listAllEvents().find(e => e.id === unique.id)!.weight.mentionCount).toBe(before + 1)
+      await runtime.updateAgentMemoryEvent(a, { id: 'duplicate', title: 'Beta corrected', userAuthorized: true, workspace: 'Beta' })
+      expect(mb.listAllEvents().find(e => e.id === 'duplicate')!.title).toBe('Beta corrected')
+      expect(ma.listAllEvents().find(e => e.id === 'duplicate')!.title).toBe('shared Alpha')
+      await runtime.forgetAgentMemory(a, 'duplicate', true, undefined, runtime.namespaceFor(b))
+      expect(mb.listAllEvents().find(e => e.id === 'duplicate')!.status).toBe('forgotten')
+      expect(ma.listAllEvents().find(e => e.id === 'duplicate')!.status).toBe('active')
+    } finally { await runtime.close(); await rm(directory, { recursive: true, force: true }) }
+  })
+  it('keeps automatic memory local and lists only other populated workspace names', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'stratagate-directory-scope-'))
+    const runtime = new StrataGateRuntime({ database: join(directory, 'memory.db'), namespaceMode: 'project', namespacePrefix: 'dsh', globalNamespace: 'global', blockTurnSize: 1, blockDecayLambda: 0.3, ingestSubagents: false, maxOutputTokens: 2048 }, fakeModels)
+    const a = { ...session, id: 'workspace-a-session', header: { ...session.header, cwd: 'C:\\work\\Alpha' } } as Session
+    const b = { ...session, id: 'workspace-b-session', header: { ...session.header, cwd: 'C:\\work\\Beta' } } as Session
+    const empty = { ...session, id: 'workspace-empty-session', header: { ...session.header, cwd: 'C:\\work\\Empty' } } as Session
+    try {
+      const space = (value: Session) => (runtime as unknown as { space(value: Session): Promise<StrataGate> }).space(value)
+      const ma = await space(a); const mb = await space(b); await space(empty)
+      const ba = (await ma.appendTurn({ user: 'alpha local conversation', assistant: 'yes', threadId: String(a.id) })).sealedBlock!
+      const bb = (await mb.appendTurn({ user: 'beta secret conversation', assistant: 'yes', threadId: String(b.id) })).sealedBlock!
+      await ma.addEvent({ title: 'Alpha local topic', summary: 'alpha local detail', sourceBlockId: ba.id, sourceMessageIds: [ba.l5Raw[0]!.id] })
+      await mb.addEvent({ title: 'Beta private topic', summary: 'beta private detail', sourceBlockId: bb.id, sourceMessageIds: [bb.l5Raw[0]!.id] })
+      const result = await runtime.buildMemoryDirectory(a)
+      expect(result).toContain('Alpha local topic')
+      expect(result).toContain('其他有记忆的工作区：Beta')
+      expect(result).not.toContain('Beta private topic')
+      expect(result).not.toContain('Empty')
+      const auto = await runtime.buildAutoContext(a)
+      expect(auto).not.toContain('beta secret conversation')
+      expect(auto).not.toContain('Beta private topic')
+      expect((await runtime.buildDailyContext(a))).toContain('Current workspace: Alpha')
+    } finally { await runtime.close(); await rm(directory, { recursive: true, force: true }) }
+  })
+
+  it('does not automatically inject unattributed legacy global memory', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'stratagate-global-boundary-'))
+    const runtime = new StrataGateRuntime({ database: join(directory, 'memory.db'), namespaceMode: 'global', namespacePrefix: 'dsh', globalNamespace: 'global', blockTurnSize: 1, blockDecayLambda: 0.3, ingestSubagents: false, maxOutputTokens: 2048 }, fakeModels)
+    try {
+      const memory = await (runtime as unknown as { space(value: Session): Promise<StrataGate> }).space(session)
+      const block = (await memory.appendTurn({ user: 'unattributed private record', assistant: 'yes', threadId: String(session.id) })).sealedBlock!
+      await memory.addEvent({ title: 'unattributed topic', summary: 'private', sourceBlockId: block.id, sourceMessageIds: [block.l5Raw[0]!.id] })
+      const sync = vi.spyOn(runtime as unknown as { syncRequestSurface(value: Session, memory: StrataGate): Promise<void> }, 'syncRequestSurface')
+      expect(await runtime.buildAutoContext(session)).toBe('')
+      expect(sync).toHaveBeenCalledWith(session, memory)
+      expect(await runtime.buildMemoryDirectory(session)).not.toContain('unattributed topic')
+    } finally { await runtime.close(); await rm(directory, { recursive: true, force: true }) }
+  })
+
   it('memory_search_events recovers historical malformed participants without losing valid Events', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'stratagate-issue-102-tool-'))
     const database = join(directory, 'memory.db')
@@ -91,10 +172,10 @@ describe('DSH runtime ingestion', () => {
       const tool = register.mock.calls.map(([registered]) => registered).find(({ name }) => name === 'memory_search_events')!
       const exec = { agent: { session } }
       const batch = await tool.execute({ query: 'SQLite' }, exec) as { results: Array<{ id: string; temporal: unknown }> }
-      expect(batch.results.map(({ id }) => id)).toEqual(expect.arrayContaining([healthy.id, dirty.id]))
-      expect(batch.results.find(({ id }) => id === dirty.id)!.temporal).toEqual({ eventType: 'decision' })
+      expect(groupedItems<any>(batch).map(({ id }) => id)).toEqual(expect.arrayContaining([healthy.id, dirty.id]))
+      expect(groupedItems<any>(batch).find(({ id }) => id === dirty.id)!.temporal).toEqual({ eventType: 'decision' })
       const filtered = await tool.execute({ query: '', participants: ['用户'] }, exec) as { results: Array<{ id: string }> }
-      expect(filtered.results.map(({ id }) => id)).toEqual([healthy.id])
+      expect(groupedItems<any>(filtered).map(({ id }) => id)).toEqual([healthy.id])
     } finally {
       await runtime.close()
       await rm(directory, { recursive: true, force: true })
@@ -794,12 +875,12 @@ describe('DSH runtime ingestion', () => {
       })
 
       const eventBatch = await runtime.searchEvents(active, 'memory plugin') as { results: Array<Record<string, unknown>>; evidenceRefs: string[] }
-      expect(eventBatch.results[0]).toMatchObject({ id: event.id, title: event.title, summary: event.summary, rankScore: expect.any(Number) })
-      expect(eventBatch.results[0]).not.toHaveProperty('narrative')
-      expect(eventBatch.results[0]).not.toHaveProperty('quotes')
-      expect(eventBatch.results[0]).not.toHaveProperty('sourceMessageIds')
-      expect(eventBatch.results[0]).not.toHaveProperty('score')
-      expect(eventBatch.results[0]?.scoreMeaning).toContain('not confidence')
+      expect(groupedItems<any>(eventBatch)[0]).toMatchObject({ id: event.id, title: event.title, summary: event.summary, rankScore: expect.any(Number) })
+      expect(groupedItems<any>(eventBatch)[0]).not.toHaveProperty('narrative')
+      expect(groupedItems<any>(eventBatch)[0]).not.toHaveProperty('quotes')
+      expect(groupedItems<any>(eventBatch)[0]).not.toHaveProperty('sourceMessageIds')
+      expect(groupedItems<any>(eventBatch)[0]).not.toHaveProperty('score')
+      expect(groupedItems<any>(eventBatch)[0]?.scoreMeaning).toContain('not confidence')
 
       const expandedEvent = await runtime.expandEvent(active, event.id) as { results: { summary: string; quotes: string[]; sourceMessageIds: string[] } }
       expect(expandedEvent.results.summary).toBe('The memory plugin was released.')
@@ -807,19 +888,19 @@ describe('DSH runtime ingestion', () => {
       expect(expandedEvent.results.quotes).toEqual(['Exact source quote.'])
 
       const graphBatch = await runtime.searchGraph(active, 'memory plugin') as { results: Array<Record<string, unknown>> }
-      expect(graphBatch.results.map((item) => item.name)).toEqual(['StrataGate'])
-      expect(graphBatch.results[0]).toMatchObject({ type: 'project', matchedFields: expect.arrayContaining(['tags']) })
-      expect(graphBatch.results[0]).not.toHaveProperty('facts')
-      expect(graphBatch.results[0]).not.toHaveProperty('score')
+      expect(groupedItems<any>(graphBatch).map((item) => item.name)).toEqual(['StrataGate'])
+      expect(groupedItems<any>(graphBatch)[0]).toMatchObject({ type: 'project', matchedFields: expect.arrayContaining(['tags']) })
+      expect(groupedItems<any>(graphBatch)[0]).not.toHaveProperty('facts')
+      expect(groupedItems<any>(graphBatch)[0]).not.toHaveProperty('score')
       const sameName = await runtime.searchGraph(active, 'StrataGate') as { results: Array<{ name: string; type: string }> }
-      expect(sameName.results.filter((item) => item.name === 'StrataGate').map((item) => item.type).sort()).toEqual(['project', 'tool'])
-      const expandedGraph = await runtime.expandGraphNode(active, String(graphBatch.results[0]!.id)) as { results: { node: { facts: unknown[] }; edges: unknown[] } }
+      expect(groupedItems<any>(sameName).filter((item) => item.name === 'StrataGate').map((item) => item.type).sort()).toEqual(['project', 'tool'])
+      const expandedGraph = await runtime.expandGraphNode(active, String(groupedItems<any>(graphBatch)[0]!.id)) as { results: { node: { facts: unknown[] }; edges: unknown[] } }
       expect(expandedGraph.results.node.facts).toBeDefined()
       expect(expandedGraph.results.edges).toHaveLength(1)
 
       const rawBatch = await runtime.searchRaw(active, 'memory plugin', 4, 'namespace') as { results: Array<Record<string, unknown>> }
-      expect(rawBatch.results[0]).toMatchObject({ blockId: block.id, message: { id: block.l5Raw[0]!.id } })
-      expect(rawBatch.results[0]).not.toHaveProperty('nearby')
+      expect(groupedItems<any>(rawBatch)[0]).toMatchObject({ blockId: block.id, message: { id: block.l5Raw[0]!.id } })
+      expect(groupedItems<any>(rawBatch)[0]).not.toHaveProperty('nearby')
     } finally {
       await runtime.close()
       await rm(directory, { recursive: true, force: true })
@@ -896,7 +977,7 @@ describe('DSH runtime ingestion', () => {
       const batch = await runtime.searchGraph(active, 'B公司') as {
         batchId: string; evidenceRefs: string[]; results: Array<Record<string, unknown>>
       }
-      const result = batch.results.find(({ id }) => id === 'node_runtime_person')!
+      const result = groupedItems<any>(batch).find(({ id }) => id === 'node_runtime_person')!
       expect(result).toMatchObject({ matchType: 'historical', currentState: expect.stringContaining('A公司') })
       expect(String(result.currentState)).not.toContain('stale')
       expect(result.historicalMatches).toEqual(expect.arrayContaining([expect.objectContaining({ id: 'fact_runtime_b' })]))
@@ -944,9 +1025,9 @@ describe('DSH runtime ingestion', () => {
         }],
       } as unknown as Session
       const hiddenMetadata = await runtime.searchGraph(metadataSession, 'forbiddenruntime') as { results: unknown[] }
-      expect(hiddenMetadata.results).toEqual([])
+      expect(groupedItems<any>(hiddenMetadata)).toEqual([])
       const safeMetadata = await runtime.searchGraph(metadataSession, 'saferuntimealias') as { results: Array<Record<string, unknown>> }
-      expect(safeMetadata.results[0]).toMatchObject({ name: 'Metadata Entity', aliases: ['saferuntimealias'], tags: ['saferuntimetag'] })
+      expect(groupedItems<any>(safeMetadata)[0]).toMatchObject({ name: 'Metadata Entity', aliases: ['saferuntimealias'], tags: ['saferuntimetag'] })
       const expandedMetadata = await runtime.expandGraphNode(metadataSession, 'node_runtime_metadata') as { results: { node: { aliases: string[]; tags?: string[] } } }
       expect(expandedMetadata.results.node.aliases).toEqual(['saferuntimealias'])
       expect(expandedMetadata.results.node.tags).toEqual(['saferuntimetag'])
@@ -986,8 +1067,8 @@ describe('DSH runtime ingestion', () => {
       expect(namespaceResult.results).toHaveLength(namespaceMode === 'session' ? 0 : 1)
       if (namespaceMode !== 'session') expect(namespaceResult.results[0]?.id).toBe(memory.listBlocks()[0]!.id)
 
-      const raw = await runtime.searchRaw(sessionB, 'namespace-visible') as { results: Array<{ message: { threadId?: string } }> }
-      expect(raw.results).toHaveLength(namespaceMode === 'session' ? 0 : 1)
+      const raw = await runtime.searchRaw(sessionB, 'namespace-visible', undefined, 'namespace') as { results: Array<{ message: { threadId?: string } }> }
+      expect(groupedItems<any>(raw)).toHaveLength(namespaceMode === 'session' ? 0 : 1)
     } finally {
       await runtime.close()
       await rm(directory, { recursive: true, force: true })
@@ -1673,13 +1754,13 @@ describe('DSH runtime ingestion', () => {
     }
   })
 
-  it('uses native surface replacement for sealed turns and preserves the open-tail tool chain', async () => {
+  it.each(['session', 'global'] as const)('uses native surface replacement for sealed turns and preserves the open-tail tool chain in %s mode', async (namespaceMode) => {
     const directory = await mkdtemp(join(tmpdir(), 'stratagate-dsh-native-compaction-'))
     const database = join(directory, 'memory.db')
     const activeSession = Session.create('native-compaction-session' as never)
     const runtime = new StrataGateRuntime({
       database,
-      namespaceMode: 'session',
+      namespaceMode,
       namespacePrefix: 'dsh',
       globalNamespace: 'global',
       blockTurnSize: 2,
@@ -1797,7 +1878,8 @@ describe('DSH runtime ingestion', () => {
       expect(derived.some((message) => message.role === 'tool' && message.toolCallId === callId)).toBe(true)
 
       const dynamicContext = await runtime.buildAutoContext(activeSession)
-      expect(dynamicContext).toContain('[Activated long-term memory]')
+      if (namespaceMode === 'global') expect(dynamicContext).toBe('')
+      else expect(dynamicContext).toContain('[Activated long-term memory]')
       expect(dynamicContext).not.toContain('CURRENT USER SENTINEL')
       expect(dynamicContext).not.toContain('CURRENT_TOOL_PATH')
       expect(dynamicContext).not.toContain('CURRENT TOOL RESULT')
@@ -1877,7 +1959,7 @@ describe('DSH runtime ingestion', () => {
       const searched = await runtime.searchEvents(activeSession, 'Redis connection') as {
         results: Array<{ id: string; status: string; supersededBy?: string | null }>
       }
-      expect(searched.results).toContainEqual(expect.objectContaining({
+      expect(groupedItems<any>(searched)).toContainEqual(expect.objectContaining({
         id: old.id,
         status: 'superseded',
         supersededBy: successor.id,
@@ -2005,6 +2087,138 @@ describe('DSH runtime ingestion', () => {
         eventIds: [],
         elementIds: [],
       }))
+    } finally {
+      await runtime.close()
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+
+  it('records adopted evidence in its source namespace', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'stratagate-source-batch-'))
+    const runtime = new StrataGateRuntime({
+      database: join(directory, 'memory.db'), namespaceMode: 'project', namespacePrefix: 'dsh',
+      globalNamespace: 'global', blockTurnSize: 1, blockDecayLambda: 0.3,
+      ingestSubagents: false, maxOutputTokens: 2048,
+    }, fakeModels)
+    const other = { ...session, id: 'other-session', header: { ...session.header, cwd: 'C:\\work\\other' } } as Session
+    try {
+      const access = runtime as unknown as {
+        space: (s: Session) => Promise<StrataGate>
+        batch: (s: Session, evidence: unknown[], results: unknown) => { batchId: string; evidenceRefs: string[] }
+      }
+      const currentMemory = await access.space(session)
+      const otherMemory = await access.space(other)
+      const events: Awaited<ReturnType<StrataGate['addEvent']>>[] = []
+      for (const memory of [currentMemory, otherMemory]) {
+        await memory.appendTurn({ user: 'Remember this.', assistant: 'Recorded.', threadId: 'source' })
+        const block = memory.listBlocks()[0]!
+        events.push(await memory.addEvent({ title: 'Evidence', summary: 'A sourced event.', sourceMessageIds: [block.l5Raw[0]!.id], sourceBlockId: block.id }))
+      }
+      const namespaces = [runtime.namespaceFor(session), runtime.namespaceFor(other)]
+      const before = await Promise.all(namespaces.map(namespace => runtime.adminSnapshot(namespace)))
+      const batch = access.batch(session, events.map((event, index) => {
+        const ref = `event:${index}:${event.id}`
+        return { ref, target: { namespace: namespaces[index], eventIds: [event.id], elementIds: [],
+          citation: { kind: 'event', id: event.id, title: event.title, evidenceRef: ref, detailKind: 'eventId' } } }
+      }), [])
+      await runtime.assess(session, { verdict: 'sufficient', evidence_refs: batch.evidenceRefs, fit: 'Both sources', missing: '', next_strategy: 'answer' }, batch.batchId)
+      const receipt = await runtime.recordUse(session, 'cross-source', batch.evidenceRefs, batch.batchId) as { citations: Array<{ namespace: string }> }
+      expect(receipt.citations.map(c => c.namespace)).toEqual(namespaces)
+      for (const [index, namespace] of namespaces.entries()) {
+        const snapshot = await runtime.adminSnapshot(namespace)
+        expect(snapshot?.usageReceipts).toContainEqual(expect.objectContaining({ eventIds: [events[index]!.id] }))
+        expect(snapshot?.events.find(event => event.id === events[index]!.id)?.weight.mentionCount)
+          .toBe((before[index]?.events.find(event => event.id === events[index]!.id)?.weight.mentionCount ?? 0) + 1)
+      }
+    } finally {
+      await runtime.close()
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+
+  it('groups cross-workspace searches and records selected evidence in the source workspace', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'stratagate-cross-workspace-search-'))
+    const runtime = new StrataGateRuntime({
+      database: join(directory, 'memory.db'), namespaceMode: 'project', namespacePrefix: 'dsh',
+      globalNamespace: 'global', blockTurnSize: 1, blockDecayLambda: 0.3,
+      ingestSubagents: false, maxOutputTokens: 2048,
+    }, fakeModels)
+    const other = { ...session, id: 'cross-other', header: { ...session.header, cwd: 'C:\\work\\Beta' } } as Session
+    try {
+      await enableGraph(runtime)
+      const access = runtime as unknown as { space(s: Session): Promise<StrataGate> }
+      const memories = [await access.space(session), await access.space(other)]
+      const namespaces = [runtime.namespaceFor(session), runtime.namespaceFor(other)]
+      for (const [index, memory] of memories.entries()) {
+        const block = (await memory.appendTurn({ user: 'shared sqlite marker', assistant: 'saved', threadId: index ? String(other.id) : String(session.id) })).sealedBlock!
+        const event = await memory.addEvent({ id: 'shared-event', title: 'sqlite marker', summary: `workspace ${index} sqlite marker`,
+          sourceBlockId: block.id, sourceMessageIds: [block.l5Raw[0]!.id] })
+        const job = await memory.claimNextGraphProjection()
+        await memory.completeGraphProjection(job!.jobId, { reason: 'test', nodes: [{
+          ref: 'sqlite', name: 'sqlite marker', type: 'tool', metadataProvenance: { name: [event.id] }, sourceEventIds: [event.id],
+        }], edges: [] })
+        const topicJob = await memory.claimNextTopicProjection()
+        if (topicJob) await memory.completeTopicProjection(topicJob.jobId, { topics: [{
+          title: 'sqlite topic', description: 'sqlite marker', sourceEventIds: [event.id], sections: [{ title: 'sqlite', sourceEventIds: [event.id] }], overview: [],
+        }] })
+        let run = (await memory.startMemoryDreaming(`cross-owner-${index}`, 'manual', {}))!
+        const claim = { id: run.id, owner: run.owner, epoch: run.epoch }
+        const action = { tool: 'dreaming_read', args: { kind: 'event', id: event.id } }
+        const read = await dreamingTool(memory, run, action)
+        run = await memory.dreaming({ ...claim, kind: 'checkpoint', trace: { ...action, result: read.result }, evidenceIds: read.evidenceIds, estimatedTokens: 0 })
+        await memory.dreaming({ ...claim, kind: 'checkpoint', estimatedTokens: 0,
+          trace: { tool: 'dreaming_search', args: { kind: 'experiences', query: 'sqlite' }, result: { items: [] } } })
+        await memory.editDreamingExperience(claim, { kind: 'create', title: 'sqlite marker method',
+          content: 'sqlite marker recovery method', scope: 'session', sourceEventIds: [event.id] })
+        await memory.dreaming({ ...claim, kind: 'finish-unit' })
+      }
+      type Grouped = { batchId: string; evidenceRefs: string[]; groups: Array<{ namespace: string; isCurrentWorkspace: boolean; items: Array<Record<string, unknown>> }> }
+      for (const result of [
+        await runtime.searchEvents(session, 'sqlite marker', { limit: 20 }),
+        await runtime.searchGraph(session, 'sqlite marker', 20),
+        await runtime.searchRaw(session, 'sqlite marker', 20),
+        await runtime.searchExperiences(session, 'sqlite marker', 20),
+      ] as Grouped[]) {
+        expect(result.groups.map((g) => g.namespace)).toEqual(namespaces)
+        expect(result.groups.map((g) => g.isCurrentWorkspace)).toEqual([true, false])
+        for (const group of result.groups) for (const item of group.items) {
+          expect(item).not.toHaveProperty('namespace')
+          expect(item).not.toHaveProperty('workspace')
+        }
+      }
+      const selected = await runtime.searchEvents(session, 'sqlite marker', { workspace: 'Beta' }) as Grouped
+      expect(selected.groups.map((g) => g.namespace)).toEqual([namespaces[1]])
+      for (const result of [
+        await runtime.searchGraph(session, 'sqlite marker', 20, { workspace: 'Beta' }),
+        await runtime.searchRaw(session, 'sqlite marker', 20, 'all', 'Beta'),
+        await runtime.searchExperiences(session, 'sqlite marker', 20, 0, { workspace: 'Beta' }),
+      ] as Grouped[]) expect(result.groups.map(g => g.namespace)).toEqual([namespaces[1]])
+      const graph = await runtime.searchGraph(session, 'sqlite marker', 20, { workspace: 'Beta' }) as Grouped
+      const graphId = String(graph.groups[0]!.items[0]!.id)
+      expect((await runtime.expandGraphNode(session, graphId, 'Beta') as any).results.namespace).toBe(namespaces[1])
+      const betaBlock = memories[1]!.listBlocks()[0]!
+      expect((await runtime.expandBlock(session, betaBlock.id, 'L4', 'Beta') as any).results.namespace).toBe(namespaces[1])
+      const betaBlocks = await runtime.blocks(session, 'namespace', { workspace: 'Beta' }) as Grouped
+      expect(betaBlocks.groups.map(g => g.namespace)).toEqual([namespaces[1]])
+      const current = await runtime.searchEvents(session, 'sqlite marker', { scope: 'current' }) as Grouped
+      expect(current.groups.map((g) => g.namespace)).toEqual([namespaces[0]])
+      const all = await runtime.searchEvents(session, 'sqlite marker') as Grouped
+      expect(new Set(all.evidenceRefs).size).toBe(2)
+      const ref = String(all.groups[1]!.items[0]!.evidenceRef)
+      const before = memories.map((m) => m.listAllEvents()[0]!.weight.mentionCount)
+      await runtime.assess(session, { verdict: 'sufficient', evidence_refs: [ref], fit: 'source', missing: '', next_strategy: 'answer' }, all.batchId)
+      await runtime.recordUse(session, 'cross-real-search', [ref], all.batchId)
+      expect(memories.map((m) => m.listAllEvents()[0]!.weight.mentionCount)).toEqual([before[0], before[1]! + 1])
+      const blocks = await runtime.blocks(session, 'all') as Grouped
+      expect(blocks.groups.map((g) => g.namespace)).toEqual(namespaces)
+      const topics = await runtime.listTopics(session) as { otherWorkspaces: Array<{ namespace: string }> }
+      expect(topics.otherWorkspaces.map((w) => w.namespace)).toContain(namespaces[1])
+      const topicGroups = await runtime.listTopics(session, { scope: 'all' }) as Grouped
+      expect(topicGroups.groups.map((g) => g.namespace)).toEqual(namespaces)
+      const betaTopics = await runtime.listTopics(session, { workspace: 'Beta' }) as Grouped
+      expect(betaTopics.groups.map(g => g.namespace)).toEqual([namespaces[1]])
+      const topicId = String(betaTopics.groups[0]!.items[0]!.id)
+      expect(await runtime.expandTopic(session, topicId)).toMatchObject({ namespace: namespaces[1] })
     } finally {
       await runtime.close()
       await rm(directory, { recursive: true, force: true })
@@ -2352,7 +2566,7 @@ describe('DSH runtime agent memory', () => {
       }
       const eventRef = `event:${String(recorded.eventId)}`
       expect(batch.evidenceRefs).toContain(eventRef)
-      expect(batch.results).toContainEqual(expect.objectContaining({
+      expect(groupedItems<any>(batch)).toContainEqual(expect.objectContaining({
         id: recorded.eventId,
         source: 'agent-recorded',
         criticality: 'preference',
