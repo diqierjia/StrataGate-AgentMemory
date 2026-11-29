@@ -48,6 +48,27 @@ async function fixture(legacy = false, count = 12) {
 }
 
 describe('database-backed admin reads', () => {
+  it('reads both persisted event collections for the directory and timeline', async () => {
+    const f = await fixture()
+    try {
+      const loaded = (await f.storage.load('test'))!
+      const ordinary = loaded.snapshot.events[0]!
+      loaded.snapshot.agentEvents = [{ ...structuredClone(ordinary), id: 'agent-persisted', title: 'Agent persisted' }]
+      await f.storage.save('test', loaded.snapshot, loaded.revision)
+      const snapshot = (await f.storage.load('test'))!.snapshot
+      const base = { adminSnapshot: async () => snapshot, adminAgentMemoryRetrievalWeight: () => 1 }
+      const full = base as unknown as StrataGateRuntime
+      const projected = { ...base, adminReadEventModel: () => f.storage.readEventModel('test') } as unknown as StrataGateRuntime
+      const url = '/api/stratagate/memories?namespace=test&kind=events&timeline=true&limit=1'
+      const first = await request(projected, url)
+      const second = await request(projected, url + '&offset=1')
+      expect(first.total).toBe(2)
+      expect([first.items[0].id, second.items[0].id].sort()).toEqual([ordinary.id, 'agent-persisted'].sort())
+      expect(first).toEqual(await request(full, url))
+      const directory = await request(projected, '/api/stratagate/topic-events?namespace=test&topicId=pending')
+      expect(directory.items.map((item: any) => item.id).sort()).toEqual([ordinary.id, 'agent-persisted'].sort())
+    } finally { await f.storage.close() }
+  })
   it.each([false, true])('preserves list, search and dashboard JSON (legacy=%s)', async legacy => {
     const f = await fixture(legacy)
     try {

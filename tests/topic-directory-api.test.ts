@@ -92,6 +92,36 @@ async function request(runtime: StrataGateRuntime, path = 'topics', method = 'GE
 }
 
 describe('read-only Topic Directory admin data', () => {
+  it('keeps directory and timeline event lanes consistent across pages, filters and dashboard', async () => {
+    const snapshot = emptySnapshot()
+    snapshot.events = [event('ordinary'), { ...event('replaced'), status: 'superseded' },
+      { ...event('forgotten'), status: 'forgotten' }, { ...event('archived'), status: 'archived' }]
+    snapshot.agentEvents = [{ ...event('agent'), temporal: { supersedesEventIds: ['agent-replaced'] } },
+      { ...event('agent-replaced'), status: 'superseded' },
+      { ...event('agent-forgotten'), status: 'forgotten' }, { ...event('agent-archived'), status: 'archived' }]
+    let weight = 1
+    const runtime = fakeRuntime(snapshot, () => weight)
+    const directory = await request(runtime, 'topic-events&topicId=pending')
+    const expected = ['ordinary', 'replaced', 'agent', 'agent-replaced'].sort()
+    expect(directory.body.items.map((item: any) => item.id).sort()).toEqual(expected)
+    const first = await request(runtime, 'memories&kind=events&timeline=true&limit=2')
+    const second = await request(runtime, 'memories&kind=events&timeline=true&limit=2&offset=2')
+    expect(first.body.total).toBe(4)
+    expect(second.body.total).toBe(4)
+    expect([...first.body.items, ...second.body.items].map((item: any) => item.id).sort()).toEqual(expected)
+    const search = await request(runtime, 'memories&kind=events&timeline=true&q=' + encodeURIComponent('标题 agent-replaced'))
+    expect(search.body).toMatchObject({ total: 1, items: [{ id: 'agent-replaced' }] })
+    const agentSource = await request(runtime, 'sources&eventId=agent')
+    expect(agentSource.body.relatedEvents).toEqual([expect.objectContaining({ id: 'agent-replaced', relation: '替代' })])
+    const dashboard = await request(runtime, 'dashboard&timeline=true')
+    expect(dashboard.body.data.events.map((item: any) => item.id).sort()).toEqual(expected)
+    weight = 0
+    const disabled = await request(runtime, 'memories&kind=events&timeline=true&limit=2')
+    expect(disabled.body.total).toBe(2)
+    expect(disabled.body.items.map((item: any) => item.id).sort()).toEqual(['ordinary', 'replaced'])
+    const disabledDashboard = await request(runtime, 'dashboard&timeline=true')
+    expect(disabledDashboard.body.data.events.map((item: any) => item.id).sort()).toEqual(['ordinary', 'replaced'])
+  })
   it('moves migrated uncategorized Events into actual section paging without manufacturing overview prose', async () => {
     const snapshot = emptySnapshot(); snapshot.events = ['research', 'education', 'math-news'].map(event);
     const state = freeze(snapshot.events), chapter = topic('personal', snapshot.events);
