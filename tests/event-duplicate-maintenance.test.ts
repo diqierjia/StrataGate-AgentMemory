@@ -2,6 +2,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { Worker } from 'node:worker_threads'
 import { describe, expect, it, vi } from 'vitest'
 import { StrataGate, type EventCardInput, type EventDuplicateDecision, type EventDuplicatePair, type EventMergeDraft, type DuplicateReviewUndo } from '@diqier/stratagate'
 import { EventDuplicateMaintenance } from '../src/event-duplicate-maintenance.js'
@@ -243,6 +244,29 @@ describe('durable one-time Event duplicate repair', () => {
       expect(host.memory.listEvents().filter(({ status }) => status === 'archived')).toHaveLength(1)
     } finally { await host.close() }
   })
+
+  it('waits for an exclusive lock before reading the repair journal', async () => {
+    const host = await fixture()
+    const worker = new Worker(`
+      const { parentPort, workerData } = require('node:worker_threads')
+      const { DatabaseSync } = require('node:sqlite')
+      const db = new DatabaseSync(workerData)
+      db.exec('BEGIN EXCLUSIVE')
+      parentPort.postMessage('locked')
+      setTimeout(() => { db.exec('COMMIT'); db.close() }, 1000)
+    `, { eval: true, workerData: host.database })
+    try {
+      await new Promise<void>((resolve, reject) => {
+        worker.once('message', () => resolve())
+        worker.once('error', reject)
+        worker.once('exit', code => { if (code !== 0) reject(new Error(`lock worker exited ${code}`)) })
+      })
+      expect(EventDuplicateMaintenance.readSummary(host.database, 'one')).toBeNull()
+    } finally {
+      await worker.terminate()
+      await host.close()
+    }
+  }, 15000)
 
   it('configures a 5000ms busy_timeout on its SQLite connection', async () => {
     const host = await fixture()
