@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.79
+
+- 加固 SQLite 并发超时与事务安全：为 `EventDuplicateMaintenance` 读写连接及运行时设置查询补齐 `timeout: 5000` / `PRAGMA busy_timeout = 5000`，将 `writeVectorSettings` 多键写入收口进 `BEGIN IMMEDIATE` / `COMMIT` 原子事务，并为 `metadata.ts` 与 `diagnostics.ts` 的 `ROLLBACK` 补充异常保护，降低长周期大数据量写入锁竞争风险。
+
 ## 0.3.78
 
 - 每日笔记（短期记忆）升级为跨工作区共享的全局纯 Markdown 存储（`daily/global/YYYY-MM-DD.md`），首次读写或注入时自动无损合并迁移旧按工作区分存的历史笔记；前端「短期记忆」页同步接入全局接口并标注「跨工作区共享」。
