@@ -170,6 +170,34 @@ describe('semantic recall settings', () => {
     }
   })
 
+  it('rolls back all vector settings when a later write fails', async () => {
+    const root = await workspace('stratagate-vector-rollback-')
+    const database = join(root, 'memory.db')
+    const runtime = new StrataGateRuntime(resolveConfig({ database }), models)
+    try {
+      runtime.adminSetVectorSettings({ embeddingUrl: 'http://old.example/v1', embeddingModel: 'old-model' })
+      const before = runtime.adminVectorSettings()
+      const db = new DatabaseSync(database)
+      try {
+        db.exec(`CREATE TRIGGER reject_vector_model BEFORE INSERT ON stratagate_dsh_settings
+          WHEN NEW.key = 'vector.embeddingModel'
+          BEGIN SELECT RAISE(ABORT, 'injected vector write failure'); END`)
+        expect(() => runtime.adminSetVectorSettings({
+          embeddingUrl: 'http://new.example/v1', embeddingModel: 'new-model',
+        })).toThrow('injected vector write failure')
+        const rows = db.prepare("SELECT key, value FROM stratagate_dsh_settings WHERE key IN ('vector.embeddingUrl', 'vector.embeddingModel')").all() as Array<{ key: string; value: string }>
+        expect(Object.fromEntries(rows.map(({ key, value }) => [key, value]))).toEqual({
+          'vector.embeddingUrl': 'http://old.example/v1', 'vector.embeddingModel': 'old-model',
+        })
+        expect(runtime.adminVectorSettings()).toEqual(before)
+      } finally {
+        db.close()
+      }
+    } finally {
+      await runtime.close()
+    }
+  })
+
   it('rejects out-of-range weights and scores without writing anything', async () => {
     const root = await workspace('stratagate-vector-settings-invalid-')
     const runtime = new StrataGateRuntime(resolveConfig({ database: join(root, 'memory.db') }), models)

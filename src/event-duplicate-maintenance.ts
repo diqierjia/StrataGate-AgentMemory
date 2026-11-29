@@ -34,7 +34,8 @@ function repairSummary(state: RepairState | null) {
 export class EventDuplicateMaintenance {
   private readonly database: DatabaseSync
   constructor(filename: string) {
-    this.database = new DatabaseSync(filename)
+    this.database = new DatabaseSync(filename, { timeout: 5000 })
+    this.database.exec('PRAGMA busy_timeout = 5000')
     this.database.exec(`CREATE TABLE IF NOT EXISTS stratagate_dsh_event_duplicate_repair (
       namespace TEXT PRIMARY KEY, version INTEGER NOT NULL, state_json TEXT NOT NULL,
       lease_owner TEXT, lease_until INTEGER NOT NULL DEFAULT 0
@@ -247,7 +248,7 @@ export class EventDuplicateMaintenance {
       .run(namespace, owner)
   }
   static readSummary(filename: string, namespace: string) {
-    const database = new DatabaseSync(filename, { readOnly: true })
+    const database = new DatabaseSync(filename, { readOnly: true, timeout: 5000 })
     try {
       if (!database.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'stratagate_dsh_event_duplicate_repair'").get()) return null
       const row = database.prepare('SELECT state_json FROM stratagate_dsh_event_duplicate_repair WHERE namespace = ? AND version <= ?')
@@ -257,7 +258,7 @@ export class EventDuplicateMaintenance {
   }
   /** Offline startup only needs unfinished human transactions, not every memory namespace. */
   static pendingManualNamespaces(filename: string): string[] {
-    const database = new DatabaseSync(filename, { readOnly: true })
+    const database = new DatabaseSync(filename, { readOnly: true, timeout: 5000 })
     try {
       if (!database.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'stratagate_dsh_event_duplicate_repair'").get()) return []
       return (database.prepare(`SELECT namespace FROM stratagate_dsh_event_duplicate_repair
@@ -267,7 +268,7 @@ export class EventDuplicateMaintenance {
     } finally { database.close() }
   }
   static readDetails(filename: string, namespace: string): WorkPair[] {
-    const database = new DatabaseSync(filename, { readOnly: true })
+    const database = new DatabaseSync(filename, { readOnly: true, timeout: 5000 })
     try {
       if (!database.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'stratagate_dsh_event_duplicate_repair'").get()) return []
       const row = database.prepare('SELECT state_json FROM stratagate_dsh_event_duplicate_repair WHERE namespace = ? AND version <= ?')
