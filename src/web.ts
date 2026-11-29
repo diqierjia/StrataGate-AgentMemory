@@ -1472,7 +1472,8 @@ async function memories(runtime: StrataGateRuntime, url: URL): Promise<unknown> 
     const nodesById = new Map(snapshot.graphNodes.map(node => [node.id, node]))
     const nodeOrder = new Map(snapshot.graphNodes.map((node, index) => [node, index]))
     const elementsByEvent = associationIndex(snapshot.elements, element => element.sourceEventIds)
-    const candidates = [...snapshot.events]
+    const includeAgentEvents = timeline && (runtime.adminAgentMemoryRetrievalWeight?.() ?? 1) > 0
+    const candidates = [...snapshot.events, ...(includeAgentEvents ? snapshot.agentEvents : [])]
       .sort((left, right) => occurrence(right).value.localeCompare(occurrence(left).value))
       .filter((event) => !timeline || (event.status !== 'forgotten' && event.status !== 'archived'))
       .filter((event) => !eventType || event.temporal.eventType === eventType)
@@ -1731,7 +1732,7 @@ function eventTopicContext(snapshot: AdminReadModel, eventId: string, agentMemor
   }
 }
 
-function eventRelatedSummaries(snapshot: AdminReadModel, event: EventCard) {
+function eventRelatedSummaries(snapshot: AdminReadModel, event: EventCard, agentMemoryWeight = 1) {
   const relationSpecs: Array<[string, string[]]> = [
     ['替代', event.temporal.supersedesEventIds ?? []],
     ['冲突', event.temporal.conflictsWithEventIds ?? []],
@@ -1741,7 +1742,10 @@ function eventRelatedSummaries(snapshot: AdminReadModel, event: EventCard) {
     ['相关', event.temporal.relatedEventIds ?? []],
     ['合并来源', event.mergedFromEventIds ?? []],
   ]
-  const byId = new Map(snapshot.events.map((item) => [item.id, item]))
+  const byId = new Map([
+    ...snapshot.events,
+    ...(agentMemoryWeight > 0 ? snapshot.agentEvents.filter(({ status }) => status !== 'forgotten') : []),
+  ].map((item) => [item.id, item]))
   const seen = new Set<string>([event.id])
   const results: Array<{ id: string; title: string; relation: string; createdAt: string; updatedAt: string }> = []
   for (const [relation, ids] of relationSpecs) {
@@ -1848,7 +1852,7 @@ async function sources(runtime: StrataGateRuntime, url: URL): Promise<unknown> {
         .filter(({ name }) => Boolean(name.trim()))
         .map(({ id, name, type, aliases }) => ({ id, name, type, aliases })),
       topicContext: eventTopicContext(snapshot, eventId, runtime.adminAgentMemoryRetrievalWeight?.() ?? 1),
-      relatedEvents: eventRelatedSummaries(snapshot, events[0]),
+      relatedEvents: eventRelatedSummaries(snapshot, events[0], runtime.adminAgentMemoryRetrievalWeight?.() ?? 1),
       adoptionReceipts: snapshot.usageReceipts
         .filter(({ eventIds }) => eventIds.includes(eventId))
         .sort((left, right) => String(right.createdAt || '').localeCompare(String(left.createdAt || '')))
@@ -2033,6 +2037,7 @@ async function dashboard(runtime: StrataGateRuntime, url: URL, ifNoneMatch: stri
 
   const snapshotRuntime = {
     adminSnapshot: async (namespace: string) => namespace === selected.namespace ? selected.snapshot : null,
+    adminAgentMemoryRetrievalWeight: () => agentMemoryWeight,
   } as unknown as StrataGateRuntime
   const memoryUrl = (kind: string, limit?: string): URL => {
     const target = new URL(url)
