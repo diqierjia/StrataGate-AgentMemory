@@ -610,6 +610,20 @@ describe('Dreaming V2 across real DSH sessions and tools', () => {
     return memory.dreaming({ ...claim(run), kind: 'checkpoint', trace: { ...action, result }, evidenceIds, estimatedTokens: 0 })
   }
 
+  it('finds session experiences when Dreaming searches for maintenance', async () => {
+    const f = await fixture(1)
+    let run = (await f.memory.startMemoryDreaming('owner', 'manual', {}))!
+    run = await inspectSource(f.memory, run, 'event', f.events[0]!.id)
+    run = await f.memory.dreaming({ ...claim(run), kind: 'checkpoint', estimatedTokens: 0,
+      trace: { tool: 'dreaming_search', args: { kind: 'experiences', query: 'marker' }, result: { items: [] } } })
+    const experience = await f.memory.editDreamingExperience(claim(run), {
+      kind: 'create', title: 'marker session method', content: 'A useful method.', scope: 'session', sourceEventIds: [f.events[0]!.id],
+    })
+    expect(f.memory.searchExperiences('marker')).toEqual([])
+    const result = (await dreamingTool(f.memory, run, { tool: 'dreaming_search', args: { kind: 'experiences', query: 'marker' } })).result
+    expect(result).toMatchObject({ items: [{ id: experience.id, scope: 'session' }] })
+  })
+
   it('can repair an experience with an archived source after reopening without exposing forgotten evidence', async () => {
     const f = await fixture(2, 'Use SQLite WAL when the queue has concurrent writers.')
     const old = f.events[0]!, alternative = f.events[1]!

@@ -2136,6 +2136,59 @@ describe('DSH runtime ingestion', () => {
     }
   })
 
+  it('isolates session experiences across sessions and workspaces even with colliding thread IDs', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'stratagate-experience-isolation-'))
+    const runtime = new StrataGateRuntime({
+      database: join(directory, 'memory.db'), namespaceMode: 'project', namespacePrefix: 'dsh',
+      globalNamespace: 'global', blockTurnSize: 1, blockDecayLambda: 0.3,
+      ingestSubagents: false, maxOutputTokens: 2048,
+    }, fakeModels)
+    const alpha = { ...session, id: 'alpha-id', header: { ...session.header, cwd: 'C:\\work\\Alpha' } } as Session
+    const alphaB = { ...alpha, id: 'alpha-b' } as Session
+    const beta = { ...session, id: 'beta-id', header: { ...session.header, cwd: 'C:\\work\\Beta' } } as Session
+    try {
+      const access = runtime as unknown as { space(s: Session): Promise<StrataGate> }
+      for (const [owner, threads] of [[alpha, ['alpha-id', 'beta-id']], [beta, ['beta-id', 'alpha-id']]] as const) {
+        const memory = await access.space(owner)
+        for (const [index, thread] of threads.entries()) {
+          const block = (await memory.appendTurn({ user: 'isolation marker', assistant: 'saved', threadId: thread })).sealedBlock!
+          const event = await memory.addEvent({ title: `source ${thread}`, summary: 'isolation marker',
+            sourceBlockId: block.id, sourceMessageIds: [block.l5Raw[0]!.id] })
+          let run = (await memory.startMemoryDreaming(`owner-${thread}`, 'manual', {}))!
+          const claim = { id: run.id, owner: run.owner, epoch: run.epoch }
+          const action = { tool: 'dreaming_read', args: { kind: 'event', id: event.id } }
+          const read = await dreamingTool(memory, run, action)
+          run = await memory.dreaming({ ...claim, kind: 'checkpoint', trace: { ...action, result: read.result }, evidenceIds: read.evidenceIds, estimatedTokens: 0 })
+          for (const scope of (index === 0 ? ['session', 'project', 'user'] : ['session']) as Array<'session' | 'project' | 'user'>) {
+            run = await memory.dreaming({ ...claim, kind: 'checkpoint', estimatedTokens: 0,
+              trace: { tool: 'dreaming_search', args: { kind: 'experiences', query: 'isolation' }, result: { items: [] } } })
+            await memory.editDreamingExperience(claim, { kind: 'create', title: `isolation ${owner.id} ${thread} ${scope}`,
+              content: 'isolation marker method', scope, sourceEventIds: [event.id] })
+          }
+          await memory.dreaming({ ...claim, kind: 'finish-unit' })
+        }
+      }
+      type Grouped = { groups: Array<{ namespace: string; items: Array<{ title: string; scope: string }> }> }
+      const alphaNs = runtime.namespaceFor(alpha), betaNs = runtime.namespaceFor(beta)
+      const check = async (who: Session, filter: { scope?: 'current'; workspace?: string }, expected: Record<string, string[]>) => {
+        const result = await runtime.searchExperiences(who, 'isolation', 12, 0, filter) as Grouped
+        expect(Object.fromEntries(result.groups.map(g => [g.namespace, g.items.map(i => i.title).sort()]))).toEqual(expected)
+      }
+      const shared = (id: string) => [`isolation ${id} ${id} project`, `isolation ${id} ${id} user`]
+      const own = (id: string) => [...shared(id), `isolation ${id} ${id} session`].sort()
+      for (const filter of [{}, { scope: 'current' as const }, { workspace: 'Alpha' }]) {
+        await check(alpha, filter, { [alphaNs]: own('alpha-id'), ...(!('scope' in filter) && !('workspace' in filter) ? { [betaNs]: shared('beta-id') } : {}) })
+        await check(alphaB, filter, { [alphaNs]: shared('alpha-id'), ...(!('scope' in filter) && !('workspace' in filter) ? { [betaNs]: shared('beta-id') } : {}) })
+      }
+      await check(beta, {}, { [betaNs]: own('beta-id'), [alphaNs]: shared('alpha-id') })
+      await check(alpha, { workspace: 'Beta' }, { [betaNs]: shared('beta-id') })
+      await check(beta, { workspace: 'Alpha' }, { [alphaNs]: shared('alpha-id') })
+    } finally {
+      await runtime.close()
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+
   it('groups cross-workspace searches and records selected evidence in the source workspace', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'stratagate-cross-workspace-search-'))
     const runtime = new StrataGateRuntime({
@@ -2169,7 +2222,7 @@ describe('DSH runtime ingestion', () => {
         await memory.dreaming({ ...claim, kind: 'checkpoint', estimatedTokens: 0,
           trace: { tool: 'dreaming_search', args: { kind: 'experiences', query: 'sqlite' }, result: { items: [] } } })
         await memory.editDreamingExperience(claim, { kind: 'create', title: 'sqlite marker method',
-          content: 'sqlite marker recovery method', scope: 'session', sourceEventIds: [event.id] })
+          content: 'sqlite marker recovery method', scope: 'project', sourceEventIds: [event.id] })
         await memory.dreaming({ ...claim, kind: 'finish-unit' })
       }
       type Grouped = { batchId: string; evidenceRefs: string[]; groups: Array<{ namespace: string; isCurrentWorkspace: boolean; items: Array<Record<string, unknown>> }> }

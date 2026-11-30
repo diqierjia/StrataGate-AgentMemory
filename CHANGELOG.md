@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.82
+
+- 修复跨工作区经验检索中「仅当前会话」（`session`）经验作用域隔离泄露问题：将核心层 `StrataGate.searchExperiences` 改为默认严格隔离（fail-closed，缺省或空白 `threadId` 一律拦截 `scope === 'session'`，仅维护检索如 Dreaming 显式传 `{ includeAllSessions: true }` 放行），并在 `StrataGateRuntime.searchExperiences` 中仅对当前工作区传入活跃 `threadId`、对其他工作区传 `undefined`，防止同工作区其他会话或跨工作区（含同名 `threadId` 场景）泄露单会话经验，并补全核心、Dreaming 与运行时回归测试。
+
 ## 0.3.81
 
 - 加固核心事件权重计算边界防护（`packages/core/src/weights.ts`）：在 `memoryWeightAt` 中校验 `currentTurn`、`lastAdoptedTurn`、`mentionCount`、`floorWeight` 与 `forcedCap` 的有穷性并夹紧合法区间至 `[0, 1]`，保留所有正常有限输入及既有 `pinned` / `forcedCap` / `forgotten` / `archived` 语义，防止脏历史数据或 `0 * Infinity` 导致 `NaN` 穿透记忆召回排序，并补齐对应单元测试。

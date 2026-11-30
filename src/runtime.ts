@@ -3499,11 +3499,13 @@ export class StrataGateRuntime {
 
   async searchExperiences(session: Session, query: string, limit = 8, offset = 0, filter: WorkspaceFilter = {}): Promise<unknown> {
     await this.flush()
+    const current = this.namespaceFor(session)
+    const threadId = String(session.id)
     const namespaces = await this.workspaceNamespaces(session, filter)
     const lanes: WorkspaceHits[] = []
     for (const namespace of namespaces) lanes.push(await this.readWorkspace(session, namespace, (memory) => ({
       namespace, workspace: this.workspaceLabel(namespace),
-      hits: memory.searchExperiences(query, Math.min(12, Math.max(1, limit)), Math.max(0, offset), false)
+      hits: memory.searchExperiences(query, Math.min(12, Math.max(1, limit)), Math.max(0, offset), false, namespace === current ? threadId : undefined)
         .map((item) => ({ item: { ...item } })),
     })))
     return this.groupedSearch(session, lanes, Math.min(12, limit), {
