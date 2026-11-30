@@ -121,7 +121,7 @@ export const StructuredReasoningEffortSettings: z<StructuredReasoningEffortSetti
   showShortTermStatus: z.boolean().default(true)
     .description('显示会话记忆状态')
     .comment('控制会话记忆进度、Block 封存与整理状态的聊天内提示；后台处理不受影响。'),
-  showSidebarEntry: z.boolean().default(false)
+  showSidebarEntry: z.boolean().default(true)
     .description('在左侧栏显示 StrataGate')
     .comment('仅控制左侧栏入口；关闭后仍可从设置打开，记忆、检索和后台处理不受影响。'),
   showRetrievalStatus: z.boolean().default(true)
@@ -193,7 +193,7 @@ export const Config = z.object({
   showStrataGateStatus: volatileIfSupported(z.boolean().default(true)),
   showShortTermStatus: volatileIfSupported(z.boolean().default(true)),
   showRetrievalStatus: volatileIfSupported(z.boolean().default(true)),
-  showSidebarEntry: volatileIfSupported(z.boolean().default(false)),
+  showSidebarEntry: volatileIfSupported(z.boolean().default(true)),
 })
 
 export function liveConfigValue<T>(value: T): T {
@@ -262,6 +262,6 @@ export function resolveConfig(config: Config): ResolvedConfig {
     showStrataGateStatus: liveConfigValue(config.showStrataGateStatus) ?? true,
     showShortTermStatus: liveConfigValue(config.showShortTermStatus) ?? true,
     showRetrievalStatus: liveConfigValue(config.showRetrievalStatus) ?? true,
-    showSidebarEntry: liveConfigValue(config.showSidebarEntry) ?? false,
+    showSidebarEntry: liveConfigValue(config.showSidebarEntry) ?? true,
   }
 }

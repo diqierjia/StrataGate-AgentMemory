@@ -10,8 +10,8 @@ function loadSupportHelpers(stateValues: unknown[] = [], globals: Record<string,
   if (legacyGitHub !== undefined) source = source.replace(/const GITHUB_FEEDBACK_ENABLED = (?:true|false)/, 'const GITHUB_FEEDBACK_ENABLED = ' + legacyGitHub)
   const instrumented = source.replace(
     "    exports.name = 'stratagate-dsh'",
-    "    exports.__test = { feedbackEmailUrl, copyReportAndComposeEmail, handleFeedbackEmailResult, HeaderStarLink, loadStarCount, formatStarCount, GitHubMarkIcon, StrataGateMark, GITHUB_FEEDBACK_ENABLED, FEEDBACK_EMAIL, EMAIL_BODY_HINT, feedbackDraftMarkdown, restoreFeedbackDraftValues, shouldExpandFeedbackPreview, handleFeedbackIssueResult, issueUrl, buildSupportReport, copyReportAndOpenIssue, downloadSupportReport, readFeedbackDeepLink, readFeedbackNavigationState, readNewFeedbackNavigationState, readGraphNodeNavigationState, readGraphNodeDeepLink, consumeFeedbackDeepLink, consumeGraphNodeDeepLink, feedbackLinkTarget, navigateToFeedback, navigateToGraphNode, installFeedbackLinkNavigation, NodePill, StaticEntityPill, EventMetadata, MemoryWeightTrajectory, ProcessingStatus, summaryUnavailable, SummaryUnavailable, TopicBootstrapNotice, taskStatus, OverviewPage, ProfilePage, ProfileLimitSettings, SettingsPage, SupportPage, SidebarPlacementPrompt, readSidebarPromptState, ISSUE_URL, ISSUE_BODY_HINT, FEEDBACK_AI_PROMPT, apply }; exports.name = 'stratagate-dsh'",
-  ).replace('exports.__test = {', 'exports.__test = { workspaceProjectKey, projectName, RetrievalModelSettings, MoreHome, DailyNotesPage, DailyNotesSettings, renderDailyMarkdown, dailyRelative, dailyInline, DreamingPanel, overviewRuntimeState, MemoryPage, LongTermPage, ShortTermPage, BlockLayerPanel, visibleBlockLevel, BlockSelectionFeedback,')
+    "    exports.__test = { feedbackEmailUrl, copyReportAndComposeEmail, handleFeedbackEmailResult, HeaderStarLink, loadStarCount, formatStarCount, GitHubMarkIcon, StrataGateMark, GITHUB_FEEDBACK_ENABLED, FEEDBACK_EMAIL, EMAIL_BODY_HINT, feedbackDraftMarkdown, restoreFeedbackDraftValues, shouldExpandFeedbackPreview, handleFeedbackIssueResult, issueUrl, buildSupportReport, copyReportAndOpenIssue, downloadSupportReport, readFeedbackDeepLink, readFeedbackNavigationState, readNewFeedbackNavigationState, readGraphNodeNavigationState, readGraphNodeDeepLink, consumeFeedbackDeepLink, consumeGraphNodeDeepLink, feedbackLinkTarget, navigateToFeedback, navigateToGraphNode, installFeedbackLinkNavigation, NodePill, StaticEntityPill, EventMetadata, MemoryWeightTrajectory, ProcessingStatus, summaryUnavailable, SummaryUnavailable, TopicBootstrapNotice, taskStatus, OverviewPage, ProfilePage, ProfileLimitSettings, SettingsPage, SupportPage, ISSUE_URL, ISSUE_BODY_HINT, FEEDBACK_AI_PROMPT, apply }; exports.name = 'stratagate-dsh'",
+  ).replace('exports.__test = {', 'exports.__test = { workspaceProjectKey, projectName, RetrievalModelSettings, MoreHome, DisplayPage, DailyNotesPage, DailyNotesSettings, renderDailyMarkdown, dailyRelative, dailyInline, DreamingPanel, overviewRuntimeState, MemoryPage, LongTermPage, ShortTermPage, BlockLayerPanel, visibleBlockLevel, BlockSelectionFeedback,')
   .replace('exports.__test = {', 'exports.__test = { EventDetail, EventMemoryDetails, EventProvenanceTabs, EventDossierRail,')
   let definition: any
   runInNewContext(instrumented, {
@@ -120,6 +120,16 @@ describe('StrataGate Web client contract', () => {
     expect(props.setSidebarEntry).toHaveBeenCalledWith(false)
     await switchProps[3].onClick()
     expect(props.setSessionMemoryEnabled).toHaveBeenCalledWith(false)
+  })
+
+  it.each([[{}, true], [{ showSidebarEntry: true }, true], [{ showSidebarEntry: false }, false]])('reflects sidebar preference in both display switches', (value, expected) => {
+    const { MoreHome, DisplayPage } = loadSupportHelpers([], { document: { hidden: true } })
+    const usePluginSettings = (select: any) => select({ writable: true, value })
+    const common = { usePluginSettings, setSidebarEntry: vi.fn(), setStrataGateStatus: vi.fn(), setShortTermStatus: vi.fn(), setRetrievalStatus: vi.fn() }
+    const more = MoreHome({ ...common, setView: vi.fn(), selected: { blockTurnSize: 6, blockDecayLambda: 0.3, agentMemoryRetrievalWeight: 1 }, namespace: 'test', updateSettings: vi.fn(), setSessionMemoryEnabled: vi.fn(), setDailyEnabled: vi.fn(), setDailyInjectionDays: vi.fn() })
+    const display = DisplayPage({ ...common, onBack: vi.fn() })
+    expect(deepElementProps(more).find(props => props.role === 'switch' && props['aria-label'] === '放到左侧栏')?.['aria-checked']).toBe(expected)
+    expect(deepElementProps(display).find(props => props.role === 'switch' && props['aria-label'] === '在左侧栏显示 StrataGate')?.['aria-checked']).toBe(expected)
   })
 
   it('keeps a finished Dreaming card hidden and shows the automatic completion toast', () => {
@@ -381,31 +391,15 @@ describe('StrataGate Web client contract', () => {
     const sidebar = registrations.find(({ metadata }) => metadata.name === 'sidebar.panellist' && metadata.id === 'stratagate-memory')
     const prompt = registrations.find(({ metadata }) => metadata.name === 'shell.overlay' && metadata.id === 'stratagate.sidebar-placement-prompt')
     expect(panel).toBeDefined()
-    expect(sidebar).toBeUndefined()
+    expect(sidebar).toBeDefined()
     expect(prompt).toBeUndefined()
-    const close = vi.fn()
-    await registration.render({ close })[1].onChooseSidebar()
-    expect(selectPanel).toHaveBeenCalledWith('stratagate-memory')
-    expect(close).toHaveBeenCalledOnce()
+    expect(registration.render({})[1].onChooseSidebar).toBeUndefined()
   })
 
-  it('dismisses the compact sidebar placement prompt and remembers the selected action', async () => {
-    const values = new Map<string, string>()
-    const { SidebarPlacementPrompt } = loadSupportHelpers([], {
-      localStorage: {
-        getItem: (key: string) => values.get(key) || null,
-        setItem: (key: string, value: string) => values.set(key, value),
-      },
-    })
-    let selected = 0
-    const first = SidebarPlacementPrompt({ usePluginSettings: (select: any) => select({ value: { showSidebarEntry: false }, writable: true }), onChooseSidebar: () => { selected += 1; return true } })
-    expect(JSON.stringify(first)).toContain('从左侧栏快速打开记忆')
-    await buttonProps(first, '放到左侧栏').onClick()
-    await Promise.resolve()
-    expect(selected).toBe(1)
-    expect(values.get('stratagate-dsh.sidebar-prompt.v1')).toBe('sidebar')
-
-    expect(values.get('stratagate-dsh.sidebar-prompt.v1')).toBe('sidebar')
+  it('does not render the sidebar placement reminder', () => {
+    const source = readFileSync(new URL('../src/client.js', import.meta.url), 'utf8')
+    expect(source).not.toContain('从左侧栏快速打开记忆')
+    expect(source).not.toContain('SidebarPlacementPrompt')
   })
 
   it('reconciles the real sidebar registry from accepted settings and cleans up the subscription', async () => {
@@ -415,7 +409,7 @@ describe('StrataGate Web client contract', () => {
     let listener: (() => void) | undefined
     const stop = vi.fn(() => { listener = undefined })
     const disposers = new Map<string, (() => void)>()
-    const layout = { activePanelId: 'stratagate-memory', selectPanel: vi.fn() }
+    const layout = { panelInfo: { getSnapshot: () => ({ activePanelId: 'stratagate-memory' }) }, selectPanel: vi.fn() }
     let accepted = true
     const form = {
       getSnapshot: () => snapshot,
@@ -433,27 +427,24 @@ describe('StrataGate Web client contract', () => {
     const entries = () => registry.entriesOfSlot('sidebar.panellist')
     expect(entries()).toHaveLength(0)
     snapshot = { status: 'ready', value: {} as { showSidebarEntry: boolean } }; listener?.()
-    expect(entries()).toHaveLength(0)
+    expect(entries()).toHaveLength(1)
     snapshot = { status: 'ready', value: { showSidebarEntry: false } }; listener?.()
     expect(entries()).toHaveLength(0)
     snapshot = { status: 'ready', value: { showSidebarEntry: true } }; listener?.()
     expect(entries()).toHaveLength(1)
     listener?.(); expect(entries()).toHaveLength(1)
     const section: any = registry.entriesOfSlot('settings.section')[0]
-    const close = vi.fn()
-    const page = section.component({ close })
     accepted = false
-    expect(await page[1].onChooseSidebar()).toBe(false)
-    expect(close).not.toHaveBeenCalled()
+    expect(await section.inject().setSidebarEntry(false)).toBe(false)
+    expect(entries()).toHaveLength(1)
     expect(layout.selectPanel).not.toHaveBeenCalled()
     accepted = true
     expect(await section.inject().setSidebarEntry(false)).toBe(true)
     expect(entries()).toHaveLength(0)
     expect(layout.selectPanel).toHaveBeenCalledWith(null)
     expect(registry.entriesOfSlot('main')).toHaveLength(1)
-    expect(await page[1].onChooseSidebar()).toBe(true)
+    expect(await section.inject().setSidebarEntry(true)).toBe(true)
     expect(entries()).toHaveLength(1)
-    expect(close).toHaveBeenCalledOnce()
     disposers.get('sidebar.panellist')!()
     expect(stop).toHaveBeenCalledOnce()
     expect(entries()).toHaveLength(0)
@@ -1604,7 +1595,7 @@ describe('StrataGate Web client contract', () => {
 
   it('uses the user-defined DSH Workspace title and keeps the compact header collision-free', () => {
     const source = readFileSync(new URL('../src/client.js', import.meta.url), 'utf8')
-    expect(source).toContain('function MemoryPage({ useWorkspaces, useSessions, navigationState, usePluginSettings, setSessionMemoryEnabled, setMemoryModel, setEffort, resetEffort, setStrataGateStatus, setShortTermStatus, setRetrievalStatus, setSidebarEntry, onOpenDreamingSession, onChooseSidebar, setDailyEnabled, setDailyTimeZone, setDailyInjectionDays })')
+    expect(source).toContain('function MemoryPage({ useWorkspaces, useSessions, navigationState, usePluginSettings, setSessionMemoryEnabled, setMemoryModel, setEffort, resetEffort, setStrataGateStatus, setShortTermStatus, setRetrievalStatus, setSidebarEntry, onOpenDreamingSession, setDailyEnabled, setDailyTimeZone, setDailyInjectionDays })')
     expect(source).toContain("settingsScope.bind({ namespace: 'stratagate-memory' })")
     expect(source).toContain("pluginSettingsScope.set('structuredReasoningEffort', mode)")
     expect(source).toContain("pluginSettingsScope.unset('structuredReasoningEffort')")

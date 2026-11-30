@@ -165,7 +165,7 @@ export async function apply(ctx: Context, config: StrataGateConfig): Promise<() 
     showStrataGateStatus: resolved.showStrataGateStatus ?? true,
     showShortTermStatus: resolved.showShortTermStatus ?? true,
     showRetrievalStatus: resolved.showRetrievalStatus ?? true,
-    showSidebarEntry: resolved.showSidebarEntry ?? false,
+    showSidebarEntry: resolved.showSidebarEntry ?? true,
   }
   let effortSource = (): EffortSettings => effortEntry
   ctx.inject(['settings'], (settingsCtx) => {

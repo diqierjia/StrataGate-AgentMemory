@@ -20,7 +20,7 @@ The plugin adapts DSH session events to the existing StrataGate memory engine; i
 
 ### Sidebar entry
 
-Use **Settings → StrataGate → More → Interface & display → Show StrataGate in the sidebar** to show or hide the entry. New installations hide the entry by default and offer to add it from settings. Previously saved on/off choices are preserved across upgrades and restarts. Hiding it leaves memory, retrieval and background processing running; settings remain accessible. When the entry is hidden, a reminder appears below the settings header. Dismissing it with “×” suppresses it in that browser until browser data is cleared. No reminder appears while the entry is enabled.
+Use **Settings → StrataGate → More → Interface & display → Show StrataGate in the sidebar** to show or hide the entry. New installations show the entry by default. If turned off, it stays hidden across restarts and upgrades; it can also be enabled again from More → Display → Show in sidebar. Previously saved on/off choices are preserved. Hiding it leaves memory, retrieval and background processing running; settings remain accessible.
 
 ### Optional Knowledge Graph, off by default
 
