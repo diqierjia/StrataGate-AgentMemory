@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.81
+
+- 加固核心事件权重计算边界防护（`packages/core/src/weights.ts`）：在 `memoryWeightAt` 中校验 `currentTurn`、`lastAdoptedTurn`、`mentionCount`、`floorWeight` 与 `forcedCap` 的有穷性并夹紧合法区间至 `[0, 1]`，保留所有正常有限输入及既有 `pinned` / `forcedCap` / `forgotten` / `archived` 语义，防止脏历史数据或 `0 * Infinity` 导致 `NaN` 穿透记忆召回排序，并补齐对应单元测试。
+
 ## 0.3.80
 
 - 修复长期记忆「时间线」遗漏目录中可见 `agentEvents` 的问题：在启用 Agent 记忆权重时，时间线分页、筛选、搜索与 `dashboard` 时间线视图统一纳入可见 `agentEvents`，关闭权重时继续隐藏。

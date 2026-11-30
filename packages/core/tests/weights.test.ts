@@ -51,4 +51,15 @@ describe('Event weight decay', () => {
     expect(memoryWeightAt(routineMemory({ pinned: true }, 'forgotten'), 0)).toBe(0);
     expect(memoryWeightAt(routineMemory({ pinned: true }, 'archived'), 0)).toBe(0);
   });
+
+  it('guards against NaN and non-finite turns or weight fields without leaking NaN into ranking', () => {
+    expect(memoryWeightAt(routineMemory(), Number.NaN)).toBe(1);
+    expect(memoryWeightAt(routineMemory(), Number.POSITIVE_INFINITY, 0)).toBe(1);
+    expect(memoryWeightAt(routineMemory({ lastAdoptedTurn: Number.NaN }), 50)).toBe(1);
+    expect(memoryWeightAt(routineMemory({ mentionCount: Number.NaN }), 50)).toBeCloseTo(memoryWeightAt(routineMemory(), 50), 12);
+    expect(memoryWeightAt(routineMemory({ mentionCount: Number.POSITIVE_INFINITY }), 50)).toBeCloseTo(memoryWeightAt(routineMemory(), 50), 12);
+    expect(memoryWeightAt(routineMemory({ floorWeight: Number.NaN }), 50)).toBeCloseTo(memoryWeightAt(routineMemory(), 50), 12);
+    expect(memoryWeightAt(routineMemory({ forcedCap: Number.NaN }), 0)).toBe(1);
+    expect(memoryWeightAt(routineMemory({ floorWeight: 2, forcedCap: -0.5 }), 0)).toBe(0);
+  });
 });
