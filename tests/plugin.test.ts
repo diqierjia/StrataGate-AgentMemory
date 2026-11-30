@@ -334,6 +334,7 @@ describe('DSH plugin composition', () => {
         namespace: plugin.STRATAGATE_SETTINGS_NAMESPACE,
         entry: {
           structuredReasoningEffort: expected,
+          sessionMemoryEnabled: true,
           showStrataGateStatus: true,
           showShortTermStatus: true,
           showRetrievalStatus: true,

@@ -24,6 +24,7 @@ export function resolveMemoryModel(value: MemoryModelSelection | undefined): Mem
 }
 
 export interface Config {
+  sessionMemoryEnabled?: boolean
   dailyNotesEnabled?: boolean
   dailyNotesTimeZone?: string
   dailyNotesInjectionDays?: number
@@ -60,6 +61,7 @@ export interface Config {
 }
 
 export interface ResolvedConfig {
+  sessionMemoryEnabled?: boolean
   dailyNotesEnabled?: boolean
   dailyNotesTimeZone?: string
   dailyNotesInjectionDays?: number
@@ -98,6 +100,7 @@ export interface ResolvedConfig {
 export interface StructuredReasoningEffortSettings {
   memoryModel?: MemoryModelSelection
   structuredReasoningEffort: StructuredReasoningEffortMode
+  sessionMemoryEnabled: boolean
   showStrataGateStatus: boolean
   showShortTermStatus: boolean
   showRetrievalStatus: boolean
@@ -109,6 +112,9 @@ export const StructuredReasoningEffortSettings: z<StructuredReasoningEffortSetti
   structuredReasoningEffort: z.union(['auto', 'force-off'] as const).default('auto')
     .description('记忆处理结构化调用的推理档位策略')
     .comment('auto：仅在模型明确支持 off 时使用；force-off：优先使用 off，不支持或能力检查失败时安全降级，并对同一模型只告警一次。'),
+  sessionMemoryEnabled: z.boolean().default(true)
+    .description('启用会话记忆（对话压缩）')
+    .comment('按轮封块并分层压缩较早对话。关闭后由宿主原生管理对话上下文，不再替换历史消息；长期记忆仍按轮次自动提取，已有记录保留。'),
   showStrataGateStatus: z.boolean().default(true)
     .description('显示 StrataGate 状态提示')
     .comment('关闭后隐藏聊天界面中的 StrataGate 状态信息；记忆、检索和后台处理不受影响。'),
@@ -130,6 +136,7 @@ export function volatileIfSupported<T>(schema: T): T {
 }
 
 export const Config = z.object({
+  sessionMemoryEnabled: volatileIfSupported(z.boolean().default(true)),
   dailyNotesEnabled: volatileIfSupported(z.boolean().default(true)),
   dailyNotesTimeZone: volatileIfSupported(z.string()),
   dailyNotesInjectionDays: volatileIfSupported(z.natural().min(1).max(30).default(3)),
@@ -200,6 +207,7 @@ export function isLiveConfigValue(value: unknown): value is { get(): unknown } {
 }
 
 export function resolveConfig(config: Config): ResolvedConfig {
+  const sessionMemoryEnabled = liveConfigValue(config.sessionMemoryEnabled)
   const dailyNotesEnabled = liveConfigValue(config.dailyNotesEnabled)
   const dailyNotesTimeZone = liveConfigValue(config.dailyNotesTimeZone)
   const dailyNotesInjectionDays = liveConfigValue(config.dailyNotesInjectionDays)
@@ -218,6 +226,7 @@ export function resolveConfig(config: Config): ResolvedConfig {
   if (config.dailyNotesContextMaxChars !== undefined && (!Number.isSafeInteger(config.dailyNotesContextMaxChars) || config.dailyNotesContextMaxChars < 1024)) throw new TypeError('dailyNotesContextMaxChars must be an integer >= 1024')
   if (dailyNotesInjectionDays !== undefined && (!Number.isSafeInteger(dailyNotesInjectionDays) || dailyNotesInjectionDays < 1 || dailyNotesInjectionDays > 30)) throw new TypeError('dailyNotesInjectionDays must be an integer between 1 and 30')
   return {
+    sessionMemoryEnabled: sessionMemoryEnabled ?? true,
     dailyNotesInjectionDays: dailyNotesInjectionDays ?? 3,
     dailyNotesEnabled: dailyNotesEnabled ?? true,
     ...(dailyNotesTimeZone !== undefined ? { dailyNotesTimeZone } : {}),

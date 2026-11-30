@@ -37,13 +37,9 @@ export const STRATAGATE_SETTINGS_NAMESPACE = 'stratagate-memory'
 export { Config }
 export type { StrataGateConfig as PluginConfig }
 
-function memoryProtocol(dailyEnabled: boolean, injectionDays = 3, graphEnabled = true): string {
-  const sections = [
-    `[StrataGate memory protocol]
-
-StrataGate provides durable, evidence-gated memory through memory_* tools.
-
-StrataGate represents earlier conversation history as layered Blocks:
+export function memoryProtocol(dailyEnabled: boolean, injectionDays = 3, graphEnabled = true, sessionMemoryEnabled = true): string {
+  const sessionMemorySection = sessionMemoryEnabled
+    ? `StrataGate represents earlier conversation history as layered Blocks:
 
 - L0: title and topical tags — the most compressed view.
 - L1: short self-contained summary.
@@ -52,7 +48,14 @@ StrataGate represents earlier conversation history as layered Blocks:
 - L4: readable near-verbatim conversation.
 - L5: complete source messages and tool records.
 
-Higher levels contain more source detail. When a \`[StrataGate historical conversation block]\` checkpoint omits detail needed for the task, call \`memory_expand_block\` with its Block id and a suitable target level before inferring omitted content.
+Higher levels contain more source detail. When a \`[StrataGate historical conversation block]\` checkpoint omits detail needed for the task, call \`memory_expand_block\` with its Block id and a suitable target level before inferring omitted content.`
+    : `Session Memory compression is disabled: the host manages conversation context natively without replacing turns into compressed Blocks. When you need surrounding raw turns for an archived Event or earlier conversation, call \`memory_expand_block\` (L4 or L5) or \`memory_search_raw\`.`
+  const sections = [
+    `[StrataGate memory protocol]
+
+StrataGate provides durable, evidence-gated memory through memory_* tools.
+
+${sessionMemorySection}
 
 Memory use:
 
@@ -140,6 +143,11 @@ export async function apply(ctx: Context, config: StrataGateConfig): Promise<() 
   // any other stored setting.
   ctx.on('loader/volatile-update', () => {
     try {
+      runtime.applyLiveSessionMemory(liveConfigValue(config.sessionMemoryEnabled))
+    } catch (error) {
+      ctx.logger.warn(`stratagate-memory session-memory live update failed: ${renderError(error)}`)
+    }
+    try {
       runtime.applyLiveDailyNotes(
         liveConfigValue(config.dailyNotesEnabled),
         liveConfigValue(config.dailyNotesTimeZone),
@@ -153,6 +161,7 @@ export async function apply(ctx: Context, config: StrataGateConfig): Promise<() 
   const effortEntry: EffortSettings = {
     ...(resolved.memoryModel ? { memoryModel: resolved.memoryModel } : {}),
     structuredReasoningEffort: resolved.structuredReasoningEffort ?? 'auto',
+    sessionMemoryEnabled: resolved.sessionMemoryEnabled ?? true,
     showStrataGateStatus: resolved.showStrataGateStatus ?? true,
     showShortTermStatus: resolved.showShortTermStatus ?? true,
     showRetrievalStatus: resolved.showRetrievalStatus ?? true,
@@ -171,6 +180,7 @@ export async function apply(ctx: Context, config: StrataGateConfig): Promise<() 
         onChange: () => {
           models.setStructuredReasoningEffort(effortSource().structuredReasoningEffort)
           models.setMemoryModel(effortSource().memoryModel)
+          runtime.applyLiveSessionMemory(effortSource().sessionMemoryEnabled)
         },
       })
     } else if (settings.configure) {
@@ -181,7 +191,7 @@ export async function apply(ctx: Context, config: StrataGateConfig): Promise<() 
   ctx.systemPrompt.section({
     name: 'tool:stratagate-memory',
     order: 113,
-    text: () => memoryProtocol(runtime.dailyNotesEnabled, runtime.dailyNotes.injectionDays, runtime.graphEnabled),
+    text: () => memoryProtocol(runtime.dailyNotesEnabled, runtime.dailyNotes.injectionDays, runtime.graphEnabled, runtime.sessionMemoryEnabled),
   })
   // The agent loop claims Inbox messages before system-prompt assembly and
   // appends them to the session only afterwards. Bridge the current user input

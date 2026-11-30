@@ -116,6 +116,8 @@ export interface StrataGateOptions {
   graphEnabled?: boolean;
   /** Installation-wide policy, synchronously read at every Graph boundary. */
   graphPolicy?: () => GraphRuntimePolicy;
+  /** Whether sealed conversation turns run L0-L2 session compression; defaults to true. */
+  sessionMemoryEnabled?: boolean | (() => boolean);
   summarizer?: BlockSummarizer;
   extractor?: EventExtractor;
   eventDuplicateDecider?: EventDuplicateDecider;
@@ -216,13 +218,17 @@ function defaultGraphIdFactory(prefix: 'node' | 'edge' | 'gfact' | 'gproj'): str
 }
 
 export function renderBlock(block: MemoryBlock, level: BlockLevel): string {
-  if (block.processingStatus !== 'ready' || !block.l0Title || !block.l0Tags || !block.l1Summary || !block.l2Keypoints) {
+  if (block.processingStatus !== 'ready') {
+    throw new Error(`Block ${block.id} is not ready for rendering`);
+  }
+  const hasSummary = Boolean(block.l0Title && block.l0Tags && block.l1Summary && block.l2Keypoints);
+  if (level < 3 && !hasSummary) {
     throw new Error(`Block ${block.id} is not ready for rendering`);
   }
   let body: string;
-  if (level === 0) body = `${block.l0Title}\nTags: ${block.l0Tags.join(', ') || 'none'}`;
-  else if (level === 1) body = block.l1Summary;
-  else if (level === 2) body = block.l2Keypoints.map((point) => `- ${point}`).join('\n') || block.l1Summary;
+  if (level === 0) body = `${block.l0Title}\nTags: ${block.l0Tags!.join(', ') || 'none'}`;
+  else if (level === 1) body = block.l1Summary!;
+  else if (level === 2) body = block.l2Keypoints!.map((point) => `- ${point}`).join('\n') || block.l1Summary!;
   else {
     const deterministic = deterministicBlockLayers(block.l5Raw);
     body = level === 3 ? deterministic.l3Condensed
@@ -400,6 +406,7 @@ export class StrataGate {
   private graphEpoch = 0;
   private graphApprovedEventIds: string[] = [];
   private readonly graphPolicy: (() => GraphRuntimePolicy) | undefined;
+  private readonly sessionMemoryPolicy: boolean | (() => boolean) | undefined;
   private readonly summarizer: BlockSummarizer | undefined;
   private readonly extractor: EventExtractor | undefined;
   private readonly eventDuplicateDecider: EventDuplicateDecider | undefined;
@@ -455,6 +462,7 @@ export class StrataGate {
     this.eventDecayLambdaValue = eventDecayLambda;
     this.graphEnabledValue = options.graphEnabled === true;
     this.graphPolicy = options.graphPolicy;
+    this.sessionMemoryPolicy = options.sessionMemoryEnabled;
     this.summarizer = options.summarizer;
     this.extractor = options.extractor;
     this.eventDuplicateDecider = options.eventDuplicateDecider;
@@ -490,6 +498,7 @@ export class StrataGate {
         ...(options.eventDecayLambda !== undefined ? { eventDecayLambda: options.eventDecayLambda } : {}),
         ...(options.graphEnabled !== undefined ? { graphEnabled: options.graphEnabled } : {}),
         ...(options.graphPolicy ? { graphPolicy: options.graphPolicy } : {}),
+        ...(options.sessionMemoryEnabled !== undefined ? { sessionMemoryEnabled: options.sessionMemoryEnabled } : {}),
         ...(options.summarizer ? { summarizer: options.summarizer } : {}),
         ...(options.extractor ? { extractor: options.extractor } : {}),
         ...(options.eventDuplicateDecider ? { eventDuplicateDecider: options.eventDuplicateDecider } : {}),
@@ -546,6 +555,7 @@ export class StrataGate {
     }
     const memoryOptions: StrataGateOptions = {};
     if (options.graphPolicy) memoryOptions.graphPolicy = options.graphPolicy;
+    if (options.sessionMemoryEnabled !== undefined) memoryOptions.sessionMemoryEnabled = options.sessionMemoryEnabled;
     if (loadedSnapshot) memoryOptions.blockTurnSize = loadedSnapshot.blockTurnSize;
     else if (options.blockTurnSize !== undefined) memoryOptions.blockTurnSize = options.blockTurnSize;
     if (loadedSnapshot) memoryOptions.blockDecayLambda = loadedSnapshot.blockDecayLambda;
@@ -3001,16 +3011,26 @@ export class StrataGate {
     }));
   }
 
+  private isSessionMemoryEnabled(): boolean {
+    if (typeof this.sessionMemoryPolicy === 'function') return this.sessionMemoryPolicy() !== false;
+    return this.sessionMemoryPolicy !== false;
+  }
+
+  private isCompressedBlock(block: Pick<MemoryBlock, 'id'>): boolean {
+    return this.summaryJobs.get(block.id)?.status !== 'skipped';
+  }
+
   /**
    * Return decayed block views. Passing a threadId limits the result to that
    * conversation; omitting it intentionally returns every thread in this
    * StrataGate namespace (never another namespace).
    */
   getBlockContext(threadId?: string, blockIds?: ReadonlySet<string>): BlockContextEntry[] {
-    const timeline = buildBlockTimeline(this.blocks);
+    const compressed = this.blocks.filter((block) => this.isCompressedBlock(block));
+    const timeline = buildBlockTimeline(compressed);
     const blocks = threadId === undefined
-      ? this.blocks.filter((block) => block.processingStatus === 'ready')
-      : this.blocks.filter((block) => block.threadId === threadId && block.processingStatus === 'ready');
+      ? compressed.filter((block) => block.processingStatus === 'ready')
+      : compressed.filter((block) => block.threadId === threadId && block.processingStatus === 'ready');
     return blocks.filter((block) => !blockIds || blockIds.has(block.id)).map((block) => {
       const { age, level } = getBlockDecayView(block, timeline.get(block.id)!, this.blockDecayLambda);
       block.pointerCurrentLevel = level;
@@ -3099,7 +3119,24 @@ export class StrataGate {
       const block = this.blocks.find((candidate) => candidate.id === id);
       if (!block) throw new Error(`Unknown block: ${id}`);
       if (block.processingStatus !== 'ready') throw new Error(`Block ${id} is not ready for decay or expansion`);
-      const position = buildBlockTimeline(this.threadBlocks(block.threadId)).get(block.id)!;
+      if (!this.isCompressedBlock(block)) {
+        if (source === 'user') {
+          throw new Error(`Block ${id} was archived without session compression and cannot change conversation layer`);
+        }
+        const requested = normalizeBlockLevel(target, 4);
+        const level = (requested < 3 ? 3 : requested) as BlockLevel;
+        return {
+          id: block.id,
+          ...(block.threadId ? { threadId: block.threadId } : {}),
+          turnRange: [block.startTurn, block.endTurn] as [number, number],
+          age: 0,
+          level,
+          label: blockLevelLabel(level),
+          content: renderBlock(block, level),
+        };
+      }
+      const compressed = this.threadBlocks(block.threadId).filter((candidate) => this.isCompressedBlock(candidate));
+      const position = buildBlockTimeline(compressed).get(block.id)!;
       const { age, level: current } = getBlockDecayView(block, position, this.blockDecayLambda);
       const level = normalizeBlockLevel(target, current);
       const result: BlockContextEntry = {
@@ -4502,9 +4539,11 @@ export class StrataGate {
     const sequence = this.blocks.length + 1;
     const threadBlocks = this.threadBlocks(threadId);
     const previous = threadBlocks.at(-1);
-    const blockPosition = threadBlocks.length + 1;
+    const compressedCount = threadBlocks.filter((candidate) => this.isCompressedBlock(candidate)).length;
+    const blockPosition = compressedCount + 1;
     const startTurn = previous ? previous.endTurn + 1 : 1;
     const endTurn = startTurn + this.blockTurnSize - 1;
+    const sessionMemoryEnabled = this.isSessionMemoryEnabled();
     return this.commitMutation(() => {
       const currentRaw = this.pendingBlockMessages(threadId);
       if (!sameIds(currentRaw.map((message) => message.id), raw.map((message) => message.id))) {
@@ -4518,6 +4557,7 @@ export class StrataGate {
         endTurn,
         createdAt: raw.at(-1)?.createdAt ?? toUtc8Iso(this.now()),
         processingStatus: 'pending',
+        ...(!sessionMemoryEnabled ? { shouldExtract: true } : {}),
         ...deterministic,
         pointerCurrentLevel: 5,
         surfaceCurrentLevel: 5,
@@ -4540,7 +4580,7 @@ export class StrataGate {
       const updatedAt = toUtc8Iso(this.now());
       this.summaryJobs.set(block.id, {
         blockId: block.id,
-        status: 'pending',
+        status: sessionMemoryEnabled ? 'pending' : 'skipped',
         attempts: 0,
         lastError: null,
         nextRetryAt: null,
@@ -4553,49 +4593,71 @@ export class StrataGate {
   private async processBlock(block: MemoryBlock, options: { retryFailed: boolean }): Promise<EventCard[]> {
     if (block.processingStatus === 'ready') return [];
     const summary = this.summaryJobs.get(block.id);
-    if (!summary || summary.status !== 'succeeded') {
-      if (!this.summarizer || !this.jobCanRun(summary, options.retryFailed)) return [];
-      const claimed = await this.commitMutation(() => {
-        const current = this.summaryJobs.get(block.id);
-        if (!current || !this.jobCanRun(current, options.retryFailed)) return false;
-        this.summaryJobs.set(block.id, {
-          ...current,
-          status: 'running',
-          attempts: current.attempts + 1,
-          lastError: null,
-          nextRetryAt: null,
-          leaseUntil: new Date(this.now().getTime() + DERIVATION_LEASE_MS).toISOString(),
-          updatedAt: toUtc8Iso(this.now()),
-        });
-        return true;
-      });
-      if (!claimed) return [];
-      try {
-        const generated = await this.withDerivationLease('summary', block.id, () => this.summarizer!(block.l5Raw));
-        if (!generated.l0Title.trim() || !generated.l1Summary.trim()
-          || !Array.isArray(generated.l0Tags) || !Array.isArray(generated.l2Keypoints)
-          || typeof generated.shouldExtract !== 'boolean') {
-          throw new Error('Block summarizer returned invalid L0-L2 layers');
-        }
+    if (summary?.status === 'skipped') {
+      if (block.shouldExtract !== true) {
         await this.commitMutation(() => {
-          block.l0Title = generated.l0Title;
-          block.l0Tags = [...generated.l0Tags];
-          block.l1Summary = generated.l1Summary;
-          block.l2Keypoints = [...generated.l2Keypoints];
-          block.shouldExtract = generated.shouldExtract;
+          block.shouldExtract = true;
+        });
+      }
+    } else if (!summary || summary.status !== 'succeeded') {
+      if (!this.isSessionMemoryEnabled()) {
+        if (!this.jobCanRun(summary, options.retryFailed)) return [];
+        await this.commitMutation(() => {
           const current = this.summaryJobs.get(block.id);
-          if (!current) throw new Error(`Missing summary job for block: ${block.id}`);
+          if (!current || !this.jobCanRun(current, options.retryFailed)) return;
+          block.shouldExtract = true;
           this.summaryJobs.set(block.id, {
             ...current,
-            status: 'succeeded',
+            status: 'skipped',
             lastError: null,
             nextRetryAt: null,
             updatedAt: toUtc8Iso(this.now()),
           });
         });
-      } catch (error) {
-        await this.failSummary(block.id, error);
-        return [];
+      } else {
+        if (!this.summarizer || !this.jobCanRun(summary, options.retryFailed)) return [];
+        const claimed = await this.commitMutation(() => {
+          const current = this.summaryJobs.get(block.id);
+          if (!current || !this.jobCanRun(current, options.retryFailed)) return false;
+          this.summaryJobs.set(block.id, {
+            ...current,
+            status: 'running',
+            attempts: current.attempts + 1,
+            lastError: null,
+            nextRetryAt: null,
+            leaseUntil: new Date(this.now().getTime() + DERIVATION_LEASE_MS).toISOString(),
+            updatedAt: toUtc8Iso(this.now()),
+          });
+          return true;
+        });
+        if (!claimed) return [];
+        try {
+          const generated = await this.withDerivationLease('summary', block.id, () => this.summarizer!(block.l5Raw));
+          if (!generated.l0Title.trim() || !generated.l1Summary.trim()
+            || !Array.isArray(generated.l0Tags) || !Array.isArray(generated.l2Keypoints)
+            || typeof generated.shouldExtract !== 'boolean') {
+            throw new Error('Block summarizer returned invalid L0-L2 layers');
+          }
+          await this.commitMutation(() => {
+            block.l0Title = generated.l0Title;
+            block.l0Tags = [...generated.l0Tags];
+            block.l1Summary = generated.l1Summary;
+            block.l2Keypoints = [...generated.l2Keypoints];
+            block.shouldExtract = generated.shouldExtract;
+            const current = this.summaryJobs.get(block.id);
+            if (!current) throw new Error(`Missing summary job for block: ${block.id}`);
+            this.summaryJobs.set(block.id, {
+              ...current,
+              status: 'succeeded',
+              lastError: null,
+              nextRetryAt: null,
+              updatedAt: toUtc8Iso(this.now()),
+            });
+          });
+        } catch (error) {
+          await this.failSummary(block.id, error);
+          return [];
+        }
       }
     }
     if (block.shouldExtract === false) {
@@ -4624,7 +4686,7 @@ export class StrataGate {
   }
 
   private jobCanRun(job: { status: string; attempts: number; nextRetryAt: string | null } | undefined, force: boolean): boolean {
-    if (!job || job.attempts >= DERIVATION_MAX_ATTEMPTS || job.status === 'running' || job.status === 'succeeded') return false;
+    if (!job || job.attempts >= DERIVATION_MAX_ATTEMPTS || job.status === 'running' || job.status === 'succeeded' || job.status === 'skipped') return false;
     return force || job.nextRetryAt === null || Date.parse(job.nextRetryAt) <= this.now().getTime();
   }
 
@@ -4648,12 +4710,19 @@ export class StrataGate {
   }
 
   private markBlockReady(block: MemoryBlock): void {
-    if (!block.l0Title || !block.l0Tags || !block.l1Summary || !block.l2Keypoints || typeof block.shouldExtract !== 'boolean') {
+    const summarySkipped = this.summaryJobs.get(block.id)?.status === 'skipped';
+    if (!summarySkipped && (!block.l0Title || !block.l0Tags || !block.l1Summary || !block.l2Keypoints || typeof block.shouldExtract !== 'boolean')) {
       throw new Error(`Block ${block.id} cannot become ready without validated L0-L2 layers`);
     }
     block.processingStatus = 'ready';
+    if (summarySkipped) {
+      block.pointerCurrentLevel = 5;
+      block.surfaceCurrentLevel = 5;
+      return;
+    }
     // Derivation completion does not advance the sealed clock or reset age.
-    const position = buildBlockTimeline(this.threadBlocks(block.threadId)).get(block.id)!;
+    const compressed = this.threadBlocks(block.threadId).filter((candidate) => this.isCompressedBlock(candidate));
+    const position = buildBlockTimeline(compressed).get(block.id)!;
     block.pointerCurrentLevel = getBlockDecayView(block, position, this.blockDecayLambda).level;
   }
 
@@ -4690,7 +4759,9 @@ export class StrataGate {
     let allowedTimelineEventIds: ReadonlySet<string> = new Set();
     try {
       const query = [target.l0Title, target.l1Summary, ...(target.l2Keypoints ?? [])]
-        .filter(Boolean).join(' ');
+        .filter(Boolean).join(' ')
+        || target.l3Condensed.slice(0, 600)
+        || target.l5Raw.filter((message) => message.role === 'user').map((message) => message.content).join(' ').slice(0, 600);
       const relevant = query
         ? (await this.searchEvents(query, { limit: 8, trackRetrieval: false })).map(({ event }) => event)
         : [];

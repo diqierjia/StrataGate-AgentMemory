@@ -887,6 +887,9 @@ window.__ModuleLoader__.load({
       .sg-pillar-gap{height:0;margin:calc(16 * var(--sg-overview-unit)) 0 calc(16 * var(--sg-overview-unit)) calc(var(--sg-bar-width) + calc(24 * var(--sg-overview-unit)));border-top:1px dashed var(--sg-border)}
       .sg-pillar-name,.sg-pillar-use,.sg-pillar-val{display:flex;align-items:center;min-width:0}
       .sg-pillar-name b{font-size:calc(28 * var(--sg-overview-unit));font-weight:600;white-space:nowrap}
+      .sg-pillar-off{margin-left:8px;padding:1px 7px;border:1px solid var(--sg-border);border-radius:999px;background:var(--sg-soft);color:var(--sg-muted);font-size:11px;font-weight:500;line-height:1.5;white-space:nowrap}
+      .sg-pillar-row.is-off .sg-pillar-bar{opacity:.4}
+      .sg-ss-disabled-note{color:var(--sg-muted);font-size:12px}
       .sg-pillar-use:empty{display:none}
       .sg-ov .sg-used{gap:calc(6 * var(--sg-overview-unit));font-family:inherit;font-size:calc(24 * var(--sg-overview-unit));line-height:1.2}
       .sg-ov .sg-used svg{width:calc(23 * var(--sg-overview-unit));height:calc(20 * var(--sg-overview-unit))}

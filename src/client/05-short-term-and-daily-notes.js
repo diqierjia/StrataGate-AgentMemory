@@ -40,7 +40,7 @@
       return layers.length ? '这一层尚未生成。' : '暂时无法读取这段历史的分层内容。'
     }
 
-    function BlockLayerPanel({ block, detail, loading, error, previewLevel, onPreview, expandingLevel, selectionBusy, onExpand, onRetry }) {
+    function BlockLayerPanel({ block, detail, loading, error, previewLevel, onPreview, expandingLevel, selectionBusy, onExpand, onRetry, sessionMemoryEnabled = true }) {
       const applied = visibleBlockLevel(block)
       const fallbackLevel = applied === null ? 0 : Math.min(5, Math.max(0, applied))
       const active = Number.isInteger(previewLevel) && previewLevel >= 0 && previewLevel <= 5 ? previewLevel : fallbackLevel
@@ -85,17 +85,21 @@
           error && !detail && onRetry ? h('div', { style: { marginTop: '8px' } }, h('button', { type: 'button', className: 'sg-quiet-button', onClick: onRetry }, '重新读取')) : null),
         block.virtual ? h('p', { className: 'sg-ss-virtual-note' }, '旧会话展示片段为只读内容，不会改写原始数据库。') : null,
         h('div', { className: 'sg-ss-apply' },
-          h('span', null, showDelta ? h('span', { className: 'sg-ss-apply-delta' }, formatShortTokens(appliedTokens) + ' → ' + formatShortTokens(activeTokens)) : null),
+          h('span', null, !sessionMemoryEnabled
+            ? h('span', { className: 'sg-ss-disabled-note' }, '开启会话记忆后可应用到对话')
+            : showDelta ? h('span', { className: 'sg-ss-apply-delta' }, formatShortTokens(appliedTokens) + ' → ' + formatShortTokens(activeTokens)) : null),
           h('span', { className: 'sg-ss-apply-right' },
             showDelta ? h('button', { type: 'button', className: 'sg-ss-ghost', disabled: busy, onClick: () => onPreview?.(applied) }, '回到当前') : null,
             block.virtual
               ? h('button', { type: 'button', className: 'sg-ss-primary', disabled: true }, '只读片段')
-              : h('button', {
-                  type: 'button',
-                  className: 'sg-ss-primary',
-                  disabled: busy || !changed,
-                  onClick: () => void onExpand?.(active),
-                }, expandingLevel >= 0 ? '正在应用…' : changed ? '改用「' + SHORT_TERM_LEVELS[active].name + '」' : '正在使用'))))
+              : !sessionMemoryEnabled
+                ? h('button', { type: 'button', className: 'sg-ss-primary', disabled: true }, '会话记忆已关闭')
+                : h('button', {
+                    type: 'button',
+                    className: 'sg-ss-primary',
+                    disabled: busy || !changed,
+                    onClick: () => void onExpand?.(active),
+                  }, expandingLevel >= 0 ? '正在应用…' : changed ? '改用「' + SHORT_TERM_LEVELS[active].name + '」' : '正在使用'))))
     }
 
     function visibleBlockLevel(block) {
@@ -399,7 +403,10 @@
             : h('div', { className: 'sg-daily-state' }, h('span', { className: 'sg-daily-icon-wrap' }, h(DailyIcon, { name: 'notebook' })), h('h3', null, '还没有笔记'), h('p', null, 'Agent 推进工作时会自动记录。'))))
     }
 
-    function ShortTermPage({ blocks, blockPage, openBlock, conversations, activeThreadId, namespace, onConversationChange, refresh, blockTurnSize = 6 }) {
+    function ShortTermPage({ blocks, blockPage, openBlock, conversations, activeThreadId, namespace, onConversationChange, refresh, blockTurnSize = 6, usePluginSettings, sessionMemoryEnabled: serverSessionMemoryEnabled }) {
+      const pluginSettings = usePluginSettings ? usePluginSettings((state) => state) : null
+      const liveSessionMemoryEnabled = pluginSettings?.value?.sessionMemoryEnabled
+      const sessionMemoryEnabled = liveSessionMemoryEnabled !== undefined ? liveSessionMemoryEnabled !== false : serverSessionMemoryEnabled !== false
       const pagedBlocks = usePagedMemory({ namespace, kind: 'blocks', initialItems: blocks, initialPage: blockPage, fallbackLimit: 40, extraParams: { threadId: activeThreadId } })
       const visible = [...pagedBlocks.items].sort((a, b) => Number(a.sequence || 0) - Number(b.sequence || 0) || String(a.createdAt).localeCompare(String(b.createdAt)))
       const [selectedId, setSelectedId] = React.useState('')
@@ -503,8 +510,12 @@
       return h(React.Fragment, null,
         h('div', { className: 'sg-pg-head' },
           h('div', { className: 'sg-pg-title' }, h('i', { className: 'sg-sw water', 'aria-hidden': 'true' }), h('h2', null, '会话记忆')),
+          !sessionMemoryEnabled ? h('span', { className: 'sg-pg-tag' }, '已关闭 · 由宿主原生管理上下文') : null,
           conversations.length ? h('span', { className: 'sg-pg-end' }, h('label', { className: 'sg-conversation' }, h('span', null, '当前对话'), h('select', { value: activeThreadId || '', onChange: (event) => onConversationChange(event.target.value), 'aria-label': '当前对话' }, conversations.map((conversation) => h('option', { key: conversation.id, value: conversation.id }, conversation.label))))) : null),
-        h('section', { className: 'sg-block-list sg-ss-list', 'aria-label': 'Block 列表' },
+        !sessionMemoryEnabled ? h('div', { className: 'sg-daily-off', 'data-testid': 'stratagate-session-memory-off' }, h(DailyIcon, { name: 'pause' }), '会话记忆已关闭，不再压缩新对话，历史上下文交由宿主原生管理。下方保留已有记录。') : null,
+        !sessionMemoryEnabled && visible.length === 0
+          ? h(Empty, { title: '还没有会话记忆记录', copy: '当前已关闭会话记忆，新对话由宿主原生管理；长期记忆仍会每 ' + openCapacity + ' 轮自动提取。' })
+          : h('section', { className: 'sg-block-list sg-ss-list', 'aria-label': 'Block 列表' },
           h('section', { className: 'sg-visually-hidden', 'aria-labelledby': 'sg-decay-title' },
             h('h2', { id: 'sg-decay-title' }, '块衰减总览'),
             h('div', { className: 'sg-distribution', 'aria-label': 'Block 当前层级分布' }, visible.map((block) => h('span', { key: block.id, className: 'sg-level-chip', 'data-level': visibleBlockLevel(block) === null ? undefined : String(block.currentLevel), title: 'Block #' + block.sequence }, visibleBlockLevel(block) === null ? '尚未确认' : 'L' + block.currentLevel)), h('span', { className: 'sg-level-chip sg-open-chip' }, '开放块 · 未封存')),
@@ -545,13 +556,13 @@
                     } }),
                     summaryUnavailable(block) ? h(SummaryUnavailable, { key: namespace + ':' + block.id, namespace, block }) : null)
                 }),
-                h('div', { className: 'sg-block-unit' }, h('div', { className: 'sg-ss-open' },
+                sessionMemoryEnabled ? h('div', { className: 'sg-block-unit' }, h('div', { className: 'sg-ss-open' },
                   h('span', { className: 'sg-ss-turns' }, '第 ' + openFrom + ' 轮起'),
                   h('span', { className: 'sg-ss-title' }, '正在记录'),
                   h('span', { className: 'sg-ss-tail' },
                     h('span', { className: 'sg-ss-dots', role: 'img', 'aria-label': '已记录 ' + openUsed + ' 轮，还差 ' + openLeft + ' 轮封存' },
                       Array.from({ length: openCapacity }, (_, index) => h('i', { key: index, className: index < openUsed ? '' : 'o' }))),
-                    h('span', { className: 'sg-ss-cost' }, '还差 ' + openLeft + ' 轮'))))),
+                    h('span', { className: 'sg-ss-cost' }, '还差 ' + openLeft + ' 轮')))) : null),
               visible.length ? h('div', { className: 'sg-ss-foot' },
                 h('span', { className: 'sg-ss-scale', title: '默认越早的对话越简略，也可手动调高' },
                   h('span', null, '更早'),
@@ -570,6 +581,7 @@
                 expandingLevel: expanding.scope === scope && expanding.blockId === selectedBlock.id ? expanding.level : -1,
                 onExpand: (level) => expandTo(selectedBlock, level),
                 onRetry: () => fetchDetail(selectedBlock.id),
+                sessionMemoryEnabled,
               })) : null)),
         showPagination ? h(Pagination, { page: pagedBlocks.page, loading: pagedBlocks.loading, error: pagedBlocks.error, onOffset: pagedBlocks.loadOffset }) : null)
     }
@@ -766,6 +778,8 @@
         const graphFailed = graphJobs.some((job) => terminalFailedKeys.has(statusJobKey(job)))
         const shortStage = summaryFailed
           ? { kind: 'failed', mark: '!', label: '终态失败，可重试' }
+            : summaryJob?.status === 'skipped'
+              ? { kind: 'skipped', mark: '–', label: '已关闭（跳过）' }
             : summaryJob?.status === 'running'
               ? { kind: 'processing', mark: '●', label: '处理中' }
               : summaryJob?.state === 'retryable'
@@ -788,7 +802,7 @@
             ? stageForJobs(extractionJobs, false, '等待提取')
             : graphJobs.length
               ? { kind: 'done', mark: '✓', label: '已完成' }
-            : shortStage.kind !== 'done'
+            : shortStage.kind !== 'done' && shortStage.kind !== 'skipped'
               ? { kind: 'waiting', mark: '○', label: '等待短期摘要' }
               : item.shouldExtract === false
                 ? { kind: 'skipped', mark: '–', label: '无需提取' }

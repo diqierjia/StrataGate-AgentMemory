@@ -887,6 +887,9 @@ window.__ModuleLoader__.load({
       .sg-pillar-gap{height:0;margin:calc(16 * var(--sg-overview-unit)) 0 calc(16 * var(--sg-overview-unit)) calc(var(--sg-bar-width) + calc(24 * var(--sg-overview-unit)));border-top:1px dashed var(--sg-border)}
       .sg-pillar-name,.sg-pillar-use,.sg-pillar-val{display:flex;align-items:center;min-width:0}
       .sg-pillar-name b{font-size:calc(28 * var(--sg-overview-unit));font-weight:600;white-space:nowrap}
+      .sg-pillar-off{margin-left:8px;padding:1px 7px;border:1px solid var(--sg-border);border-radius:999px;background:var(--sg-soft);color:var(--sg-muted);font-size:11px;font-weight:500;line-height:1.5;white-space:nowrap}
+      .sg-pillar-row.is-off .sg-pillar-bar{opacity:.4}
+      .sg-ss-disabled-note{color:var(--sg-muted);font-size:12px}
       .sg-pillar-use:empty{display:none}
       .sg-ov .sg-used{gap:calc(6 * var(--sg-overview-unit));font-family:inherit;font-size:calc(24 * var(--sg-overview-unit));line-height:1.2}
       .sg-ov .sg-used svg{width:calc(23 * var(--sg-overview-unit));height:calc(20 * var(--sg-overview-unit))}
@@ -2243,6 +2246,7 @@ window.__ModuleLoader__.load({
 
     function shortTermStatusVisible(settingsSnapshot) {
       return strataGateStatusVisible(settingsSnapshot)
+        && settingsSnapshot?.value?.sessionMemoryEnabled !== false
         && settingsSnapshot?.value?.showShortTermStatus !== false
     }
 
@@ -2455,6 +2459,7 @@ window.__ModuleLoader__.load({
       const workspacePath = sessionWorkspacePath(sessionId, sessionById, workspaceItems)
       const feed = useShortTermMemoryFeed(sessionId, workspacePath, sessionSignal)
       const data = feed.payload?.data
+      if (data?.sessionMemoryEnabled === false) return null
       const display = shortTermTurnDisplay(data, matched.turn)
       const [expanded, setExpanded] = React.useState(false)
       React.useEffect(() => {
@@ -3598,8 +3603,8 @@ window.__ModuleLoader__.load({
             }))
             : h('p', { className: 'sg-event-empty-note' }, '没有可展示的原始对话片段。'),
           primaryBlock ? h('div', { className: 'sg-event-block-foot' },
-            h('span', { className: 'sg-event-block-foot-title', title: formatBlockDisplayTitle(primaryBlock) }, '来源封存块：' + formatBlockDisplayTitle(primaryBlock)),
-            onOpenSession ? h('button', { type: 'button', className: 'sg-event-link-btn', onClick: () => onOpenSession(primaryBlock) }, '前往会话记忆 →') : null) : null) : null,
+            h('span', { className: 'sg-event-block-foot-title', title: formatBlockDisplayTitle(primaryBlock) }, primaryBlock.summarySkipped ? '来源对话片段（未开启会话压缩）' : '来源封存块：' + formatBlockDisplayTitle(primaryBlock)),
+            onOpenSession && !primaryBlock.summarySkipped ? h('button', { type: 'button', className: 'sg-event-link-btn', onClick: () => onOpenSession(primaryBlock) }, '前往会话记忆 →') : null) : null) : null,
         currentTab === 'siblings' ? h('div', { className: 'sg-event-tab-panel', role: 'tabpanel' },
           h('div', { className: 'sg-event-rel-list' }, combinedRelated.map((item) => h('button', {
             key: item.id,
@@ -3622,7 +3627,9 @@ window.__ModuleLoader__.load({
             block.summary ? h('p', { className: 'sg-event-block-summary' }, block.summary) : null,
             h('div', { className: 'sg-event-block-card-foot' },
               h('span', null, block.createdAt ? exactTime(block.createdAt) : block.id),
-              onOpenSession ? h('button', { type: 'button', className: 'sg-event-link-btn', onClick: () => onOpenSession(block) }, '前往会话记忆 →') : null))))) : null,
+              block.summarySkipped
+                ? h('span', { className: 'sg-muted' }, '未开启会话压缩，仅保留原始对话')
+                : onOpenSession ? h('button', { type: 'button', className: 'sg-event-link-btn', onClick: () => onOpenSession(block) }, '前往会话记忆 →') : null))))) : null,
         currentTab === 'technical' ? h('div', { className: 'sg-event-tab-panel', role: 'tabpanel' },
           h('dl', { className: 'sg-technical-list' },
             h('dt', null, 'Event ID'), h('dd', null, h('code', null, event?.id || ''), event?.id ? h(CopyEventId, { value: event.id }) : null),
@@ -4930,7 +4937,7 @@ window.__ModuleLoader__.load({
       return layers.length ? '这一层尚未生成。' : '暂时无法读取这段历史的分层内容。'
     }
 
-    function BlockLayerPanel({ block, detail, loading, error, previewLevel, onPreview, expandingLevel, selectionBusy, onExpand, onRetry }) {
+    function BlockLayerPanel({ block, detail, loading, error, previewLevel, onPreview, expandingLevel, selectionBusy, onExpand, onRetry, sessionMemoryEnabled = true }) {
       const applied = visibleBlockLevel(block)
       const fallbackLevel = applied === null ? 0 : Math.min(5, Math.max(0, applied))
       const active = Number.isInteger(previewLevel) && previewLevel >= 0 && previewLevel <= 5 ? previewLevel : fallbackLevel
@@ -4975,17 +4982,21 @@ window.__ModuleLoader__.load({
           error && !detail && onRetry ? h('div', { style: { marginTop: '8px' } }, h('button', { type: 'button', className: 'sg-quiet-button', onClick: onRetry }, '重新读取')) : null),
         block.virtual ? h('p', { className: 'sg-ss-virtual-note' }, '旧会话展示片段为只读内容，不会改写原始数据库。') : null,
         h('div', { className: 'sg-ss-apply' },
-          h('span', null, showDelta ? h('span', { className: 'sg-ss-apply-delta' }, formatShortTokens(appliedTokens) + ' → ' + formatShortTokens(activeTokens)) : null),
+          h('span', null, !sessionMemoryEnabled
+            ? h('span', { className: 'sg-ss-disabled-note' }, '开启会话记忆后可应用到对话')
+            : showDelta ? h('span', { className: 'sg-ss-apply-delta' }, formatShortTokens(appliedTokens) + ' → ' + formatShortTokens(activeTokens)) : null),
           h('span', { className: 'sg-ss-apply-right' },
             showDelta ? h('button', { type: 'button', className: 'sg-ss-ghost', disabled: busy, onClick: () => onPreview?.(applied) }, '回到当前') : null,
             block.virtual
               ? h('button', { type: 'button', className: 'sg-ss-primary', disabled: true }, '只读片段')
-              : h('button', {
-                  type: 'button',
-                  className: 'sg-ss-primary',
-                  disabled: busy || !changed,
-                  onClick: () => void onExpand?.(active),
-                }, expandingLevel >= 0 ? '正在应用…' : changed ? '改用「' + SHORT_TERM_LEVELS[active].name + '」' : '正在使用'))))
+              : !sessionMemoryEnabled
+                ? h('button', { type: 'button', className: 'sg-ss-primary', disabled: true }, '会话记忆已关闭')
+                : h('button', {
+                    type: 'button',
+                    className: 'sg-ss-primary',
+                    disabled: busy || !changed,
+                    onClick: () => void onExpand?.(active),
+                  }, expandingLevel >= 0 ? '正在应用…' : changed ? '改用「' + SHORT_TERM_LEVELS[active].name + '」' : '正在使用'))))
     }
 
     function visibleBlockLevel(block) {
@@ -5289,7 +5300,10 @@ window.__ModuleLoader__.load({
             : h('div', { className: 'sg-daily-state' }, h('span', { className: 'sg-daily-icon-wrap' }, h(DailyIcon, { name: 'notebook' })), h('h3', null, '还没有笔记'), h('p', null, 'Agent 推进工作时会自动记录。'))))
     }
 
-    function ShortTermPage({ blocks, blockPage, openBlock, conversations, activeThreadId, namespace, onConversationChange, refresh, blockTurnSize = 6 }) {
+    function ShortTermPage({ blocks, blockPage, openBlock, conversations, activeThreadId, namespace, onConversationChange, refresh, blockTurnSize = 6, usePluginSettings, sessionMemoryEnabled: serverSessionMemoryEnabled }) {
+      const pluginSettings = usePluginSettings ? usePluginSettings((state) => state) : null
+      const liveSessionMemoryEnabled = pluginSettings?.value?.sessionMemoryEnabled
+      const sessionMemoryEnabled = liveSessionMemoryEnabled !== undefined ? liveSessionMemoryEnabled !== false : serverSessionMemoryEnabled !== false
       const pagedBlocks = usePagedMemory({ namespace, kind: 'blocks', initialItems: blocks, initialPage: blockPage, fallbackLimit: 40, extraParams: { threadId: activeThreadId } })
       const visible = [...pagedBlocks.items].sort((a, b) => Number(a.sequence || 0) - Number(b.sequence || 0) || String(a.createdAt).localeCompare(String(b.createdAt)))
       const [selectedId, setSelectedId] = React.useState('')
@@ -5393,8 +5407,12 @@ window.__ModuleLoader__.load({
       return h(React.Fragment, null,
         h('div', { className: 'sg-pg-head' },
           h('div', { className: 'sg-pg-title' }, h('i', { className: 'sg-sw water', 'aria-hidden': 'true' }), h('h2', null, '会话记忆')),
+          !sessionMemoryEnabled ? h('span', { className: 'sg-pg-tag' }, '已关闭 · 由宿主原生管理上下文') : null,
           conversations.length ? h('span', { className: 'sg-pg-end' }, h('label', { className: 'sg-conversation' }, h('span', null, '当前对话'), h('select', { value: activeThreadId || '', onChange: (event) => onConversationChange(event.target.value), 'aria-label': '当前对话' }, conversations.map((conversation) => h('option', { key: conversation.id, value: conversation.id }, conversation.label))))) : null),
-        h('section', { className: 'sg-block-list sg-ss-list', 'aria-label': 'Block 列表' },
+        !sessionMemoryEnabled ? h('div', { className: 'sg-daily-off', 'data-testid': 'stratagate-session-memory-off' }, h(DailyIcon, { name: 'pause' }), '会话记忆已关闭，不再压缩新对话，历史上下文交由宿主原生管理。下方保留已有记录。') : null,
+        !sessionMemoryEnabled && visible.length === 0
+          ? h(Empty, { title: '还没有会话记忆记录', copy: '当前已关闭会话记忆，新对话由宿主原生管理；长期记忆仍会每 ' + openCapacity + ' 轮自动提取。' })
+          : h('section', { className: 'sg-block-list sg-ss-list', 'aria-label': 'Block 列表' },
           h('section', { className: 'sg-visually-hidden', 'aria-labelledby': 'sg-decay-title' },
             h('h2', { id: 'sg-decay-title' }, '块衰减总览'),
             h('div', { className: 'sg-distribution', 'aria-label': 'Block 当前层级分布' }, visible.map((block) => h('span', { key: block.id, className: 'sg-level-chip', 'data-level': visibleBlockLevel(block) === null ? undefined : String(block.currentLevel), title: 'Block #' + block.sequence }, visibleBlockLevel(block) === null ? '尚未确认' : 'L' + block.currentLevel)), h('span', { className: 'sg-level-chip sg-open-chip' }, '开放块 · 未封存')),
@@ -5435,13 +5453,13 @@ window.__ModuleLoader__.load({
                     } }),
                     summaryUnavailable(block) ? h(SummaryUnavailable, { key: namespace + ':' + block.id, namespace, block }) : null)
                 }),
-                h('div', { className: 'sg-block-unit' }, h('div', { className: 'sg-ss-open' },
+                sessionMemoryEnabled ? h('div', { className: 'sg-block-unit' }, h('div', { className: 'sg-ss-open' },
                   h('span', { className: 'sg-ss-turns' }, '第 ' + openFrom + ' 轮起'),
                   h('span', { className: 'sg-ss-title' }, '正在记录'),
                   h('span', { className: 'sg-ss-tail' },
                     h('span', { className: 'sg-ss-dots', role: 'img', 'aria-label': '已记录 ' + openUsed + ' 轮，还差 ' + openLeft + ' 轮封存' },
                       Array.from({ length: openCapacity }, (_, index) => h('i', { key: index, className: index < openUsed ? '' : 'o' }))),
-                    h('span', { className: 'sg-ss-cost' }, '还差 ' + openLeft + ' 轮'))))),
+                    h('span', { className: 'sg-ss-cost' }, '还差 ' + openLeft + ' 轮')))) : null),
               visible.length ? h('div', { className: 'sg-ss-foot' },
                 h('span', { className: 'sg-ss-scale', title: '默认越早的对话越简略，也可手动调高' },
                   h('span', null, '更早'),
@@ -5460,6 +5478,7 @@ window.__ModuleLoader__.load({
                 expandingLevel: expanding.scope === scope && expanding.blockId === selectedBlock.id ? expanding.level : -1,
                 onExpand: (level) => expandTo(selectedBlock, level),
                 onRetry: () => fetchDetail(selectedBlock.id),
+                sessionMemoryEnabled,
               })) : null)),
         showPagination ? h(Pagination, { page: pagedBlocks.page, loading: pagedBlocks.loading, error: pagedBlocks.error, onOffset: pagedBlocks.loadOffset }) : null)
     }
@@ -5656,6 +5675,8 @@ window.__ModuleLoader__.load({
         const graphFailed = graphJobs.some((job) => terminalFailedKeys.has(statusJobKey(job)))
         const shortStage = summaryFailed
           ? { kind: 'failed', mark: '!', label: '终态失败，可重试' }
+            : summaryJob?.status === 'skipped'
+              ? { kind: 'skipped', mark: '–', label: '已关闭（跳过）' }
             : summaryJob?.status === 'running'
               ? { kind: 'processing', mark: '●', label: '处理中' }
               : summaryJob?.state === 'retryable'
@@ -5678,7 +5699,7 @@ window.__ModuleLoader__.load({
             ? stageForJobs(extractionJobs, false, '等待提取')
             : graphJobs.length
               ? { kind: 'done', mark: '✓', label: '已完成' }
-            : shortStage.kind !== 'done'
+            : shortStage.kind !== 'done' && shortStage.kind !== 'skipped'
               ? { kind: 'waiting', mark: '○', label: '等待短期摘要' }
               : item.shouldExtract === false
                 ? { kind: 'skipped', mark: '–', label: '无需提取' }
@@ -5991,9 +6012,12 @@ window.__ModuleLoader__.load({
         h('button', { type: 'button', 'aria-label': '增加' + label, disabled: disabled || !Number.isFinite(current) || current >= max, onClick: () => bump(1) }, '+'))
     }
 
-    function MoreHome({ setView, selected, workspaceTitles, overview = {}, namespace, dataDirectory, updateSettings, savingSettings, usePluginSettings, setStrataGateStatus, setShortTermStatus, setRetrievalStatus, setSidebarEntry, setDailyEnabled, setDailyInjectionDays }) {
+    function MoreHome({ setView, selected, workspaceTitles, overview = {}, namespace, dataDirectory, updateSettings, savingSettings, usePluginSettings, setSessionMemoryEnabled, setStrataGateStatus, setShortTermStatus, setRetrievalStatus, setSidebarEntry, setDailyEnabled, setDailyInjectionDays }) {
       const pluginSettings = usePluginSettings ? usePluginSettings((state) => state) : null
       const settingsWritable = pluginSettings?.writable === true
+      const sessionMemoryEnabled = pluginSettings?.value?.sessionMemoryEnabled !== undefined
+        ? pluginSettings.value.sessionMemoryEnabled !== false
+        : overview?.sessionMemoryEnabled !== false
       const [pending, setPending] = React.useState({})
       const [settingError, setSettingError] = React.useState({ key: '', text: '' })
       const [savingKey, setSavingKey] = React.useState('')
@@ -6083,7 +6107,7 @@ window.__ModuleLoader__.load({
       ]
       const displayRows = [
         switchRow({ key: 'sidebar', title: '放到左侧栏', checked: pluginSettings?.value?.showSidebarEntry === true, setter: setSidebarEntry }),
-        switchRow({ key: 'shortStatus', title: '会话记忆状态', checked: pluginSettings?.value?.showShortTermStatus !== false, setter: setShortTermStatus }),
+        switchRow({ key: 'shortStatus', title: '会话记忆状态', description: sessionMemoryEnabled ? '' : '会话记忆已关闭，当前不显示', checked: pluginSettings?.value?.showShortTermStatus !== false, setter: setShortTermStatus, disabled: !sessionMemoryEnabled }),
         switchRow({ key: 'retrievalStatus', title: '记忆检索状态', checked: pluginSettings?.value?.showRetrievalStatus !== false, setter: setRetrievalStatus }),
         // Only visible when the global gate was switched off earlier, so the user
         // can always restore the three switches above.
@@ -6091,6 +6115,9 @@ window.__ModuleLoader__.load({
           ? switchRow({ key: 'master', title: '恢复状态提示', description: '之前整体关闭了聊天界面的状态提示', checked: false, setter: setStrataGateStatus })
           : null,
       ].filter(Boolean)
+      const sessionRows = [
+        switchRow({ key: 'sessionMemory', title: '压缩较早对话', description: '关闭后由宿主原生管理上下文；长期记忆仍按轮数自动提取', checked: sessionMemoryEnabled, setter: setSessionMemoryEnabled }),
+      ]
       const dailyRows = [
         switchRow({ key: 'daily', title: '写每日笔记', description: '关闭后不再写入，已有笔记保留', checked: pluginSettings?.value?.dailyNotesEnabled !== false, setter: setDailyEnabled }),
         h('li', { key: 'days', className: 'sg-more-row' }, h('div', null, h('span', { className: 'sg-k2' }, '带入天数'), h('span', { className: 'sg-s2' }, '取最近有笔记的日期')),
@@ -6098,8 +6125,13 @@ window.__ModuleLoader__.load({
       ]
       const engineRows = engine.map(([key, title, unit, min, max, step]) => {
         const dirty = changedKeys.includes(key)
-        return h('li', { key, className: 'sg-more-row' }, h('div', null, h('span', { className: 'sg-k2' + (dirty ? ' dirty' : '') }, title)),
-          h('span', { className: 'sg-engine-value' + (dirty ? ' dirty' : '') }, SettingStepper({ value: pending[key] ?? saved(key), unit, min, max, step, disabled: savingSettings, label: title, onChange: (next) => setPending((current) => ({ ...current, [key]: String(next) })) })))
+        const inactive = key === 'blockDecayLambda' && !sessionMemoryEnabled
+        const subtitle = key === 'blockTurnSize' && !sessionMemoryEnabled
+          ? '会话记忆已关闭，当前控制长期记忆提取间隔'
+          : inactive ? '会话记忆已关闭，当前不生效' : ''
+        return h('li', { key, className: 'sg-more-row' + (inactive ? ' sg-display-disabled' : '') },
+          h('div', null, h('span', { className: 'sg-k2' + (dirty ? ' dirty' : '') }, title), subtitle ? h('span', { className: 'sg-s2' }, subtitle) : null),
+          h('span', { className: 'sg-engine-value' + (dirty ? ' dirty' : '') }, SettingStepper({ value: pending[key] ?? saved(key), unit, min, max, step, disabled: savingSettings || inactive, label: title, onChange: (next) => setPending((current) => ({ ...current, [key]: String(next) })) })))
       })
       return h(React.Fragment, null,
         h('div', { className: 'sg-pg-head' }, h('h2', null, '更多')),
@@ -6110,6 +6142,7 @@ window.__ModuleLoader__.load({
             group('反馈', feedbackRows)),
           h('div', { className: 'sg-more-col' },
             group('显示', displayRows),
+            group('会话记忆', sessionRows),
             group('短期记忆', dailyRows),
             group('引擎参数', engineRows, h(React.Fragment, null,
               rowError('engine', () => updateSettings({ blockTurnSize: Number(pending.blockTurnSize), blockDecayLambda: Number(pending.blockDecayLambda), eventDecayLambda: Number(pending.eventDecayLambda), agentMemoryRetrievalWeight: Number(pending.agentMemoryRetrievalWeight) })),
@@ -6131,6 +6164,7 @@ window.__ModuleLoader__.load({
         finally { setSidebarSaving(false) }
       }
       const showStrataGateStatus = strataGateStatusVisible(pluginSettings)
+      const sessionMemoryEnabled = pluginSettings?.value?.sessionMemoryEnabled !== false
       const showShortTermStatus = pluginSettings?.value?.showShortTermStatus !== false
       const showRetrievalStatus = pluginSettings?.value?.showRetrievalStatus !== false
       const setting = ({ title, description, checked, disabled = false, onChange, child = false }) => h('div', { className: 'sg-display-setting ' + (child ? 'child ' : '') + (disabled ? 'sg-display-disabled' : '') },
@@ -6144,7 +6178,7 @@ window.__ModuleLoader__.load({
           setting({ title: '在左侧栏显示 StrataGate', description: '关闭后隐藏侧栏入口，仍可从设置打开；记忆、检索和后台处理不受影响。', checked: pluginSettings?.value?.showSidebarEntry === true, disabled: sidebarSaving || !setSidebarEntry, onChange: changeSidebar }),
           sidebarError ? h('p', { role: 'alert', className: 'sg-error-note' }, sidebarError) : null,
           setting({ title: '显示 StrataGate 状态提示', description: '关闭后隐藏聊天界面中的 StrataGate 状态信息，不影响记忆、检索和后台处理。', checked: showStrataGateStatus, onChange: setStrataGateStatus }),
-          setting({ title: '会话记忆状态', description: '显示 Block 进度、封存结果和正在整理会话记忆等状态。', checked: showShortTermStatus, disabled: !showStrataGateStatus, onChange: setShortTermStatus, child: true }),
+          setting({ title: '会话记忆状态', description: sessionMemoryEnabled ? '显示 Block 进度、封存结果和正在整理会话记忆等状态。' : '会话记忆已关闭，聊天界面不显示压缩进度。', checked: showShortTermStatus, disabled: !showStrataGateStatus || !sessionMemoryEnabled, onChange: setShortTermStatus, child: true }),
           setting({ title: '记忆检索状态', description: '显示检索次数、返回数量，以及回答下方的记忆采用信息。', checked: showRetrievalStatus, disabled: !showStrataGateStatus, onChange: setRetrievalStatus, child: true })))
     }
 
@@ -7767,11 +7801,13 @@ window.__ModuleLoader__.load({
         !saved || feedback.kind === 'failed' ? h('button', { type: 'button', className: 'sg-quiet-button', disabled: saving || reading, onClick: () => void readSaved() }, reading ? '正在读取…' : '重新读取配置') : null)
     }
 
-    function SettingsPage({ selected, workspaceTitles, graphSettings, vectorSettings, retrievalSettingsWritable, onRetrievalSettingsSaved, refresh, namespace, dataDirectory, onBack, setView, updateSettings, savingSettings, usePluginSettings, setMemoryModel, setEffort, resetEffort, setDailyEnabled, setDailyTimeZone, setDailyInjectionDays, onDirectoryChanged, onOpenDreamingSession }) {
+    function SettingsPage({ selected, workspaceTitles, graphSettings, vectorSettings, retrievalSettingsWritable, onRetrievalSettingsSaved, refresh, namespace, dataDirectory, onBack, setView, updateSettings, savingSettings, usePluginSettings, setSessionMemoryEnabled, setMemoryModel, setEffort, resetEffort, setDailyEnabled, setDailyTimeZone, setDailyInjectionDays, onDirectoryChanged, onOpenDreamingSession }) {
       const [turnSize, setTurnSize] = React.useState(String(selected.blockTurnSize ?? 6))
       const [lambda, setLambda] = React.useState(String(selected.blockDecayLambda ?? 0.3))
       const [eventLambda, setEventLambda] = React.useState(String(selected.eventDecayLambda ?? 0.015))
       const [agentWeight, setAgentWeight] = React.useState(String(selected.agentMemoryRetrievalWeight ?? 1))
+      const [sessionMemorySaving, setSessionMemorySaving] = React.useState(false)
+      const [sessionMemoryError, setSessionMemoryError] = React.useState('')
       const [directoryOpening, setDirectoryOpening] = React.useState(false)
       const [directoryFeedback, setDirectoryFeedback] = React.useState({ kind: '', text: '' })
       React.useEffect(() => {
@@ -7793,9 +7829,21 @@ window.__ModuleLoader__.load({
       const suggestedLambda = Math.round(((selected.blockDecayLambda ?? 0.3) * turnSizeValue / (selected.blockTurnSize || 6)) / 0.05) * 0.05
       const showSuggestion = Number.isSafeInteger(turnSizeValue) && turnSizeValue >= 1 && turnSizeValue !== selected.blockTurnSize
       const pluginSettings = usePluginSettings ? usePluginSettings((state) => state) : null
+      const sessionMemoryEnabled = pluginSettings?.value?.sessionMemoryEnabled !== false
       const effortMode = pluginSettings?.value?.structuredReasoningEffort || 'auto'
       const effortOverridden = pluginSettings?.user?.structuredReasoningEffort !== undefined
       const settingsWritable = pluginSettings?.writable === true
+      const toggleSessionMemory = async (enabled) => {
+        if (!setSessionMemoryEnabled || sessionMemorySaving) return
+        setSessionMemorySaving(true); setSessionMemoryError('')
+        try {
+          if (!await setSessionMemoryEnabled(enabled)) setSessionMemoryError('未能保存会话记忆设置，请重试。')
+        } catch (reason) {
+          setSessionMemoryError('保存失败：' + String(reason?.message || reason))
+        } finally {
+          setSessionMemorySaving(false)
+        }
+      }
       const workspaceRows = [['Schema', 'v' + selected.schemaVersion], ['工作区', projectName(selected?.namespace ? selected : namespace, workspaceTitles)], ['内部空间 ID', namespace], ['已处理轮次', selected.currentTurn]]
       const runtimeDiagnostics = [
         ['duplicates', '⇄', '重复记忆整理', '查看保留原因、合并候选与重新扫描'],
@@ -7824,26 +7872,40 @@ window.__ModuleLoader__.load({
           .catch((reason) => setDirectoryFeedback({ kind: 'failed', text: '复制失败：' + String(reason?.message || reason) }))
       }
       const menu = (items) => h('div', { className: 'sg-menu sg-settings-menu' }, items.map(([id, icon, title, subtitle]) => h('button', { key: id, type: 'button', className: 'sg-menu-row', onClick: () => setView({ name: id, back: { name: 'settings' } }) }, h('span', { className: 'sg-menu-icon', 'aria-hidden': 'true' }, icon), h('span', null, h('span', { className: 'sg-menu-title' }, title), h('br'), h('span', { className: 'sg-menu-subtitle' }, subtitle)), h('span', { className: 'sg-chevron' }, '›'))))
-      const stepper = ({ value, onChange, min, max, step, label, allowFloat }) => {
+      const stepper = ({ value, onChange, min, max, step, label, allowFloat, disabled = false }) => {
         const current = Number(value)
         const delta = allowFloat ? step : 1
         const bump = (direction) => {
-          if (!Number.isFinite(current)) return
+          if (disabled || !Number.isFinite(current)) return
           const decimals = Math.max(2, (String(delta).split('.')[1] || '').length)
           const next = Math.min(max, Math.max(min, Number((current + direction * delta).toFixed(decimals))))
           onChange(String(next))
         }
         return h('span', { className: 'sg-stp sg-stp-wide' },
-          h('button', { type: 'button', 'aria-label': '减少' + label, disabled: !Number.isFinite(current) || current <= min, onClick: () => bump(-1) }, '\u2212'),
-          h('input', { className: 'sg-number-input', type: 'number', min: String(min), max: max === undefined ? undefined : String(max), step: String(step), value, onChange: (event) => onChange(event.target.value), 'aria-label': label }),
-          h('button', { type: 'button', 'aria-label': '增加' + label, disabled: !Number.isFinite(current) || max === undefined || current >= max, onClick: () => bump(1) }, '+'))
+          h('button', { type: 'button', 'aria-label': '减少' + label, disabled: disabled || !Number.isFinite(current) || current <= min, onClick: () => bump(-1) }, '\u2212'),
+          h('input', { className: 'sg-number-input', type: 'number', min: String(min), max: max === undefined ? undefined : String(max), step: String(step), value, disabled, onChange: (event) => onChange(event.target.value), 'aria-label': label }),
+          h('button', { type: 'button', 'aria-label': '增加' + label, disabled: disabled || !Number.isFinite(current) || max === undefined || current >= max, onClick: () => bump(1) }, '+'))
       }
       const blockSettings = h('div', { className: 'sg-settings-panel sg-pipeline' },
+        h('div', { className: 'sg-display-setting', 'data-testid': 'stratagate-session-memory-setting' },
+          h('span', { className: 'sg-display-setting-copy' },
+            h('span', { className: 'sg-display-setting-title' }, '会话记忆'),
+            h('span', { className: 'sg-display-setting-description' }, '按轮封块并分层压缩较早对话。关闭后由宿主原生管理上下文，不再替换历史消息；长期记忆仍按下方轮数自动提取，已有记录保留。')),
+          h('button', {
+            type: 'button',
+            className: 'sg-setting-switch',
+            role: 'switch',
+            'aria-label': '会话记忆',
+            'aria-checked': sessionMemoryEnabled,
+            disabled: !settingsWritable || sessionMemorySaving || !setSessionMemoryEnabled,
+            onClick: () => void toggleSessionMemory(!sessionMemoryEnabled),
+          })),
+        sessionMemoryError ? h('p', { className: 'sg-storage-feedback failed', role: 'alert' }, sessionMemoryError) : null,
         h('div', { className: 'sg-stage' }, h('span', null, '每个 Block 的对话轮数'), h('span', { className: 'sg-lambda-control' }, stepper({ value: turnSize, onChange: setTurnSize, min: 1, max: 30, step: 1, label: '每个 Block 的对话轮数' }), h('span', { className: 'sg-stage-value waiting' }, '轮'))),
-        h('p', { className: 'sg-setting-note' }, '1 轮等于一次提问和完整回复，只影响后续未封存内容。'),
-        h('div', { className: 'sg-stage' }, h('span', null, 'Block 衰减系数 λ'), h('span', { className: 'sg-lambda-control' }, stepper({ value: lambda, onChange: setLambda, min: 0, max: 0.4, step: 0.05, label: 'Block 衰减系数 λ', allowFloat: true }))),
-        h('p', { className: 'sg-setting-note' }, '越小遗忘越慢，token 消耗越多。'),
-        showSuggestion ? h('div', { className: 'sg-setting-suggestion' }, h('span', null, '建议 λ 调整为 ' + suggestedLambda.toFixed(2) + '。'), h('button', { type: 'button', className: 'sg-quiet-button', onClick: () => setLambda(String(Number(suggestedLambda.toFixed(2)))) }, '采用建议值')) : null,
+        h('p', { className: 'sg-setting-note' }, sessionMemoryEnabled ? '1 轮等于一次提问和完整回复，只影响后续未封存内容。' : '会话记忆已关闭；当前仅作为每 ' + (Number.isSafeInteger(turnSizeValue) && turnSizeValue >= 1 ? turnSizeValue : 6) + ' 轮提取一次长期记忆的间隔。'),
+        h('div', { className: 'sg-stage' + (sessionMemoryEnabled ? '' : ' sg-display-disabled') }, h('span', null, 'Block 衰减系数 λ'), h('span', { className: 'sg-lambda-control' }, stepper({ value: lambda, onChange: setLambda, min: 0, max: 0.4, step: 0.05, label: 'Block 衰减系数 λ', allowFloat: true, disabled: !sessionMemoryEnabled }))),
+        h('p', { className: 'sg-setting-note' }, sessionMemoryEnabled ? '越小遗忘越慢，token 消耗越多。' : '会话记忆已关闭，当前不生效。'),
+        sessionMemoryEnabled && showSuggestion ? h('div', { className: 'sg-setting-suggestion' }, h('span', null, '建议 λ 调整为 ' + suggestedLambda.toFixed(2) + '。'), h('button', { type: 'button', className: 'sg-quiet-button', onClick: () => setLambda(String(Number(suggestedLambda.toFixed(2)))) }, '采用建议值')) : null,
         h('div', { className: 'sg-stage' }, h('span', null, 'Event 衰减系数 λ'), h('span', { className: 'sg-lambda-control' }, stepper({ value: eventLambda, onChange: setEventLambda, min: 0, max: 0.2, step: 0.005, label: 'Event 衰减系数 λ', allowFloat: true }))),
         h('p', { className: 'sg-setting-note' }, '默认 0.015，越小长期记忆权重衰减越慢，0 表示不衰减；只影响检索排序与展示，不会删除记忆。'),
         h('div', { className: 'sg-stage' }, h('span', null, '主动记忆检索占比'), h('span', { className: 'sg-lambda-control' }, stepper({ value: agentWeight, onChange: setAgentWeight, min: 0, max: 5, step: 0.05, label: '主动记忆检索占比', allowFloat: true }))),
@@ -7945,15 +8007,19 @@ window.__ModuleLoader__.load({
       return { state: 'ok', text: '运行正常' }
     }
 
-    function OverviewPage({ selected, loading, onOpenSection, dreaming }) {
+    function OverviewPage({ selected, loading, onOpenSection, dreaming, usePluginSettings }) {
+      const pluginSettings = usePluginSettings ? usePluginSettings((state) => state) : null
       const stats = selected?.memoryOverview
       if (loading && !stats) return h(Loading)
       if (!stats) return h(Empty, { title: '还没有可汇总的记忆', copy: '这个工作区的记忆读出来之后，会显示在这里。' })
+      const sessionEnabled = pluginSettings?.value?.sessionMemoryEnabled !== undefined
+        ? pluginSettings.value.sessionMemoryEnabled !== false
+        : stats.layers.session?.enabled !== false
       // Visible units identify the quantity; update times remain in the tooltip.
       const layers = [
         { key: 'profile', name: '常驻画像', tone: 'ink', section: 'profile', value: stats.layers.profile ? overviewCount(stats.layers.profile.characters) : '—', unit: '字', updatedAt: stats.layers.profile?.updatedAt },
         { key: 'directory', name: '记忆目录', tone: 'moss', section: 'long', value: stats.layers.directory ? overviewCount(stats.layers.directory.chapters) : '—', unit: '章', updatedAt: stats.layers.directory?.updatedAt },
-        { key: 'session', name: '会话记忆', tone: 'water', section: 'short', value: overviewCount(stats.layers.session.blocks), unit: '块', updatedAt: stats.layers.session.updatedAt },
+        { key: 'session', name: '会话记忆', tone: 'water', section: 'short', value: overviewCount(stats.layers.session.blocks), unit: '块', updatedAt: stats.layers.session.updatedAt, disabled: !sessionEnabled },
         { key: 'short', name: '短期记忆', tone: 'sand', section: 'daily', value: stats.layers.shortTerm ? overviewCount(stats.layers.shortTerm.items) : '—', unit: '条', updatedAt: stats.layers.shortTerm?.updatedAt },
         { key: 'long', name: '长期记忆', tone: 'lib', section: 'long', value: overviewCount(stats.layers.longTerm.events), unit: '个事件', updatedAt: stats.layers.longTerm.updatedAt, answers: stats.layers.longTerm.answers },
       ]
@@ -7977,14 +8043,14 @@ window.__ModuleLoader__.load({
             return h(React.Fragment, { key: layer.key },
               layer.key === 'long' ? h('div', { className: 'sg-pillar-gap', 'aria-hidden': 'true' }) : null,
               h('button', {
-                type: 'button', className: 'sg-pillar-row', 'data-testid': 'overview-layer-' + layer.key,
-                'aria-label': '打开' + layer.name + '：' + countText + '，' + when, title: summary,
+                type: 'button', className: 'sg-pillar-row' + (layer.disabled ? ' is-off' : ''), 'data-testid': 'overview-layer-' + layer.key,
+                'aria-label': '打开' + layer.name + (layer.disabled ? '（已关闭）' : '') + '：' + countText + '，' + when, title: summary + (layer.disabled ? '（已关闭）' : ''),
                 // A native button already maps Enter/Space to click; a custom
                 // key handler would fire the navigation twice.
                 onClick: open,
               },
                 h('span', { className: 'sg-pillar-bar ' + layer.tone, 'aria-hidden': 'true' }),
-                h('span', { className: 'sg-pillar-name' }, h('b', null, layer.name)),
+                h('span', { className: 'sg-pillar-name' }, h('b', null, layer.name), layer.disabled ? h('span', { className: 'sg-pillar-off' }, '已关闭') : null),
                 h('span', { className: 'sg-pillar-tail' },
                   h('span', { className: 'sg-pillar-use' }, layer.key === 'long' && layer.answers > 0 ? h(UsedMark, { count: layer.answers, title: '被回答用到 ' + layer.answers + ' 次' }) : null),
                   h('span', { className: 'sg-pillar-val' }, h('b', { className: 'sg-mono' }, layer.value), layer.value !== '—' ? h('span', { className: 'sg-pillar-unit' }, layer.unit) : null)))
@@ -8006,7 +8072,7 @@ window.__ModuleLoader__.load({
           h('div', { className: 'sg-heat-scale' }, h('span', null, heatmap.length > 14 ? '4 周前' : '2 周前'), h('span', null, '今天'))))
     }
 
-    function MemoryPage({ useWorkspaces, useSessions, navigationState, usePluginSettings, setMemoryModel, setEffort, resetEffort, setStrataGateStatus, setShortTermStatus, setRetrievalStatus, setSidebarEntry, onOpenDreamingSession, onChooseSidebar, setDailyEnabled, setDailyTimeZone, setDailyInjectionDays }) {
+    function MemoryPage({ useWorkspaces, useSessions, navigationState, usePluginSettings, setSessionMemoryEnabled, setMemoryModel, setEffort, resetEffort, setStrataGateStatus, setShortTermStatus, setRetrievalStatus, setSidebarEntry, onOpenDreamingSession, onChooseSidebar, setDailyEnabled, setDailyTimeZone, setDailyInjectionDays }) {
       const TAB_SWATCH = { profile: 'ink', short: 'water', daily: 'sand', long: 'lib' }
       const workspaceItems = useWorkspaces((state) => state.items)
       const sessionById = useSessions((state) => state.byId || {})
@@ -8327,8 +8393,8 @@ window.__ModuleLoader__.load({
       let content = null
       if (selected && (section === 'long' || view.name === 'support') && loadedNamespaceRef.current !== namespace) content = h(Loading)
       else if (loading && !selected && !namespace) content = h(Loading)
-      else if (view.name === 'settings') content = h(SettingsPage, { workspaceTitles, selected: selected || { blockTurnSize: 6, blockDecayLambda: 0.3, eventDecayLambda: 0.015, agentMemoryRetrievalWeight: 1, currentTurn: 0, schemaVersion: 12 }, graphSettings: overview.graphSettings, vectorSettings: overview.vectorSettings, retrievalSettingsWritable: overview.settingsWritable, onRetrievalSettingsSaved, refresh, namespace, dataDirectory: overview.dataDirectory, onBack: moreBack, setView, updateSettings, savingSettings, usePluginSettings, setMemoryModel, setEffort, resetEffort, setDailyEnabled, setDailyTimeZone, setDailyInjectionDays, onDirectoryChanged: refreshDirectory, onOpenDreamingSession })
-      else if (section === 'overview' && view.name === 'root') content = h(OverviewPage, { key: namespace, selected: overviewSelected, loading, onOpenSection: goSection,
+      else if (view.name === 'settings') content = h(SettingsPage, { workspaceTitles, selected: selected || { blockTurnSize: 6, blockDecayLambda: 0.3, eventDecayLambda: 0.015, agentMemoryRetrievalWeight: 1, currentTurn: 0, schemaVersion: 12 }, graphSettings: overview.graphSettings, vectorSettings: overview.vectorSettings, retrievalSettingsWritable: overview.settingsWritable, onRetrievalSettingsSaved, refresh, namespace, dataDirectory: overview.dataDirectory, onBack: moreBack, setView, updateSettings, savingSettings, usePluginSettings, setSessionMemoryEnabled, setMemoryModel, setEffort, resetEffort, setDailyEnabled, setDailyTimeZone, setDailyInjectionDays, onDirectoryChanged: refreshDirectory, onOpenDreamingSession })
+      else if (section === 'overview' && view.name === 'root') content = h(OverviewPage, { key: namespace, selected: overviewSelected, loading, onOpenSection: goSection, usePluginSettings,
         dreaming: selected && namespace ? h(DreamingPanel, { key: namespace, namespace, active: true, available: true, onDirectoryChanged: refreshDirectory, onOpenDreamingSession }) : null })
       else if (section === 'profile' && view.name === 'root') content = h(ProfilePage)
       else if (section === 'daily' && view.name === 'root') content = h(DailyNotesPage, { usePluginSettings, setDailyInjectionDays })
@@ -8360,9 +8426,9 @@ window.__ModuleLoader__.load({
       else if (view.name === 'display') content = h(DisplayPage, { onBack: moreBack, usePluginSettings, setStrataGateStatus, setShortTermStatus, setRetrievalStatus, setSidebarEntry })
       else if (view.name === 'support') content = h(SupportPage, { key: namespace, namespace, overview, selected, data, recentError, onBack: moreBack })
       else content = h(React.Fragment, null,
-        loading ? h(Loading) : section === 'short' ? h(ShortTermPage, { key: namespace + ':' + conversationId, blockTurnSize: selected?.blockTurnSize || 6, blocks: data.blocks, blockPage: data.pagination?.blocks, openBlock: data.openBlock, conversations, activeThreadId: conversationId || data.activeThreadId || '', namespace, onConversationChange: selectConversation, refresh })
+        loading ? h(Loading) : section === 'short' ? h(ShortTermPage, { key: namespace + ':' + conversationId, blockTurnSize: selected?.blockTurnSize || 6, blocks: data.blocks, blockPage: data.pagination?.blocks, openBlock: data.openBlock, conversations, activeThreadId: conversationId || data.activeThreadId || '', namespace, onConversationChange: selectConversation, refresh, usePluginSettings, sessionMemoryEnabled: overview.sessionMemoryEnabled })
           : section === 'long' ? null
-            : h(MoreHome, { setView, selected, workspaceTitles, overview, namespace, dataDirectory: overview.dataDirectory, updateSettings, savingSettings, usePluginSettings, setStrataGateStatus, setShortTermStatus, setRetrievalStatus, setSidebarEntry, setDailyEnabled, setDailyInjectionDays }))
+            : h(MoreHome, { setView, selected, workspaceTitles, overview, namespace, dataDirectory: overview.dataDirectory, updateSettings, savingSettings, usePluginSettings, setSessionMemoryEnabled, setStrataGateStatus, setShortTermStatus, setRetrievalStatus, setSidebarEntry, setDailyEnabled, setDailyInjectionDays }))
 
       return h('main', { className: 'sg-memory sg-unified-top' + (section === 'overview' && view.name === 'root' ? ' sg-overview-page' : '') + (view.name === 'duplicates' ? ' sg-memory-review' : '') + (view.name === 'settings' || view.name === 'display' || (section === 'more' && view.name === 'root') ? ' sg-settings-page' : ''), 'data-testid': 'stratagate-memory-ui' },
         h('style', null, css + DUPLICATE_STYLES + DAILY_NOTES_CSS + R6_STYLES),
@@ -8473,6 +8539,7 @@ window.__ModuleLoader__.load({
         label: () => 'StrataGate-AgentMemory',
         inject: () => ({
           hooks: { pluginSettings: pluginSettingsScope },
+          setSessionMemoryEnabled: pluginSettingsScope ? enabled => pluginSettingsScope.set('sessionMemoryEnabled', enabled) : null,
           setMemoryModel: pluginSettingsScope ? selection => pluginSettingsScope.set('memoryModel', selection) : null,
           setEffort: pluginSettingsScope ? (mode) => pluginSettingsScope.set('structuredReasoningEffort', mode) : null,
           setDailyEnabled: pluginSettingsScope ? enabled => pluginSettingsScope.set('dailyNotesEnabled', enabled) : null,
@@ -8497,6 +8564,7 @@ window.__ModuleLoader__.load({
         props.close?.()
       } })))
       const memoryPanelInject = () => ({
+        setSessionMemoryEnabled: pluginSettingsScope ? enabled => pluginSettingsScope.set('sessionMemoryEnabled', enabled) : null,
         setMemoryModel: pluginSettingsScope ? selection => pluginSettingsScope.set('memoryModel', selection) : null,
         ...(pluginSettingsScope ? { hooks: { pluginSettings: pluginSettingsScope } } : {}),
         setEffort: pluginSettingsScope ? (mode) => pluginSettingsScope.set('structuredReasoningEffort', mode) : null,

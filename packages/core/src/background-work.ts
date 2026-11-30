@@ -4,7 +4,7 @@ import { DERIVATION_MAX_ATTEMPTS, KNOWLEDGE_GRAPH_PROJECTOR_VERSION, graphProjec
 import type { EventCard } from './types.js';
 
 // A persisted derived index must be rebuilt when its eligibility rules change.
-export const BACKGROUND_WORK_INDEX_VERSION = JSON.stringify([3, KNOWLEDGE_GRAPH_PROJECTOR_VERSION,
+export const BACKGROUND_WORK_INDEX_VERSION = JSON.stringify([4, KNOWLEDGE_GRAPH_PROJECTOR_VERSION,
   MEMORY_TOPIC_PROJECTOR_VERSION, TOPIC_RECOVERY_VERSION]);
 
 export interface BackgroundWorkInput {
@@ -39,7 +39,7 @@ export function backgroundWorkTimes(input: BackgroundWorkInput, now = Date.now()
   for (const block of input.blocks) {
     if (block.processingStatus === 'ready') continue;
     const summary = summaries.get(block.id);
-    if (summary?.status === 'succeeded') {
+    if (summary?.status === 'succeeded' || summary?.status === 'skipped') {
       const extraction = extractions.get(block.id);
       if (block.shouldExtract === false || !extraction) due.push(0);
       else { const time = jobWake(extraction); if (time !== null) due.push(time); }

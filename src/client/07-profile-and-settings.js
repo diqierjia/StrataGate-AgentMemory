@@ -593,11 +593,13 @@
         !saved || feedback.kind === 'failed' ? h('button', { type: 'button', className: 'sg-quiet-button', disabled: saving || reading, onClick: () => void readSaved() }, reading ? '正在读取…' : '重新读取配置') : null)
     }
 
-    function SettingsPage({ selected, workspaceTitles, graphSettings, vectorSettings, retrievalSettingsWritable, onRetrievalSettingsSaved, refresh, namespace, dataDirectory, onBack, setView, updateSettings, savingSettings, usePluginSettings, setMemoryModel, setEffort, resetEffort, setDailyEnabled, setDailyTimeZone, setDailyInjectionDays, onDirectoryChanged, onOpenDreamingSession }) {
+    function SettingsPage({ selected, workspaceTitles, graphSettings, vectorSettings, retrievalSettingsWritable, onRetrievalSettingsSaved, refresh, namespace, dataDirectory, onBack, setView, updateSettings, savingSettings, usePluginSettings, setSessionMemoryEnabled, setMemoryModel, setEffort, resetEffort, setDailyEnabled, setDailyTimeZone, setDailyInjectionDays, onDirectoryChanged, onOpenDreamingSession }) {
       const [turnSize, setTurnSize] = React.useState(String(selected.blockTurnSize ?? 6))
       const [lambda, setLambda] = React.useState(String(selected.blockDecayLambda ?? 0.3))
       const [eventLambda, setEventLambda] = React.useState(String(selected.eventDecayLambda ?? 0.015))
       const [agentWeight, setAgentWeight] = React.useState(String(selected.agentMemoryRetrievalWeight ?? 1))
+      const [sessionMemorySaving, setSessionMemorySaving] = React.useState(false)
+      const [sessionMemoryError, setSessionMemoryError] = React.useState('')
       const [directoryOpening, setDirectoryOpening] = React.useState(false)
       const [directoryFeedback, setDirectoryFeedback] = React.useState({ kind: '', text: '' })
       React.useEffect(() => {
@@ -619,9 +621,21 @@
       const suggestedLambda = Math.round(((selected.blockDecayLambda ?? 0.3) * turnSizeValue / (selected.blockTurnSize || 6)) / 0.05) * 0.05
       const showSuggestion = Number.isSafeInteger(turnSizeValue) && turnSizeValue >= 1 && turnSizeValue !== selected.blockTurnSize
       const pluginSettings = usePluginSettings ? usePluginSettings((state) => state) : null
+      const sessionMemoryEnabled = pluginSettings?.value?.sessionMemoryEnabled !== false
       const effortMode = pluginSettings?.value?.structuredReasoningEffort || 'auto'
       const effortOverridden = pluginSettings?.user?.structuredReasoningEffort !== undefined
       const settingsWritable = pluginSettings?.writable === true
+      const toggleSessionMemory = async (enabled) => {
+        if (!setSessionMemoryEnabled || sessionMemorySaving) return
+        setSessionMemorySaving(true); setSessionMemoryError('')
+        try {
+          if (!await setSessionMemoryEnabled(enabled)) setSessionMemoryError('未能保存会话记忆设置，请重试。')
+        } catch (reason) {
+          setSessionMemoryError('保存失败：' + String(reason?.message || reason))
+        } finally {
+          setSessionMemorySaving(false)
+        }
+      }
       const workspaceRows = [['Schema', 'v' + selected.schemaVersion], ['工作区', projectName(selected?.namespace ? selected : namespace, workspaceTitles)], ['内部空间 ID', namespace], ['已处理轮次', selected.currentTurn]]
       const runtimeDiagnostics = [
         ['duplicates', '⇄', '重复记忆整理', '查看保留原因、合并候选与重新扫描'],
@@ -650,26 +664,40 @@
           .catch((reason) => setDirectoryFeedback({ kind: 'failed', text: '复制失败：' + String(reason?.message || reason) }))
       }
       const menu = (items) => h('div', { className: 'sg-menu sg-settings-menu' }, items.map(([id, icon, title, subtitle]) => h('button', { key: id, type: 'button', className: 'sg-menu-row', onClick: () => setView({ name: id, back: { name: 'settings' } }) }, h('span', { className: 'sg-menu-icon', 'aria-hidden': 'true' }, icon), h('span', null, h('span', { className: 'sg-menu-title' }, title), h('br'), h('span', { className: 'sg-menu-subtitle' }, subtitle)), h('span', { className: 'sg-chevron' }, '›'))))
-      const stepper = ({ value, onChange, min, max, step, label, allowFloat }) => {
+      const stepper = ({ value, onChange, min, max, step, label, allowFloat, disabled = false }) => {
         const current = Number(value)
         const delta = allowFloat ? step : 1
         const bump = (direction) => {
-          if (!Number.isFinite(current)) return
+          if (disabled || !Number.isFinite(current)) return
           const decimals = Math.max(2, (String(delta).split('.')[1] || '').length)
           const next = Math.min(max, Math.max(min, Number((current + direction * delta).toFixed(decimals))))
           onChange(String(next))
         }
         return h('span', { className: 'sg-stp sg-stp-wide' },
-          h('button', { type: 'button', 'aria-label': '减少' + label, disabled: !Number.isFinite(current) || current <= min, onClick: () => bump(-1) }, '\u2212'),
-          h('input', { className: 'sg-number-input', type: 'number', min: String(min), max: max === undefined ? undefined : String(max), step: String(step), value, onChange: (event) => onChange(event.target.value), 'aria-label': label }),
-          h('button', { type: 'button', 'aria-label': '增加' + label, disabled: !Number.isFinite(current) || max === undefined || current >= max, onClick: () => bump(1) }, '+'))
+          h('button', { type: 'button', 'aria-label': '减少' + label, disabled: disabled || !Number.isFinite(current) || current <= min, onClick: () => bump(-1) }, '\u2212'),
+          h('input', { className: 'sg-number-input', type: 'number', min: String(min), max: max === undefined ? undefined : String(max), step: String(step), value, disabled, onChange: (event) => onChange(event.target.value), 'aria-label': label }),
+          h('button', { type: 'button', 'aria-label': '增加' + label, disabled: disabled || !Number.isFinite(current) || max === undefined || current >= max, onClick: () => bump(1) }, '+'))
       }
       const blockSettings = h('div', { className: 'sg-settings-panel sg-pipeline' },
+        h('div', { className: 'sg-display-setting', 'data-testid': 'stratagate-session-memory-setting' },
+          h('span', { className: 'sg-display-setting-copy' },
+            h('span', { className: 'sg-display-setting-title' }, '会话记忆'),
+            h('span', { className: 'sg-display-setting-description' }, '按轮封块并分层压缩较早对话。关闭后由宿主原生管理上下文，不再替换历史消息；长期记忆仍按下方轮数自动提取，已有记录保留。')),
+          h('button', {
+            type: 'button',
+            className: 'sg-setting-switch',
+            role: 'switch',
+            'aria-label': '会话记忆',
+            'aria-checked': sessionMemoryEnabled,
+            disabled: !settingsWritable || sessionMemorySaving || !setSessionMemoryEnabled,
+            onClick: () => void toggleSessionMemory(!sessionMemoryEnabled),
+          })),
+        sessionMemoryError ? h('p', { className: 'sg-storage-feedback failed', role: 'alert' }, sessionMemoryError) : null,
         h('div', { className: 'sg-stage' }, h('span', null, '每个 Block 的对话轮数'), h('span', { className: 'sg-lambda-control' }, stepper({ value: turnSize, onChange: setTurnSize, min: 1, max: 30, step: 1, label: '每个 Block 的对话轮数' }), h('span', { className: 'sg-stage-value waiting' }, '轮'))),
-        h('p', { className: 'sg-setting-note' }, '1 轮等于一次提问和完整回复，只影响后续未封存内容。'),
-        h('div', { className: 'sg-stage' }, h('span', null, 'Block 衰减系数 λ'), h('span', { className: 'sg-lambda-control' }, stepper({ value: lambda, onChange: setLambda, min: 0, max: 0.4, step: 0.05, label: 'Block 衰减系数 λ', allowFloat: true }))),
-        h('p', { className: 'sg-setting-note' }, '越小遗忘越慢，token 消耗越多。'),
-        showSuggestion ? h('div', { className: 'sg-setting-suggestion' }, h('span', null, '建议 λ 调整为 ' + suggestedLambda.toFixed(2) + '。'), h('button', { type: 'button', className: 'sg-quiet-button', onClick: () => setLambda(String(Number(suggestedLambda.toFixed(2)))) }, '采用建议值')) : null,
+        h('p', { className: 'sg-setting-note' }, sessionMemoryEnabled ? '1 轮等于一次提问和完整回复，只影响后续未封存内容。' : '会话记忆已关闭；当前仅作为每 ' + (Number.isSafeInteger(turnSizeValue) && turnSizeValue >= 1 ? turnSizeValue : 6) + ' 轮提取一次长期记忆的间隔。'),
+        h('div', { className: 'sg-stage' + (sessionMemoryEnabled ? '' : ' sg-display-disabled') }, h('span', null, 'Block 衰减系数 λ'), h('span', { className: 'sg-lambda-control' }, stepper({ value: lambda, onChange: setLambda, min: 0, max: 0.4, step: 0.05, label: 'Block 衰减系数 λ', allowFloat: true, disabled: !sessionMemoryEnabled }))),
+        h('p', { className: 'sg-setting-note' }, sessionMemoryEnabled ? '越小遗忘越慢，token 消耗越多。' : '会话记忆已关闭，当前不生效。'),
+        sessionMemoryEnabled && showSuggestion ? h('div', { className: 'sg-setting-suggestion' }, h('span', null, '建议 λ 调整为 ' + suggestedLambda.toFixed(2) + '。'), h('button', { type: 'button', className: 'sg-quiet-button', onClick: () => setLambda(String(Number(suggestedLambda.toFixed(2)))) }, '采用建议值')) : null,
         h('div', { className: 'sg-stage' }, h('span', null, 'Event 衰减系数 λ'), h('span', { className: 'sg-lambda-control' }, stepper({ value: eventLambda, onChange: setEventLambda, min: 0, max: 0.2, step: 0.005, label: 'Event 衰减系数 λ', allowFloat: true }))),
         h('p', { className: 'sg-setting-note' }, '默认 0.015，越小长期记忆权重衰减越慢，0 表示不衰减；只影响检索排序与展示，不会删除记忆。'),
         h('div', { className: 'sg-stage' }, h('span', null, '主动记忆检索占比'), h('span', { className: 'sg-lambda-control' }, stepper({ value: agentWeight, onChange: setAgentWeight, min: 0, max: 5, step: 0.05, label: '主动记忆检索占比', allowFloat: true }))),
