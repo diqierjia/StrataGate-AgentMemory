@@ -25,6 +25,7 @@ describe('DeepSeek Harness plugin config', () => {
       namespaceMode: 'project',
       namespacePrefix: 'dsh',
       globalNamespace: 'global',
+      sessionMemoryEnabled: true,
       blockTurnSize: 6,
       blockDecayLambda: 0.3,
       eventDecayLambda: 0.015,

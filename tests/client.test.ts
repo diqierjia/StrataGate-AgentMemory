@@ -99,13 +99,14 @@ describe('StrataGate Web client contract', () => {
     const props = {
       setView: vi.fn(), selected: { blockTurnSize: 6, blockDecayLambda: 0.3, agentMemoryRetrievalWeight: 1, blocks: 12, events: 5, graphNodes: 2, failedJobs: 0, processingJobs: 0 },
       namespace: 'dsh:project:test', dataDirectory: '/tmp/stratagate', updateSettings: vi.fn(async () => null), savingSettings: false,
-      usePluginSettings: (select: any) => select({ writable: true, value: { dailyNotesEnabled: true, dailyNotesInjectionDays: 3, showSidebarEntry: true } }),
+      usePluginSettings: (select: any) => select({ writable: true, value: { sessionMemoryEnabled: true, dailyNotesEnabled: true, dailyNotesInjectionDays: 3, showSidebarEntry: true } }),
       setSidebarEntry: vi.fn(async () => true), setStrataGateStatus: vi.fn(async () => true), setShortTermStatus: vi.fn(async () => true),
-      setRetrievalStatus: vi.fn(async () => true), setDailyEnabled: vi.fn(async () => true), setDailyInjectionDays: vi.fn(async () => true),
+      setRetrievalStatus: vi.fn(async () => true), setSessionMemoryEnabled: vi.fn(async () => true), setDailyEnabled: vi.fn(async () => true), setDailyInjectionDays: vi.fn(async () => true),
     }
     const tree = MoreHome(props)
     const rendered = JSON.stringify(tree)
     expect(rendered).toContain('运行状态')
+    expect(rendered).toContain('会话记忆')
     expect(rendered).toContain('引擎参数')
     expect(rendered).toContain('带入天数')
     expect(rendered).toContain('高级设置')
@@ -114,9 +115,11 @@ describe('StrataGate Web client contract', () => {
     expect(rendered).toContain('提 Issue')
     expect(rendered).not.toContain('项未保存')
     const switchProps = deepElementProps(tree).filter((value) => value.role === 'switch')
-    expect(switchProps).toHaveLength(4)
+    expect(switchProps).toHaveLength(5)
     await switchProps[0].onClick()
     expect(props.setSidebarEntry).toHaveBeenCalledWith(false)
+    await switchProps[3].onClick()
+    expect(props.setSessionMemoryEnabled).toHaveBeenCalledWith(false)
   })
 
   it('keeps a finished Dreaming card hidden and shows the automatic completion toast', () => {
@@ -1601,10 +1604,11 @@ describe('StrataGate Web client contract', () => {
 
   it('uses the user-defined DSH Workspace title and keeps the compact header collision-free', () => {
     const source = readFileSync(new URL('../src/client.js', import.meta.url), 'utf8')
-    expect(source).toContain('function MemoryPage({ useWorkspaces, useSessions, navigationState, usePluginSettings, setMemoryModel, setEffort, resetEffort, setStrataGateStatus, setShortTermStatus, setRetrievalStatus, setSidebarEntry, onOpenDreamingSession, onChooseSidebar, setDailyEnabled, setDailyTimeZone, setDailyInjectionDays })')
+    expect(source).toContain('function MemoryPage({ useWorkspaces, useSessions, navigationState, usePluginSettings, setSessionMemoryEnabled, setMemoryModel, setEffort, resetEffort, setStrataGateStatus, setShortTermStatus, setRetrievalStatus, setSidebarEntry, onOpenDreamingSession, onChooseSidebar, setDailyEnabled, setDailyTimeZone, setDailyInjectionDays })')
     expect(source).toContain("settingsScope.bind({ namespace: 'stratagate-memory' })")
     expect(source).toContain("pluginSettingsScope.set('structuredReasoningEffort', mode)")
     expect(source).toContain("pluginSettingsScope.unset('structuredReasoningEffort')")
+    expect(source).toContain("pluginSettingsScope.set('sessionMemoryEnabled', enabled)")
     expect(source).toContain("pluginSettingsScope.set('showStrataGateStatus', visible)")
     expect(source).toContain("pluginSettingsScope.set('showShortTermStatus', visible)")
     expect(source).toContain("pluginSettingsScope.set('showRetrievalStatus', visible)")

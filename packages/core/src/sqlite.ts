@@ -858,6 +858,7 @@ export class SqliteStorage implements StorageAdapter {
         if (namespace === selected && projected) {
           const threadId = options.threadId?.trim() || chooseThread(model);
           const ids = threadId ? (this.database.prepare(`SELECT id FROM blocks WHERE namespace = ? AND thread_id = ?
+            AND NOT EXISTS (SELECT 1 FROM block_summary_jobs j WHERE j.namespace = blocks.namespace AND j.block_id = blocks.id AND j.status = 'skipped')
             AND (EXISTS (SELECT 1 FROM messages WHERE namespace = blocks.namespace AND block_id = blocks.id)
               OR EXISTS (SELECT 1 FROM block_summary_jobs j WHERE j.namespace = blocks.namespace AND j.block_id = blocks.id
                 AND j.status = 'failed' AND (j.attempts >= 3 OR j.next_retry_at IS NULL)))
@@ -924,12 +925,14 @@ export class SqliteStorage implements StorageAdapter {
       const model = { ...data, storedSchemaVersion };
       const threadId = options.threadId?.trim() || chooseThread(model);
       const blockIds = threadId ? (this.database.prepare(`SELECT id FROM blocks WHERE namespace = ? AND thread_id = ?
+        AND NOT EXISTS (SELECT 1 FROM block_summary_jobs j WHERE j.namespace = blocks.namespace AND j.block_id = blocks.id AND j.status = 'skipped')
         AND (EXISTS (SELECT 1 FROM messages WHERE namespace = blocks.namespace AND block_id = blocks.id)
           OR EXISTS (SELECT 1 FROM block_summary_jobs j WHERE j.namespace = blocks.namespace AND j.block_id = blocks.id
             AND j.status = 'failed' AND (j.attempts >= ? OR j.next_retry_at IS NULL)))
         ORDER BY sequence LIMIT ? OFFSET ?`).all(key, threadId, 3, options.limit, options.offset) as Array<{ id: string }>).map(row => row.id) : [];
+      const skippedSummaries = new Set(model.summaryJobs.filter(job => job.status === 'skipped').map(job => job.blockId));
       const failedSummaries = new Set(model.summaryJobs.filter(job => job.status === 'failed' && (job.attempts >= 3 || job.nextRetryAt === null)).map(job => job.blockId));
-      const total = threadId ? model.blocks.filter(block => block.threadId === threadId && (block.l5Raw.length || failedSummaries.has(block.id))).length : 0;
+      const total = threadId ? model.blocks.filter(block => block.threadId === threadId && !skippedSummaries.has(block.id) && (block.l5Raw.length || failedSummaries.has(block.id))).length : 0;
       const byId = new Map(model.blocks.map(block => [block.id, block]));
       for (const row of this.database.prepare(`SELECT * FROM blocks WHERE namespace = ? AND id IN (SELECT value FROM json_each(?))`).all(key, JSON.stringify(blockIds)) as unknown as BlockRow[]) {
         const block = byId.get(row.id)!;
@@ -1025,6 +1028,8 @@ export class SqliteStorage implements StorageAdapter {
         l0Tags: parseJson<string[]>(row.l0_tags_json, 'blocks.l0_tags_json'),
         l1Summary: row.l1_summary,
         l2Keypoints: parseJson<string[]>(row.l2_keypoints_json, 'blocks.l2_keypoints_json'),
+      } : row.should_extract ? {
+        shouldExtract: true,
       } : {}),
       l3Condensed: row.l3_condensed,
       l4Readable: row.l4_readable,

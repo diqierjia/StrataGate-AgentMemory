@@ -427,6 +427,7 @@
 
     function shortTermStatusVisible(settingsSnapshot) {
       return strataGateStatusVisible(settingsSnapshot)
+        && settingsSnapshot?.value?.sessionMemoryEnabled !== false
         && settingsSnapshot?.value?.showShortTermStatus !== false
     }
 
@@ -639,6 +640,7 @@
       const workspacePath = sessionWorkspacePath(sessionId, sessionById, workspaceItems)
       const feed = useShortTermMemoryFeed(sessionId, workspacePath, sessionSignal)
       const data = feed.payload?.data
+      if (data?.sessionMemoryEnabled === false) return null
       const display = shortTermTurnDisplay(data, matched.turn)
       const [expanded, setExpanded] = React.useState(false)
       React.useEffect(() => {

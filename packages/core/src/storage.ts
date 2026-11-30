@@ -32,7 +32,7 @@ export interface ExtractionJob {
   leaseUntil?: string | null;
 }
 
-export type BlockSummaryJobStatus = 'pending' | 'running' | 'succeeded' | 'failed';
+export type BlockSummaryJobStatus = 'pending' | 'running' | 'succeeded' | 'skipped' | 'failed';
 
 export interface BlockSummaryJob {
   blockId: string;
@@ -549,11 +549,14 @@ export function normalizeSnapshot(value: unknown): StrataGateSnapshot {
       throw new TypeError('Invalid StrataGate snapshot: Event formedTurn must be a non-negative integer');
     }
   }
+  const skippedSummaryBlockIds = new Set(
+    snapshot.summaryJobs.filter((job) => job.status === 'skipped').map((job) => job.blockId),
+  );
   for (const block of snapshot.blocks) {
     if (block.processingStatus !== 'pending' && block.processingStatus !== 'ready') {
       throw new TypeError('Invalid StrataGate snapshot: Block processingStatus must be pending or ready');
     }
-    if (block.processingStatus === 'ready'
+    if (block.processingStatus === 'ready' && !skippedSummaryBlockIds.has(block.id)
       && (!block.l0Title || !block.l1Summary || !Array.isArray(block.l0Tags) || !Array.isArray(block.l2Keypoints)
         || typeof block.shouldExtract !== 'boolean')) {
       throw new TypeError('Invalid StrataGate snapshot: ready Block must contain validated L0-L2 layers');

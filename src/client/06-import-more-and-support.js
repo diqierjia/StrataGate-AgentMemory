@@ -193,9 +193,12 @@
         h('button', { type: 'button', 'aria-label': '增加' + label, disabled: disabled || !Number.isFinite(current) || current >= max, onClick: () => bump(1) }, '+'))
     }
 
-    function MoreHome({ setView, selected, workspaceTitles, overview = {}, namespace, dataDirectory, updateSettings, savingSettings, usePluginSettings, setStrataGateStatus, setShortTermStatus, setRetrievalStatus, setSidebarEntry, setDailyEnabled, setDailyInjectionDays }) {
+    function MoreHome({ setView, selected, workspaceTitles, overview = {}, namespace, dataDirectory, updateSettings, savingSettings, usePluginSettings, setSessionMemoryEnabled, setStrataGateStatus, setShortTermStatus, setRetrievalStatus, setSidebarEntry, setDailyEnabled, setDailyInjectionDays }) {
       const pluginSettings = usePluginSettings ? usePluginSettings((state) => state) : null
       const settingsWritable = pluginSettings?.writable === true
+      const sessionMemoryEnabled = pluginSettings?.value?.sessionMemoryEnabled !== undefined
+        ? pluginSettings.value.sessionMemoryEnabled !== false
+        : overview?.sessionMemoryEnabled !== false
       const [pending, setPending] = React.useState({})
       const [settingError, setSettingError] = React.useState({ key: '', text: '' })
       const [savingKey, setSavingKey] = React.useState('')
@@ -285,7 +288,7 @@
       ]
       const displayRows = [
         switchRow({ key: 'sidebar', title: '放到左侧栏', checked: pluginSettings?.value?.showSidebarEntry === true, setter: setSidebarEntry }),
-        switchRow({ key: 'shortStatus', title: '会话记忆状态', checked: pluginSettings?.value?.showShortTermStatus !== false, setter: setShortTermStatus }),
+        switchRow({ key: 'shortStatus', title: '会话记忆状态', description: sessionMemoryEnabled ? '' : '会话记忆已关闭，当前不显示', checked: pluginSettings?.value?.showShortTermStatus !== false, setter: setShortTermStatus, disabled: !sessionMemoryEnabled }),
         switchRow({ key: 'retrievalStatus', title: '记忆检索状态', checked: pluginSettings?.value?.showRetrievalStatus !== false, setter: setRetrievalStatus }),
         // Only visible when the global gate was switched off earlier, so the user
         // can always restore the three switches above.
@@ -293,6 +296,9 @@
           ? switchRow({ key: 'master', title: '恢复状态提示', description: '之前整体关闭了聊天界面的状态提示', checked: false, setter: setStrataGateStatus })
           : null,
       ].filter(Boolean)
+      const sessionRows = [
+        switchRow({ key: 'sessionMemory', title: '压缩较早对话', description: '关闭后由宿主原生管理上下文；长期记忆仍按轮数自动提取', checked: sessionMemoryEnabled, setter: setSessionMemoryEnabled }),
+      ]
       const dailyRows = [
         switchRow({ key: 'daily', title: '写每日笔记', description: '关闭后不再写入，已有笔记保留', checked: pluginSettings?.value?.dailyNotesEnabled !== false, setter: setDailyEnabled }),
         h('li', { key: 'days', className: 'sg-more-row' }, h('div', null, h('span', { className: 'sg-k2' }, '带入天数'), h('span', { className: 'sg-s2' }, '取最近有笔记的日期')),
@@ -300,8 +306,13 @@
       ]
       const engineRows = engine.map(([key, title, unit, min, max, step]) => {
         const dirty = changedKeys.includes(key)
-        return h('li', { key, className: 'sg-more-row' }, h('div', null, h('span', { className: 'sg-k2' + (dirty ? ' dirty' : '') }, title)),
-          h('span', { className: 'sg-engine-value' + (dirty ? ' dirty' : '') }, SettingStepper({ value: pending[key] ?? saved(key), unit, min, max, step, disabled: savingSettings, label: title, onChange: (next) => setPending((current) => ({ ...current, [key]: String(next) })) })))
+        const inactive = key === 'blockDecayLambda' && !sessionMemoryEnabled
+        const subtitle = key === 'blockTurnSize' && !sessionMemoryEnabled
+          ? '会话记忆已关闭，当前控制长期记忆提取间隔'
+          : inactive ? '会话记忆已关闭，当前不生效' : ''
+        return h('li', { key, className: 'sg-more-row' + (inactive ? ' sg-display-disabled' : '') },
+          h('div', null, h('span', { className: 'sg-k2' + (dirty ? ' dirty' : '') }, title), subtitle ? h('span', { className: 'sg-s2' }, subtitle) : null),
+          h('span', { className: 'sg-engine-value' + (dirty ? ' dirty' : '') }, SettingStepper({ value: pending[key] ?? saved(key), unit, min, max, step, disabled: savingSettings || inactive, label: title, onChange: (next) => setPending((current) => ({ ...current, [key]: String(next) })) })))
       })
       return h(React.Fragment, null,
         h('div', { className: 'sg-pg-head' }, h('h2', null, '更多')),
@@ -312,6 +323,7 @@
             group('反馈', feedbackRows)),
           h('div', { className: 'sg-more-col' },
             group('显示', displayRows),
+            group('会话记忆', sessionRows),
             group('短期记忆', dailyRows),
             group('引擎参数', engineRows, h(React.Fragment, null,
               rowError('engine', () => updateSettings({ blockTurnSize: Number(pending.blockTurnSize), blockDecayLambda: Number(pending.blockDecayLambda), eventDecayLambda: Number(pending.eventDecayLambda), agentMemoryRetrievalWeight: Number(pending.agentMemoryRetrievalWeight) })),
@@ -333,6 +345,7 @@
         finally { setSidebarSaving(false) }
       }
       const showStrataGateStatus = strataGateStatusVisible(pluginSettings)
+      const sessionMemoryEnabled = pluginSettings?.value?.sessionMemoryEnabled !== false
       const showShortTermStatus = pluginSettings?.value?.showShortTermStatus !== false
       const showRetrievalStatus = pluginSettings?.value?.showRetrievalStatus !== false
       const setting = ({ title, description, checked, disabled = false, onChange, child = false }) => h('div', { className: 'sg-display-setting ' + (child ? 'child ' : '') + (disabled ? 'sg-display-disabled' : '') },
@@ -346,7 +359,7 @@
           setting({ title: '在左侧栏显示 StrataGate', description: '关闭后隐藏侧栏入口，仍可从设置打开；记忆、检索和后台处理不受影响。', checked: pluginSettings?.value?.showSidebarEntry === true, disabled: sidebarSaving || !setSidebarEntry, onChange: changeSidebar }),
           sidebarError ? h('p', { role: 'alert', className: 'sg-error-note' }, sidebarError) : null,
           setting({ title: '显示 StrataGate 状态提示', description: '关闭后隐藏聊天界面中的 StrataGate 状态信息，不影响记忆、检索和后台处理。', checked: showStrataGateStatus, onChange: setStrataGateStatus }),
-          setting({ title: '会话记忆状态', description: '显示 Block 进度、封存结果和正在整理会话记忆等状态。', checked: showShortTermStatus, disabled: !showStrataGateStatus, onChange: setShortTermStatus, child: true }),
+          setting({ title: '会话记忆状态', description: sessionMemoryEnabled ? '显示 Block 进度、封存结果和正在整理会话记忆等状态。' : '会话记忆已关闭，聊天界面不显示压缩进度。', checked: showShortTermStatus, disabled: !showStrataGateStatus || !sessionMemoryEnabled, onChange: setShortTermStatus, child: true }),
           setting({ title: '记忆检索状态', description: '显示检索次数、返回数量，以及回答下方的记忆采用信息。', checked: showRetrievalStatus, disabled: !showStrataGateStatus, onChange: setRetrievalStatus, child: true })))
     }
 

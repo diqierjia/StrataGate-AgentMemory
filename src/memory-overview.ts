@@ -78,6 +78,7 @@ export function answerAdoptions(receipts: readonly UsageReceipt[]): AnswerAdopti
 
 export interface MemoryOverviewExtras {
   profile?: { characters: number; updatedAt: string | null } | null
+  session?: { enabled: boolean } | null
   shortTerm?: { enabled: boolean; items: number; updatedAt: string | null } | null
   /** 调用方已经读过目录时传入，避免再读一次可能有副作用的投影。 */
   directory?: { chapters: number; updatedAt: string | null }
@@ -94,7 +95,7 @@ export interface MemoryOverviewStats {
   layers: {
     profile: { characters: number; updatedAt: string | null } | null
     directory: { chapters: number; updatedAt: string | null }
-    session: { blocks: number; updatedAt: string | null }
+    session: { enabled: boolean; blocks: number; updatedAt: string | null }
     shortTerm: { enabled: boolean; items: number; updatedAt: string | null } | null
     longTerm: { events: number; answers: number; updatedAt: string | null }
   }
@@ -152,6 +153,8 @@ export function memoryOverview(
   }
   const latest = longTerm.find((adoption) => recallTitle(adoption) !== null)
   const chapters = extras.directory !== undefined ? null : directoryChapters(snapshot, events)
+  const skippedSummaryIds = new Set(snapshot.summaryJobs.filter((job) => job.status === 'skipped').map((job) => job.blockId))
+  const compressedBlocks = snapshot.blocks.filter((block) => !skippedSummaryIds.has(block.id))
   return {
     windowDays: MEMORY_USAGE_WINDOW_DAYS,
     heatmapDays: MEMORY_HEATMAP_DAYS,
@@ -163,7 +166,11 @@ export function memoryOverview(
       directory: extras.directory !== undefined
         ? extras.directory
         : { chapters: chapters!.length, updatedAt: iso(latestTimestamp(chapters!.map((chapter) => chapter.updatedAt))) },
-      session: { blocks: snapshot.blocks.length, updatedAt: iso(latestTimestamp(snapshot.blocks.map((block) => block.createdAt))) },
+      session: {
+        enabled: extras.session?.enabled ?? true,
+        blocks: compressedBlocks.length,
+        updatedAt: iso(latestTimestamp(compressedBlocks.map((block) => block.createdAt))),
+      },
       shortTerm: extras.shortTerm ?? null,
       longTerm: { events: events.length, answers: longTerm.length, updatedAt: iso(latestTimestamp(events.map((event) => event.updatedAt))) },
     },

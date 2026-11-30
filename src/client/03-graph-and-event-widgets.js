@@ -1011,8 +1011,8 @@
             }))
             : h('p', { className: 'sg-event-empty-note' }, '没有可展示的原始对话片段。'),
           primaryBlock ? h('div', { className: 'sg-event-block-foot' },
-            h('span', { className: 'sg-event-block-foot-title', title: formatBlockDisplayTitle(primaryBlock) }, '来源封存块：' + formatBlockDisplayTitle(primaryBlock)),
-            onOpenSession ? h('button', { type: 'button', className: 'sg-event-link-btn', onClick: () => onOpenSession(primaryBlock) }, '前往会话记忆 →') : null) : null) : null,
+            h('span', { className: 'sg-event-block-foot-title', title: formatBlockDisplayTitle(primaryBlock) }, primaryBlock.summarySkipped ? '来源对话片段（未开启会话压缩）' : '来源封存块：' + formatBlockDisplayTitle(primaryBlock)),
+            onOpenSession && !primaryBlock.summarySkipped ? h('button', { type: 'button', className: 'sg-event-link-btn', onClick: () => onOpenSession(primaryBlock) }, '前往会话记忆 →') : null) : null) : null,
         currentTab === 'siblings' ? h('div', { className: 'sg-event-tab-panel', role: 'tabpanel' },
           h('div', { className: 'sg-event-rel-list' }, combinedRelated.map((item) => h('button', {
             key: item.id,
@@ -1035,7 +1035,9 @@
             block.summary ? h('p', { className: 'sg-event-block-summary' }, block.summary) : null,
             h('div', { className: 'sg-event-block-card-foot' },
               h('span', null, block.createdAt ? exactTime(block.createdAt) : block.id),
-              onOpenSession ? h('button', { type: 'button', className: 'sg-event-link-btn', onClick: () => onOpenSession(block) }, '前往会话记忆 →') : null))))) : null,
+              block.summarySkipped
+                ? h('span', { className: 'sg-muted' }, '未开启会话压缩，仅保留原始对话')
+                : onOpenSession ? h('button', { type: 'button', className: 'sg-event-link-btn', onClick: () => onOpenSession(block) }, '前往会话记忆 →') : null))))) : null,
         currentTab === 'technical' ? h('div', { className: 'sg-event-tab-panel', role: 'tabpanel' },
           h('dl', { className: 'sg-technical-list' },
             h('dt', null, 'Event ID'), h('dd', null, h('code', null, event?.id || ''), event?.id ? h(CopyEventId, { value: event.id }) : null),

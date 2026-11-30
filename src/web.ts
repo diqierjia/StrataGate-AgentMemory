@@ -833,7 +833,7 @@ async function overview(runtime: StrataGateRuntime, cachedEntries?: readonly Adm
       updatedAt: string
     }) => {
       const state = derivationJobState(job, kind === 'block-summary'
-        ? job.status === 'succeeded'
+        ? job.status === 'succeeded' || job.status === 'skipped'
         : job.status === 'succeeded' || job.status === 'skipped')
       const details = blockDetails([job.blockId])
       return {
@@ -895,7 +895,7 @@ async function overview(runtime: StrataGateRuntime, cachedEntries?: readonly Adm
         blockIds: [], threadIds: [], blockDetails: [] }
     }
     const topicStatus = summarizeDerivationJobs(topicJobs, (job) => job.status === 'completed')
-    const summaryStatus = summarizeDerivationJobs(snapshot.summaryJobs, (job) => job.status === 'succeeded')
+    const summaryStatus = summarizeDerivationJobs(snapshot.summaryJobs, (job) => job.status === 'succeeded' || job.status === 'skipped')
     const extractionStatus = summarizeDerivationJobs(snapshot.extractionJobs, (job) => job.status === 'succeeded' || job.status === 'skipped')
     const policy = runtime.adminGraphSettings?.()
     const graphWork = liveGraphProjection(snapshot, policy ? policy.enabled && !policy.paused : true)
@@ -917,8 +917,8 @@ async function overview(runtime: StrataGateRuntime, cachedEntries?: readonly Adm
     const processingJobDetails = [
       ...topicJobs.filter((job) => ['processing', 'retryable'].includes(derivationJobState(job, job.status === 'completed'))).map(describeTopicJob),
       ...snapshot.summaryJobs
-        .filter((job) => derivationJobState(job, job.status === 'succeeded') === 'processing'
-          || derivationJobState(job, job.status === 'succeeded') === 'retryable')
+        .filter((job) => derivationJobState(job, job.status === 'succeeded' || job.status === 'skipped') === 'processing'
+          || derivationJobState(job, job.status === 'succeeded' || job.status === 'skipped') === 'retryable')
         .map((job) => describeBlockJob('block-summary', job)),
       ...snapshot.extractionJobs
         .filter((job) => derivationJobState(job, job.status === 'succeeded' || job.status === 'skipped') === 'processing'
@@ -952,6 +952,8 @@ async function overview(runtime: StrataGateRuntime, cachedEntries?: readonly Adm
       topicDirectoryReadError = true
     }
     const usage = memoryOverviewByNamespace.get(namespace)
+    const skippedSummaryIds = new Set(snapshot.summaryJobs.filter((job) => job.status === 'skipped').map((job) => job.blockId))
+    const compressedBlockCount = snapshot.blocks.filter((block) => !skippedSummaryIds.has(block.id)).length
     rows.push({
       namespace,
       duplicateRepair: runtime.adminDuplicateRepairStatus?.(namespace) ?? null,
@@ -962,7 +964,7 @@ async function overview(runtime: StrataGateRuntime, cachedEntries?: readonly Adm
       blockDecayLambda: snapshot.blockDecayLambda,
       eventDecayLambda: snapshot.eventDecayLambda ?? DEFAULT_EVENT_DECAY_LAMBDA,
       agentMemoryRetrievalWeight: runtime.adminAgentMemoryRetrievalWeight?.() ?? 1,
-      blocks: snapshot.blocks.length,
+      blocks: compressedBlockCount,
       openTailMessages: snapshot.openTail.length,
       events: snapshot.events.length,
       activeEvents: snapshot.events.filter(({ status }) => status === 'active').length,
@@ -988,6 +990,7 @@ async function overview(runtime: StrataGateRuntime, cachedEntries?: readonly Adm
       memoryOverview: usage
         ? memoryOverview(snapshot, {
           profile: usage.profile,
+          session: { enabled: runtime.sessionMemoryEnabled !== false },
           shortTerm: usage.shortTerm,
           ...(directoryLayer ? { directory: directoryLayer } : {}),
         }, { agentMemoryWeight: runtime.adminAgentMemoryRetrievalWeight?.() ?? 1 })
@@ -1003,6 +1006,7 @@ async function overview(runtime: StrataGateRuntime, cachedEntries?: readonly Adm
   return {
     readonly: true,
     settingsWritable: true,
+    sessionMemoryEnabled: runtime.sessionMemoryEnabled !== false,
     graphSettings: runtime.adminGraphSettings?.() ?? { enabled: false, paused: false, legacy: false, noticeSeen: true, everEnabled: false },
     // Semantic-recall settings are read back through the same PATCH endpoint
     // that writes them, so the panel never has to guess the effective values.
@@ -1414,6 +1418,7 @@ function virtualBlockLayers(block: DisplayBlock): DisplayLayer[] {
 }
 
 function conversationRows(snapshot: AdminReadModel, view = recoverSnapshotView(snapshot)): Array<{ id: string; label: string; blocks: number; lastActivityAt: string | null }> {
+  const skippedSummaryIds = new Set(snapshot.summaryJobs.filter((job) => job.status === 'skipped').map((job) => job.blockId))
   const blocksByThread = associationIndex(view.blocks, block => [block.threadId])
   const openByThread = associationIndex(view.openMessages, message => [message.threadId])
   const ids = new Set([
@@ -1423,6 +1428,7 @@ function conversationRows(snapshot: AdminReadModel, view = recoverSnapshotView(s
   ])
   return [...ids].map((id) => {
     const blocks = blocksByThread.get(id) ?? []
+    const visibleBlocks = blocks.filter((block) => !skippedSummaryIds.has(block.source.id))
     const messages = [
       ...blocks.flatMap((block) => block.messages),
       ...(openByThread.get(id) ?? []).map(({ message }) => message),
@@ -1437,7 +1443,7 @@ function conversationRows(snapshot: AdminReadModel, view = recoverSnapshotView(s
     return {
       id,
       label: id === LEGACY_THREAD_ID ? '历史对话' : title || `对话 ${id.slice(0, 8)}`,
-      blocks: blocks.length,
+      blocks: visibleBlocks.length,
       lastActivityAt: timestamps.at(-1) ?? null,
     }
   }).sort((left, right) => String(right.lastActivityAt).localeCompare(String(left.lastActivityAt)))
@@ -1520,13 +1526,14 @@ async function memories(runtime: StrataGateRuntime, url: URL): Promise<unknown> 
     const conversations = conversationRows(snapshot, recovered)
     const requestedThreadId = url.searchParams.get('threadId')?.trim() ?? ''
     const activeThreadId = blockPage?.threadId ?? (requestedThreadId || conversations[0]?.id || null)
+    const skippedSummaryIds = new Set(snapshot.summaryJobs.filter((job) => job.status === 'skipped').map((job) => job.blockId))
     const scopedBlocks = activeThreadId
-      ? recovered.blocks.filter((block) => block.threadId === activeThreadId)
+      ? recovered.blocks.filter((block) => block.threadId === activeThreadId && !skippedSummaryIds.has(block.source.id))
       : []
     const timeline = buildBlockTimeline(scopedBlocks.map((block) => ({
       id: block.id, threadId: block.threadId, sequence: block.source.sequence,
     })))
-    const sourceTimeline = buildBlockTimeline(snapshot.blocks)
+    const sourceTimeline = buildBlockTimeline(snapshot.blocks.filter((block) => !skippedSummaryIds.has(block.id)))
     const summaries = new Map(snapshot.summaryJobs.map(job => [job.blockId, job]))
     const extractions = new Map(snapshot.extractionJobs.map(job => [job.blockId, job]))
     const eventsByBlock = associationIndex(snapshot.events, event => event.sourceBlockId ? [event.sourceBlockId] : [])
@@ -1662,6 +1669,7 @@ async function memories(runtime: StrataGateRuntime, url: URL): Promise<unknown> 
         status: 'open',
       },
       blockTurnSize: snapshot.blockTurnSize,
+      sessionMemoryEnabled: runtime.sessionMemoryEnabled !== false,
       conversations,
       activeThreadId,
     }
@@ -1876,6 +1884,7 @@ async function sources(runtime: StrataGateRuntime, url: URL): Promise<unknown> {
         endTurn: block.endTurn,
         threadId: block.threadId,
         createdAt: block.createdAt,
+        summarySkipped: snapshot.summaryJobs.some((job) => job.blockId === block.id && job.status === 'skipped'),
       })),
     messages: sourceMessages(snapshot, ids),
   }
@@ -2011,10 +2020,11 @@ async function dashboard(runtime: StrataGateRuntime, url: URL, ifNoneMatch: stri
   const threadId = url.searchParams.get('threadId')?.trim() ?? ''
   const queryKey = JSON.stringify(['offset', 'q', 'time', 'eventType', 'eventStatus', 'participant', 'timeline'].map(key => url.searchParams.get(key) ?? ''))
   const agentMemoryWeight = runtime.adminAgentMemoryRetrievalWeight?.() ?? 1
+  const sessionMemoryEnabled = runtime.sessionMemoryEnabled !== false
   const etagFor = (entries: readonly { namespace: string; revision: number }[]): string => {
     const selectedNamespace = requestedNamespace || entries[0]?.namespace || ''
     const revisionKey = entries.map(({ namespace, revision }) => `${namespace}:${revision}`).join('|')
-    const duplicateKey = JSON.stringify([entries.map(({ namespace }) => runtime.adminDuplicateRepairStatus?.(namespace) ?? null), runtime.adminGraphSettings?.()])
+    const duplicateKey = JSON.stringify([entries.map(({ namespace }) => runtime.adminDuplicateRepairStatus?.(namespace) ?? null), runtime.adminGraphSettings?.(), sessionMemoryEnabled])
     return `"${createHash('sha256').update(`${STRATAGATE_DSH_VERSION}\0${TOPIC_DIRECTORY_VIEW_VERSION}\0${revisionKey}\0${selectedNamespace}\0${threadId}\0${agentMemoryWeight}\0${duplicateKey}\0${queryKey}`).digest('base64url').slice(0, 24)}"`
   }
   if (ifNoneMatch && typeof runtime.adminReadNamespaceRevisions === 'function') {
@@ -2038,6 +2048,7 @@ async function dashboard(runtime: StrataGateRuntime, url: URL, ifNoneMatch: stri
   const snapshotRuntime = {
     adminSnapshot: async (namespace: string) => namespace === selected.namespace ? selected.snapshot : null,
     adminAgentMemoryRetrievalWeight: () => agentMemoryWeight,
+    sessionMemoryEnabled,
   } as unknown as StrataGateRuntime
   const memoryUrl = (kind: string, limit?: string): URL => {
     const target = new URL(url)
