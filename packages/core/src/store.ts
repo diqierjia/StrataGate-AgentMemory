@@ -1974,9 +1974,12 @@ export class StrataGate {
     return structuredClone(visible);
   }
 
-  searchExperiences(query: string, limit = 12, offset = 0, includeNeedsReview = false, threadId?: string): import('./types.js').Experience[] {
-    const items = this.listExperiences(includeNeedsReview).filter(item => threadId === undefined || item.scope !== 'session'
-      || item.sourceMessageIds.every(id => (this.rawMessageLookup.get(id)?.message ?? this.openTail.find(message => message.id === id))?.threadId === threadId));
+  searchExperiences(query: string, limit = 12, offset = 0, includeNeedsReview = false, threadId?: string,
+    options: { includeAllSessions?: boolean } = {}): import('./types.js').Experience[] {
+    const items = this.listExperiences(includeNeedsReview).filter(item => item.scope !== 'session'
+      || options.includeAllSessions === true
+      || (typeof threadId === 'string' && threadId.trim().length > 0 && item.sourceMessageIds.length > 0
+        && item.sourceMessageIds.every(id => (this.rawMessageLookup.get(id)?.message ?? this.openTail.find(message => message.id === id))?.threadId === threadId)));
     return (query.trim() ? bm25Rank(items, query, item => searchTokens(`${item.title} ${item.content}`))
       .sort((a,b) => b.score-a.score).map(hit => hit.item) : items).slice(offset, offset + limit);
   }

@@ -306,7 +306,7 @@ export async function dreamingTool(memory: StrataGate, run: DreamingRun, action:
       }).filter(Boolean), args), evidenceIds }
     }
     if (run.scope === 'memory' && args.kind === 'experiences') {
-      const items = memory.searchExperiences(args.query, limit + 1, offset, true)
+      const items = memory.searchExperiences(args.query, limit + 1, offset, true, undefined, { includeAllSessions: true })
       return { result: { items: items.slice(0, limit).map(item => ({ id: item.id, title: item.title, scope: item.scope, status: item.status, preview: safeSlice(item.content, 500) })),
         nextOffset: items.length > limit ? offset + limit : null }, evidenceIds }
     }
