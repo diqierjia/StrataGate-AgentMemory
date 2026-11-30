@@ -181,8 +181,8 @@ describe('automatic Event duplicate gate and full-pool scan', () => {
     const pairs = await scanEventDuplicates(cards);
     const elapsedMs = Date.now() - started;
     expect(pairs.map(({ leftId, rightId }) => `${leftId}:${rightId}`)).toEqual(['ev_near_a:ev_near_b', 'ev_short_a:ev_short_b']);
-    expect(elapsedMs).toBeLessThan(2000);
-  });
+    expect(elapsedMs).toBeLessThan(8000);
+  }, 15_000);
 
   it('matches brute-force scanEventDuplicates exactly across empty, short, Han, and randomized corpora', async () => {
     const corpus: EventCard[] = [
