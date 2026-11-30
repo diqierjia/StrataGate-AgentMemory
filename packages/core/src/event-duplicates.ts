@@ -122,32 +122,59 @@ export function isExactEventDuplicate(left: ComparableEvent, right: ComparableEv
   return true;
 }
 
-/** Full live-pool scan with an inverted token index; never mutates cards or weights. */
+/** Exact prefix length for Jaccard >= 0.8 (4/5) under a global rarity-first token order. */
+function jaccardPrefixLength(tokenCount: number): number {
+  const minOverlap = Math.floor((tokenCount * 4 + 4) / 5);
+  return Math.min(tokenCount, tokenCount - minOverlap + 1);
+}
+
+/** Full live-pool scan with rarity-ordered prefix filtering; exact for Jaccard >= 0.8 and never mutates cards or weights. */
 export async function scanEventDuplicates(events: readonly EventCard[]): Promise<EventDuplicatePair[]> {
   const live = events.filter(({ status }) => status === 'active' || status === 'superseded');
   const tokens = live.map((event) => new Set(searchTokens(`${event.title} ${event.summary}`)));
+  const texts = live.map(eventDuplicateText);
   const fingerprints = live.map(eventDuplicateFingerprint);
+  const docFreq = new Map<string, number>();
+  for (const set of tokens) {
+    if (set.size < 3) continue;
+    for (const token of set) docFreq.set(token, (docFreq.get(token) ?? 0) + 1);
+  }
+  const prefixes = tokens.map((set) => {
+    if (set.size < 3) return [] as string[];
+    const ordered = [...set].sort((a, b) => (docFreq.get(a)! - docFreq.get(b)!) || (a < b ? -1 : a > b ? 1 : 0));
+    return ordered.slice(0, jaccardPrefixLength(ordered.length));
+  });
   const postings = new Map<string, number[]>();
   const exacts = new Map<string, number[]>();
   const pairs: EventDuplicatePair[] = [];
   for (let right = 0; right < live.length; right++) {
     const event = live[right]!;
-    const candidates = new Set(exacts.get(eventDuplicateText(event)) ?? []);
-    for (const token of tokens[right]!) for (const left of postings.get(token) ?? []) candidates.add(left);
+    const rightText = texts[right]!;
+    const rightTokens = tokens[right]!;
+    const candidates = new Set(exacts.get(rightText) ?? []);
+    for (const token of prefixes[right]!) for (const left of postings.get(token) ?? []) candidates.add(left);
     for (const left of candidates) {
-      const exactText = eventDuplicateText(live[left]!) === eventDuplicateText(event);
-      const shared = [...tokens[left]!].filter((token) => tokens[right]!.has(token)).length;
-      const union = tokens[left]!.size + tokens[right]!.size - shared;
+      const exactText = texts[left]! === rightText;
+      const leftTokens = tokens[left]!;
+      if (!exactText) {
+        const minSize = Math.min(leftTokens.size, rightTokens.size);
+        const maxSize = Math.max(leftTokens.size, rightTokens.size);
+        if (minSize < 3 || minSize * 5 < maxSize * 4) continue;
+      }
+      const [smaller, larger] = leftTokens.size <= rightTokens.size ? [leftTokens, rightTokens] : [rightTokens, leftTokens];
+      let shared = 0;
+      for (const token of smaller) if (larger.has(token)) shared++;
+      const union = leftTokens.size + rightTokens.size - shared;
       const similarity = union ? shared / union : 0;
       if (!exactText && (shared < 3 || similarity < .8)) continue;
       pairs.push({ leftId: live[left]!.id, rightId: event.id,
         leftFingerprint: fingerprints[left]!, rightFingerprint: fingerprints[right]!,
         exact: isExactEventDuplicate(live[left]!, event), similarity });
     }
-    for (const token of tokens[right]!) {
+    for (const token of prefixes[right]!) {
       const list = postings.get(token) ?? []; list.push(right); postings.set(token, list);
     }
-    const key = eventDuplicateText(event); const list = exacts.get(key) ?? []; list.push(right); exacts.set(key, list);
+    const list = exacts.get(rightText) ?? []; list.push(right); exacts.set(rightText, list);
     if (right % 100 === 99) await new Promise<void>((resolve) => setTimeout(resolve, 0));
   }
   return pairs;
