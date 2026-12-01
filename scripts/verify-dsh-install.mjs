@@ -132,7 +132,7 @@ async function smokeWeb(cli, root, env, version, sidebarCheck) {
       const settings = await call('settings/describe', {})
       const section = settings.namespaces.find(section => section.ns === 'stratagate-memory')
       assert(settings.writable && section, `${version}: writable StrataGate settings were not exposed`)
-      assert(section.value.showSidebarEntry === sidebarCheck.expected, `${version}: sidebar preference did not survive restart: ${section.value.showSidebarEntry}`)
+      assert(sidebarCheck.expected === undefined || section.value.showSidebarEntry === sidebarCheck.expected, `${version}: sidebar preference did not survive restart: ${section.value.showSidebarEntry}`)
       if (sidebarCheck.write !== undefined) {
         const saved = await call('settings/mutate', {
           ns: section.ns,
@@ -143,7 +143,7 @@ async function smokeWeb(cli, root, env, version, sidebarCheck) {
         const probe = await fetch(`${origin}/api/stratagate/overview`, { headers: { cookie } })
         assert(probe.ok && (await probe.json()).pluginVersion === checkedPluginVersion, `${version}: sidebar preference write disabled the memory service`)
       }
-      console.log(`Verified sidebar setting on DSH ${version}: loaded ${sidebarCheck.expected}, saved ${sidebarCheck.write ?? 'unchanged'}, memory service available.`)
+      console.log(`Verified sidebar setting on DSH ${version}: loaded ${section.value.showSidebarEntry}, saved ${sidebarCheck.write ?? 'unchanged'}, memory service available.`)
     }
 
     const listed = await call('session/list', { _request: {} })
@@ -315,18 +315,19 @@ try {
     const config = run(process.execPath, [cli, '--profile', 'web', '--dump-config'], root, dshEnv)
     assert(config.includes("sessionRoot: !!js dshHomePath('sessions')"), `${version}: sessionRoot was not wired to the host DSH_HOME`)
     const verifySidebar = process.env.STRATAGATE_VERIFY_SIDEBAR === '1'
-    await smokeWeb(cli, root, dshEnv, version, verifySidebar ? { expected: false, write: true } : undefined)
+    await smokeWeb(cli, root, dshEnv, version, verifySidebar ? { expected: true, write: false } : undefined)
     if (verifySidebar) {
-      await smokeWeb(cli, root, dshEnv, version, { expected: true, write: false })
-      await smokeWeb(cli, root, dshEnv, version, { expected: false })
+      await smokeWeb(cli, root, dshEnv, version, { expected: false, write: true })
+      await smokeWeb(cli, root, dshEnv, version, { expected: true })
       if (process.env.STRATAGATE_VERIFY_SIDEBAR_BASELINE) {
         const baseline = resolve(packageRoot, process.env.STRATAGATE_VERIFY_SIDEBAR_BASELINE)
         assert(existsSync(baseline), `Sidebar upgrade baseline does not exist: ${baseline}`)
-        run(process.execPath, [cli, 'plugin', '--profile', 'web', 'add', baseline], root, dshEnv)
-        await smokeWeb(cli, root, dshEnv, version, { expected: false, write: true, pluginVersion: process.env.STRATAGATE_VERIFY_SIDEBAR_BASELINE_VERSION })
-        run(process.execPath, [cli, 'plugin', '--profile', 'web', 'add', tarball], root, dshEnv)
-        await smokeWeb(cli, root, dshEnv, version, { expected: true, write: false })
-        await smokeWeb(cli, root, dshEnv, version, { expected: false })
+        for (const choice of [false, true]) {
+          run(process.execPath, [cli, 'plugin', '--profile', 'web', 'add', baseline], root, dshEnv)
+          await smokeWeb(cli, root, dshEnv, version, { write: choice, pluginVersion: process.env.STRATAGATE_VERIFY_SIDEBAR_BASELINE_VERSION })
+          run(process.execPath, [cli, 'plugin', '--profile', 'web', 'add', tarball], root, dshEnv)
+          await smokeWeb(cli, root, dshEnv, version, { expected: choice })
+        }
         console.log(`Verified sidebar upgrade to ${expectedPluginVersion}: saved on/off choices preserved.`)
       }
     }

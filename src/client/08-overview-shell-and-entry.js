@@ -108,7 +108,7 @@
           h('div', { className: 'sg-heat-scale' }, h('span', null, heatmap.length > 14 ? '4 周前' : '2 周前'), h('span', null, '今天'))))
     }
 
-    function MemoryPage({ useWorkspaces, useSessions, navigationState, usePluginSettings, setSessionMemoryEnabled, setMemoryModel, setEffort, resetEffort, setStrataGateStatus, setShortTermStatus, setRetrievalStatus, setSidebarEntry, onOpenDreamingSession, onChooseSidebar, setDailyEnabled, setDailyTimeZone, setDailyInjectionDays }) {
+    function MemoryPage({ useWorkspaces, useSessions, navigationState, usePluginSettings, setSessionMemoryEnabled, setMemoryModel, setEffort, resetEffort, setStrataGateStatus, setShortTermStatus, setRetrievalStatus, setSidebarEntry, onOpenDreamingSession, setDailyEnabled, setDailyTimeZone, setDailyInjectionDays }) {
       const TAB_SWATCH = { profile: 'ink', short: 'water', daily: 'sand', long: 'lib' }
       const workspaceItems = useWorkspaces((state) => state.items)
       const sessionById = useSessions((state) => state.byId || {})
@@ -472,7 +472,7 @@
           h('div', { className: 'sg-header-row sg-header-row-primary' },
             h(GITHUB_FEEDBACK_ENABLED ? 'a' : 'div', { className: 'sg-brand', href: GITHUB_FEEDBACK_ENABLED ? STAR_REPOSITORY_URL : undefined, target: GITHUB_FEEDBACK_ENABLED ? '_blank' : undefined, rel: GITHUB_FEEDBACK_ENABLED ? 'noopener noreferrer' : undefined },
               h(StrataGateMark),
-              h('span', { className: 'sg-brand-copy' }, h('span', { className: 'sg-brand-title' }, h('span', { className: 'sg-brand-name' }, 'StrataGate'), overview.pluginVersion && overview.pluginVersion !== 'unknown' ? h('span', { className: 'sg-brand-version' }, 'v' + overview.pluginVersion) : null), onChooseSidebar ? h(SidebarPlacementPrompt, { onChooseSidebar, usePluginSettings }) : null)),
+              h('span', { className: 'sg-brand-copy' }, h('span', { className: 'sg-brand-title' }, h('span', { className: 'sg-brand-name' }, 'StrataGate'), overview.pluginVersion && overview.pluginVersion !== 'unknown' ? h('span', { className: 'sg-brand-version' }, 'v' + overview.pluginVersion) : null))),
             // Workspace switcher sits right beside Star, not on its own row.
             h('div', { className: 'sg-header-end' },
               h('div', { className: 'sg-project' }, h('i', { className: 'sg-runtime-dot', 'data-testid': 'overview-workspace-dot', 'data-state': runtimeState.state, role: 'img', 'aria-label': runtimeState.text, title: runtimeState.text }), h('span', { className: 'sg-project-label' }, '当前工作区'), h('select', { className: 'sg-project-select', value: namespace, onChange: (event) => setNamespace(event.target.value), 'aria-label': '当前工作区' }, [!namespace ? h('option', { key: '', value: '' }, '选择工作区') : null, ...workspaceOptions.map((item) => h('option', { key: item.namespace, value: item.namespace }, projectName(item, workspaceTitles)))])),
@@ -497,14 +497,6 @@
       return h('div', { className: 'sg-memory-panel', style: { flex: '1 1 0%', minHeight: 0, width: '100%', overflowY: 'auto', overflowX: 'hidden' } }, h(MemoryPage, props))
     }
 
-    function readSidebarPromptState() {
-      try { return String(globalThis.localStorage?.getItem(SIDEBAR_PROMPT_STORAGE_KEY) || '') } catch { return '' }
-    }
-
-    function writeSidebarPromptState(value) {
-      try { globalThis.localStorage?.setItem(SIDEBAR_PROMPT_STORAGE_KEY, value) } catch {}
-    }
-
     function StrataGatePanelIcon({ size = 20 }) {
       return h('svg', {
         width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
@@ -516,34 +508,6 @@
       h('path', { opacity: 0.55, d: 'M6 15V7a1 1 0 0 1 1-1h9' }),
       h('rect', { x: 9, y: 9, width: 12, height: 13, rx: 1.8 }),
       h('path', { d: 'M12 13h6M12 17h4' }))
-    }
-
-    function SidebarPlacementPrompt({ onChooseSidebar, usePluginSettings }) {
-      const settings = usePluginSettings ? usePluginSettings((state) => state) : null
-      const [visible, setVisible] = React.useState(() => readSidebarPromptState() !== 'dismissed')
-      const [busy, setBusy] = React.useState(false)
-      const [error, setError] = React.useState('')
-      if (!visible || settings?.value?.showSidebarEntry === true || settings?.writable !== true) return null
-      const dismiss = () => {
-        writeSidebarPromptState('dismissed')
-        setVisible(false)
-      }
-      const chooseSidebar = async () => {
-        setBusy(true); setError('')
-        try {
-          if (!await onChooseSidebar?.()) { setError('未能保存，请重试。'); return }
-          writeSidebarPromptState('sidebar')
-          setVisible(false)
-        } catch { setError('未能保存，请检查连接后重试。') }
-        finally { setBusy(false) }
-      }
-      return h(React.Fragment, null,
-        h('style', null, SIDEBAR_PROMPT_STYLES),
-        h('span', { className: 'sg-sidebar-placement-prompt', role: 'region', 'aria-label': 'StrataGate 侧栏入口提示' },
-          h('span', { className: 'sg-sidebar-placement-text' }, '从左侧栏快速打开记忆'),
-          h('button', { type: 'button', className: 'sg-sidebar-placement-action', disabled: busy, onClick: () => void chooseSidebar() }, '放到左侧栏'),
-          h('button', { type: 'button', className: 'sg-sidebar-placement-close', 'aria-label': '关闭侧栏入口提示', title: '不再提醒', disabled: busy, onClick: dismiss }, '×'),
-          error ? h('span', { role: 'alert' }, error) : null))
     }
 
     let disposeFeedbackLinkNavigation = null
@@ -560,7 +524,8 @@
         if (!pluginSettingsScope || !await pluginSettingsScope.set('showSidebarEntry', visible)) return false
         if (!visible) {
           const layout = ctx.get('layout')
-          if (layout?.activePanelId === MEMORY_PANEL_ID) layout.selectPanel?.(null)
+          const activePanelId = layout?.panelInfo?.getSnapshot?.()?.activePanelId ?? layout?.activePanelId
+          if (activePanelId === MEMORY_PANEL_ID) layout.selectPanel?.(null)
         }
         return true
       }
@@ -587,13 +552,7 @@
           setRetrievalStatus: pluginSettingsScope ? (visible) => pluginSettingsScope.set('showRetrievalStatus', visible) : null,
           setSidebarEntry: pluginSettingsScope ? setSidebarEntry : null,
         }),
-      }, (props) => h(FeedbackSettingsPage, { ...props, onChooseSidebar: async () => {
-        const layout = ctx.get('layout')
-        if (typeof layout?.selectPanel !== 'function' || !await setSidebarEntry(true)) return false
-        layout.selectPanel(MEMORY_PANEL_ID)
-        props.close?.()
-        return true
-      }, onOpenDreamingSession: sessionId => {
+      }, (props) => h(FeedbackSettingsPage, { ...props, onOpenDreamingSession: sessionId => {
         const navigation = ctx.get('uiWorkspace')
         if (typeof navigation?.openSession !== 'function') throw new Error('当前 DSH 未提供会话导航，请升级宿主后重试')
         navigation.openSession(sessionId)
@@ -630,7 +589,7 @@
           const syncSidebar = () => {
             const snapshot = pluginSettingsScope?.getSnapshot?.()
             if (snapshot?.status === 'loading') return
-            const visible = snapshot?.value?.showSidebarEntry === true
+            const visible = snapshot?.value?.showSidebarEntry !== false
             if (visible && !removeEntry) {
               removeEntry = slots.register({ name: 'sidebar.panellist', id: MEMORY_PANEL_ID, order: 20, label: () => 'StrataGate 记忆' }, StrataGatePanelIcon) || (() => {})
             } else if (!visible && removeEntry) { removeEntry(); removeEntry = null }

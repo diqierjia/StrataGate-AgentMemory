@@ -338,7 +338,7 @@ describe('DSH plugin composition', () => {
           showStrataGateStatus: true,
           showShortTermStatus: true,
           showRetrievalStatus: true,
-          showSidebarEntry: false,
+          showSidebarEntry: true,
         },
       })
     } finally {

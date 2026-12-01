@@ -38,7 +38,7 @@ describe('DeepSeek Harness plugin config', () => {
       showStrataGateStatus: true,
       showShortTermStatus: true,
       showRetrievalStatus: true,
-      showSidebarEntry: false,
+      showSidebarEntry: true,
     })
   })
 
@@ -111,13 +111,13 @@ describe('DeepSeek Harness plugin config', () => {
     expect(Config.dict?.showStrataGateStatus?.meta).toMatchObject({ default: true, volatile: true })
     expect(Config.dict?.showShortTermStatus?.meta).toMatchObject({ default: true, volatile: true })
     expect(Config.dict?.showRetrievalStatus?.meta).toMatchObject({ default: true, volatile: true })
-    expect(Config.dict?.showSidebarEntry?.meta).toMatchObject({ default: false, volatile: true })
+    expect(Config.dict?.showSidebarEntry?.meta).toMatchObject({ default: true, volatile: true })
     expect(Config.dict?.structuredReasoningEffort?.meta).toMatchObject({ volatile: true })
     expect(resolveConfig({ database: 'memory.db' })).toMatchObject({
       showStrataGateStatus: true,
       showShortTermStatus: true,
       showRetrievalStatus: true,
-      showSidebarEntry: false,
+      showSidebarEntry: true,
     })
     expect(resolveConfig({
       database: 'memory.db',

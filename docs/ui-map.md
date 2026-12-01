@@ -17,7 +17,7 @@
 | `src/client/05-short-term-and-daily-notes.js` | **短期记忆**页（每日工作笔记）、**会话记忆**页（封存块 L0–L5 展开）、后台处理状态页 | `DailyNotesPage`, `ShortTermPage`, `BlockLayerPanel`, `LayerPreview`, `ProcessingStatus` | `.sg-daily`, `.sg-days`, `.sg-day-d`, `.sg-daily-note` | `/api/stratagate/daily`, `/api/stratagate/daily/note`, `/api/stratagate/block/*` |
 | `src/client/06-import-more-and-support.js` | **更多**页主页、外部记忆导入、显示开关、问题反馈草稿与诊断报告、重复事件治理、系统/审计/原始数据 | `MoreHome`, `ImportPage`, `DisplayPage`, `SupportPage`, `DuplicateReviewPage`, `SystemPage` | `.sg-more-home`, `.sg-support`, `.sg-dup-pair` | `/api/stratagate/import/*`, `/api/stratagate/feedback/*`, `/api/stratagate/duplicates/*` |
 | `src/client/07-profile-and-settings.js` | **常驻画像**页、高级设置页（后台记忆模型、向量/重排检索设置、图谱开关、每日笔记设置） | `ProfilePage`, `SettingsPage`, `MemoryModelSettings`, `RetrievalModelSettings`, `GraphControlPanel` | `.sg-profile-row`, `.sg-retrieval-settings`, `.sg-graph-menu` | `/api/stratagate/profile/*`, `/api/stratagate/settings/*`, `/api/stratagate/retrieval-settings/*` |
-| `src/client/08-overview-shell-and-entry.js` | **总览**页（五层记忆数量漏斗、近 4 周回答采用热力图、整理记忆与来信入口）、顶部导航栏与插件入口 | `OverviewPage`, `MemoryPage`, `SidebarPlacementPrompt`, `apply` | `.sg-overview`, `.sg-tabs`, `.sg-sidebar-placement-prompt` | `/api/stratagate/dashboard` |
+| `src/client/08-overview-shell-and-entry.js` | **总览**页（五层记忆数量漏斗、近 4 周回答采用热力图、整理记忆与来信入口）、顶部导航栏与插件入口 | `OverviewPage`, `MemoryPage`, `apply` | `.sg-overview`, `.sg-tabs` | `/api/stratagate/dashboard` |
 
 ---
 
@@ -69,3 +69,5 @@ npm run test:browser
 - **安全保障**：`scripts/test-real-memory-e2e-browser.mjs` 与 `scripts/test-dsh-agent-e2e-browser.mjs` 只在系统临时目录（`tmpdir()`）操作记忆库和每日笔记的复印件，并在测试前后比对原库 `memory.db` 的 SHA-256 哈希与修改时间，确保原库分毫不改。
 - **真实 DeepSeek Harness + Agent 闭环（`npm run test:e2e-dsh-agent`）**：真正拉起 `@deepseek-ai/dsh` Web 宿主并挂载插件与真实记忆库影子副本，在聊天界面切换到真实工作区（如 `DH`）、在输入框输入并发送消息，驱动 Agent 走完“系统提示词注入真实记忆 → `memory_search_events` → `memory_assess` → `memory_record_use` → `memory_daily_write` → 聊天回复底部弹出记忆引用条与检索过程 → 点开记忆引用详情卡片 → 进入设置页 StrataGate 面板核验新写入的每日工作笔记”完整链路，截图保存在 `.artifacts/dsh-agent-e2e/`。
 - **睁眼看图交证据**：测试运行后会在 `.artifacts/real-memory-e2e/` 与 `.artifacts/dsh-agent-e2e/` 生成真实数据渲染截图与 `report.json`。Agent 修改界面或 Agent 记忆逻辑后必须调用 `view_image` 亲自查看渲染截图，确认长文本不拥挤、Agent 调工具与界面联动正常后再交付。
+
+侧栏入口在新安装时默认显示；用户关闭后，重启和升级会保留隐藏选择，可在“更多 → 显示”中重新开启。
