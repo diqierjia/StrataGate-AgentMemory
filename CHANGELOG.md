@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.85
+
+- 优化 DeepSeek Harness 宿主设置弹窗内（约 480–540px 宽）的「StrataGate-AgentMemory」前端排版与留白：为 `FeedbackSettingsPage` 接入统一容器查询上下文并消除弹窗外层双重留白，采用精修双栏地层构图完整复用既有组件与字体体系（保留 721px 及以上宽屏样式与 440px 以下极窄单栏回退）。
+- 调整窄弹窗下顶部工作区选择与 6 个页签的字号及间距，解决页签截断、标题挤压、统计数字过大与 14 天热力图过高溢出等问题，使首屏总览、Dreaming 入口与记忆地层完整清晰呈现。
+- 补齐「常驻画像」「长期记忆」与「高级设置」子页的容器查询自适应规则（`@container sg-memory` / `@container sg-settings`），避免桌面宽屏弹窗中因误按视口宽度判断导致的多栏挤叠与文本截断异常。
+
 ## 0.3.84
 
 - 新安装 StrataGate 后默认自动在 DeepSeek Harness 左侧栏显示「StrataGate 记忆」入口（`showSidebarEntry` 默认值由 `false` 改为 `true`），无需再进设置页手动点击添加。
