@@ -178,8 +178,11 @@ describe('Dreaming directory controls', () => {
     expect(terminated.text).not.toContain('已终止')
     expect(find(terminated, (node) => node.props['data-testid'] === 'stratagate-dreaming')).toHaveLength(0)
     const counts = find(terminated, (node) => node.props.className === 'sg-toc-cnt')
-    expect(counts.map((node) => node.text)).toEqual(['20', '8', '12', '1', '1'])
+    expect(counts.map((node) => node.text)).toEqual(['20 条', '8 条', '12 条', '1 条', '1 条'])
     expect(counts[0]!.props.title).toBe('20 条事件')
+    expect(find(terminated, (node) => node.props.className === 'sg-toc-col')).toHaveLength(0)
+    expect(find(terminated, (node) => node.props.className === 'sg-toc-lead')).toHaveLength(0)
+    expect(find(terminated, (node) => node.props.className === 'sg-toc-nav-arrow')).toHaveLength(3)
   })
 
   it('opens the real host session returned by the server, with the exact run identity', async () => {
@@ -313,7 +316,7 @@ describe('Dreaming directory controls', () => {
   })
 })
 function buttons(tree: Rendered, text?: string) {
-  return find(tree, (node) => node.visible && node.type === 'button' && (!text || node.text.replace(/\d+(?=›$)/, '') === text))
+  return find(tree, (node) => node.visible && node.type === 'button' && (!text || node.text.replace(/\d+\s*条→?(?=›$)/, '') === text))
 }
 function eventFixture() {
   return Array.from({ length: 26 }, (_, index) => ({ id: 'event-' + (index + 1), title: '历史事件 ' + (index + 1), status: 'active', createdAt: '2026-10-04T00:00:00.000Z' }))
@@ -1013,8 +1016,8 @@ describe('Topic Directory client interactions', () => {
     const client = clientRenderer(true)
     const props = { directory: fixture(), namespace: 'dsh:project:test', openEvent: vi.fn() }
     let tree = client.render(client.TopicDirectory, props)
-    expect(buttons(tree).map((node) => node.text.replace(/\d+(?=›$)/, ''))).toContain('第一章记忆架构›')
-    expect(buttons(tree).map((node) => node.text.replace(/\d+(?=›$)/, ''))).toContain('第二章求职与实习›')
+    expect(buttons(tree).map((node) => node.text.replace(/\d+\s*条→?(?=›$)/, ''))).toContain('第一章记忆架构›')
+    expect(buttons(tree).map((node) => node.text.replace(/\d+\s*条→?(?=›$)/, ''))).toContain('第二章求职与实习›')
     expect(find(tree, (node) => node.props.className === 'sg-topic-chapter')).toHaveLength(2)
     expect(buttons(tree, '1.1发展脉络›')).toHaveLength(1)
     expect(buttons(tree, '1.2关键设计决策›')).toHaveLength(1)
