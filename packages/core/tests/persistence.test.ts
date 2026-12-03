@@ -171,7 +171,7 @@ describe('SQLite persistence', () => {
     expect((await reopened.searchEvents('SQLite'))[0]?.event.id).toBe(event.id);
     await reopened.close();
   });
-  it('restores an unfinished external-memory import job with saved progress', async () => {
+  it('restores a persisted external-memory import job across SQLite reopen', async () => {
     const filename = await databasePath();
     const memory = await StrataGate.open({ database: filename, namespace: 'imports', now: fixedNow });
     const job = await memory.createExternalMemoryImportJob(JSON.stringify({
@@ -182,12 +182,15 @@ describe('SQLite persistence', () => {
         { title: '候选二', summary: '第二条。' },
       ],
     }));
-    await memory.processNextExternalMemoryImport(job.id, async () => ({ action: 'ADD', confidence: 0.9 }));
+    const malformed = await memory.createExternalMemoryImportJob('{broken json');
     await memory.close();
 
     const reopened = await StrataGate.open({ database: filename, namespace: 'imports', now: fixedNow });
     expect(reopened.getExternalMemoryImportJob(job.id)).toMatchObject({
-      status: 'processing', processedCount: 1, totalCount: 2,
+      status: 'ready', processedCount: 2, totalCount: 2,
+    });
+    expect(reopened.getExternalMemoryImportJob(malformed.id)).toMatchObject({
+      status: 'extracting', processedCount: 0, totalCount: 0,
     });
     await reopened.close();
   });
