@@ -1569,9 +1569,8 @@ window.__ModuleLoader__.load({
       .sg-memory .sg-tl-dream .sg-dream-note{margin-left:auto;color:var(--sg-muted);font-size:11.5px}
       .sg-memory .sg-topic-event-date{flex:0 0 auto;font:11px var(--sg-mono);color:var(--sg-muted);white-space:nowrap}
       .sg-memory .sg-topic-event-date:before{content:attr(data-event-date)}
-      /* Book view: dotted leaders, no chevrons, no legacy bucket wording. */
+      /* Book view: inline count pills beside titles, no fake page-number leaders, no chevrons. */
       .sg-memory .sg-topic-directory .sg-directory-chevron,.sg-memory .sg-topic-directory .sg-topic-event-arrow{display:none}
-      .sg-memory .sg-topic-directory .sg-topic-chapter-toggle>.sg-toc-lead{display:block;flex:1;min-width:14px;border-bottom:1.5px dotted color-mix(in srgb,var(--sg-muted) 55%,transparent);transform:translateY(-4px)}@container sg-memory (max-width:760px){.sg-memory .sg-topic-directory .sg-toc-lead,.sg-memory .sg-topic-directory .sg-topic-section-toggle .sg-toc-lead,.sg-memory .sg-topic-directory .sg-topic-chapter-toggle>.sg-toc-lead{display:none}.sg-memory .sg-topic-directory .sg-topic-chapter-toggle>.sg-topic-chapter-title{flex:1 1 100%}.sg-memory .sg-topic-directory .sg-topic-chapter-toggle>.sg-toc-cnt,.sg-memory .sg-topic-directory .sg-topic-section-toggle>.sg-toc-cnt{margin-left:auto}.sg-memory .sg-topic-directory .sg-topic-section-toggle{margin-left:1.2em;padding-right:2px}.sg-memory .sg-topic-directory .sg-leaf{padding-right:16px}.sg-memory .sg-topic-directory .sg-topic-chapter-toggle{padding-right:4px}.sg-memory .sg-topic-directory .sg-topic-section-toggle>.sg-toc-cnt{margin-right:28px}}
       .sg-memory .sg-topic-directory .sg-topic-chapter-toggle>.sg-topic-chapter-title{flex:0 1 auto}
       .sg-memory .sg-topic-directory .sg-topic-chapter-toggle>.sg-toc-cnt{flex:none;white-space:nowrap}
       .sg-memory .sg-topic-directory .sg-topic-pending-label,.sg-memory .sg-topic-directory .sg-topic-pending-toggle>span:nth-child(2),.sg-memory .sg-topic-directory .sg-topic-other-events>summary{font-size:0}
@@ -1612,28 +1611,28 @@ window.__ModuleLoader__.load({
       .sg-memory .sg-topic-directory .sg-book:before,.sg-memory .sg-topic-directory .sg-book>.sg-leaf:after{content:none;display:none}
       .sg-memory .sg-topic-directory .sg-book-ribbon{position:absolute;top:-1px;right:26px;z-index:3;display:block;width:17px;height:34px;color:color-mix(in srgb,var(--sg-moss) 28%,var(--sg-text));pointer-events:none;line-height:0}
       .sg-memory .sg-topic-directory .sg-leaf{--sg-reader-top:28px;--sg-reader-left:calc(50% + 28px);--sg-reader-width:calc(50% - 58px);--sg-reader-max-height:max(320px,calc(100vh - 136px));padding:28px 30px 22px 34px}
-      .sg-memory .sg-topic-directory .sg-toc-title{display:block;margin:0 0 12px;padding-left:.6em;text-align:center;font:500 16px var(--sg-serif);letter-spacing:.6em;color:var(--sg-text)}
-      .sg-memory .sg-topic-directory .sg-toc-col{display:flex;justify-content:flex-end;margin-bottom:4px;font-size:10.5px;color:var(--sg-muted)}
+      .sg-memory .sg-topic-directory .sg-toc-title{display:block;margin:0 0 14px;padding-left:.6em;text-align:center;font:500 16px var(--sg-serif);letter-spacing:.6em;color:var(--sg-text)}
       .sg-memory .sg-topic-directory .sg-topic-chapters{display:grid;gap:12px;min-width:0}
       .sg-memory .sg-topic-directory .sg-topic-chapter{padding:0;border:0;border-radius:0;background:none}
       .sg-memory .sg-topic-directory .sg-topic-chapter-header{display:block}
-      .sg-memory .sg-topic-directory .sg-topic-chapter-toggle{position:relative;display:grid;grid-template-columns:3.3em minmax(0,1fr) auto;align-items:baseline;gap:8px;width:100%;padding:2px 0;border:0;border-radius:4px;background:none;text-align:left;cursor:pointer;transition:color .14s ease}
+      .sg-memory .sg-topic-directory .sg-topic-chapter-toggle{position:relative;display:flex;align-items:baseline;gap:8px;width:100%;padding:2px 0;border:0;border-radius:4px;background:none;text-align:left;cursor:pointer;transition:color .14s ease}
       .sg-memory .sg-topic-directory .sg-topic-chapter-toggle:hover .sg-topic-chapter-title{color:var(--sg-moss-deep)}
-      .sg-memory .sg-topic-directory .sg-topic-chapter-toggle>.sg-topic-chapter-label{min-width:0;font:400 12px var(--sg-serif);color:var(--sg-muted);white-space:nowrap}
-      .sg-memory .sg-topic-directory .sg-topic-chapter-toggle>.sg-topic-chapter-title{display:block;flex:none;width:auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:700 14px/1.45 var(--sg-serif);color:var(--sg-text)}
-      .sg-memory .sg-topic-directory .sg-topic-chapter-toggle>.sg-toc-lead,.sg-memory .sg-topic-directory .sg-topic-section-toggle>.sg-toc-lead{display:none}
-      .sg-memory .sg-topic-directory .sg-topic-chapter-toggle>.sg-toc-cnt{min-width:1.8em;margin:0;padding:0;background:none;text-align:right;font:12px var(--sg-mono);color:var(--sg-muted);font-variant-numeric:tabular-nums}
+      .sg-memory .sg-topic-directory .sg-topic-chapter-toggle>.sg-topic-chapter-label{flex:0 0 3.3em;min-width:0;font:400 12px var(--sg-serif);color:var(--sg-muted);white-space:nowrap}
+      .sg-memory .sg-topic-directory .sg-topic-chapter-toggle>.sg-topic-chapter-title{display:block;flex:0 1 auto;width:auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:700 14px/1.45 var(--sg-serif);color:var(--sg-text)}
+      .sg-memory .sg-topic-directory .sg-topic-chapter-toggle>.sg-toc-cnt{flex:0 0 auto;min-width:auto;margin:0 0 0 2px;padding:1px 6px;border-radius:999px;background:color-mix(in srgb,var(--sg-text) 5.5%,transparent);text-align:center;font:500 10.5px/1.4 var(--sg-sans);color:var(--sg-muted);font-variant-numeric:tabular-nums;white-space:nowrap}
       .sg-memory .sg-topic-directory .sg-topic-sections{display:grid;gap:1px;padding:4px 0 0}
-      .sg-memory .sg-topic-directory .sg-topic-section-toggle{position:relative;display:flex;align-items:baseline;gap:7px;width:calc(100% - 3.3em);min-height:28px;margin:0 0 0 3.3em;padding:4px 4px 4px 6px;border-radius:4px;font-size:13px;color:var(--sg-muted);transition:background-color .14s ease,color .14s ease}
+      .sg-memory .sg-topic-directory .sg-topic-section-toggle{position:relative;display:flex;align-items:baseline;gap:7px;width:calc(100% - 3.3em);min-height:28px;margin:0 0 0 3.3em;padding:4px 6px;border-radius:4px;font-size:13px;color:var(--sg-muted);transition:background-color .14s ease,color .14s ease}
       .sg-memory .sg-topic-directory .sg-topic-section-toggle:before{content:none;flex:none}
       .sg-memory .sg-topic-directory .sg-topic-section-toggle:hover{background:color-mix(in srgb,var(--sg-text) 4.5%,transparent);color:var(--sg-text)}
       .sg-memory .sg-topic-directory .sg-topic-section-toggle>.sg-directory-number{flex:0 0 auto;min-width:2.4em;font:11.5px var(--sg-mono);color:var(--sg-muted)}
       .sg-memory .sg-topic-directory .sg-topic-section-toggle>.sg-toc-sec-title{display:block;flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-      .sg-memory .sg-topic-directory .sg-topic-section-toggle>.sg-toc-lead{display:block;flex:1 0 12px;min-width:12px;border-bottom:1px dotted color-mix(in srgb,var(--sg-muted) 42%,transparent);transform:translateY(-4px)}
-      .sg-memory .sg-topic-directory .sg-topic-section-toggle>.sg-toc-cnt{flex:0 0 auto;min-width:1.8em;margin:0;text-align:right;font:12px var(--sg-mono);color:var(--sg-muted);font-variant-numeric:tabular-nums}
+      .sg-memory .sg-topic-directory .sg-topic-section-toggle>.sg-toc-cnt{flex:0 0 auto;min-width:auto;margin:0;padding:0 6px;border-radius:999px;background:color-mix(in srgb,var(--sg-text) 5%,transparent);text-align:center;font:400 10.5px/1.55 var(--sg-sans);color:var(--sg-muted);font-variant-numeric:tabular-nums;white-space:nowrap}
+      .sg-memory .sg-topic-directory .sg-topic-section-toggle>.sg-toc-nav-arrow{flex:0 0 auto;margin-left:auto;padding-left:6px;font:12px var(--sg-sans);color:var(--sg-moss-deep);opacity:0;transition:opacity .12s ease}
+      .sg-memory .sg-topic-directory .sg-topic-section-toggle:hover>.sg-toc-nav-arrow,.sg-memory .sg-topic-directory .sg-topic-section-toggle:focus-visible>.sg-toc-nav-arrow,.sg-memory .sg-topic-directory .sg-topic-section-toggle.cur>.sg-toc-nav-arrow{opacity:1}
       .sg-memory .sg-topic-directory .sg-topic-section-toggle.cur{background:var(--sg-moss-soft);color:var(--sg-text);font-weight:600}
       .sg-memory .sg-topic-directory .sg-topic-section-toggle.cur:before{content:"";position:absolute;left:-9px;top:5px;bottom:5px;width:2.5px;border-radius:2px;background:var(--sg-text)}
-      .sg-memory .sg-topic-directory .sg-topic-section-toggle.cur>.sg-directory-number,.sg-memory .sg-topic-directory .sg-topic-section-toggle.cur>.sg-toc-cnt{color:var(--sg-text);font-weight:600}
+      .sg-memory .sg-topic-directory .sg-topic-section-toggle.cur>.sg-directory-number{color:var(--sg-text);font-weight:600}
+      .sg-memory .sg-topic-directory .sg-topic-section-toggle.cur>.sg-toc-cnt{background:color-mix(in srgb,var(--sg-moss) 18%,transparent);color:var(--sg-moss-deep);font-weight:550}
       .sg-memory .sg-topic-directory .sg-topic-other-events{margin:4px 0 0 3.3em;padding:2px 4px 2px 6px;border-top:0;font-size:12px;color:var(--sg-muted)}
       .sg-memory .sg-topic-directory .sg-topic-other-events>summary{display:flex;align-items:center;gap:6px;padding:3px 0;list-style:none;font-size:0;cursor:pointer}
       .sg-memory .sg-topic-directory .sg-topic-other-events>summary::-webkit-details-marker{display:none}
@@ -1660,7 +1659,15 @@ window.__ModuleLoader__.load({
       .sg-memory .sg-topic-directory .sg-topic-overview-toggle>.sg-directory-number,.sg-memory .sg-topic-directory .sg-topic-overview-toggle>span:nth-child(2){font-size:0}
       .sg-memory .sg-topic-directory .sg-topic-overview-toggle>.sg-directory-number{min-width:0}
       .sg-memory .sg-topic-directory .sg-topic-overview-toggle>.sg-directory-number:before{content:'概要';font:11px var(--sg-sans);color:var(--sg-muted)}
-      .sg-memory .sg-topic-directory .sg-topic-overview-text{margin:4px 0 8px;padding:0;font-size:13px;line-height:1.75;color:var(--sg-subtle)}
+      .sg-memory .sg-topic-directory .sg-topic-overview-text{margin:4px 0 10px;padding:0;font-size:13px;line-height:1.75;color:var(--sg-subtle);white-space:normal}
+      .sg-memory .sg-topic-directory .sg-topic-overview-text+.sg-topic-overview-text{margin-top:10px}
+      .sg-memory .sg-topic-directory .sg-topic-overview-text p{margin:0 0 8px}
+      .sg-memory .sg-topic-directory .sg-topic-overview-text p:last-child{margin-bottom:0}
+      .sg-memory .sg-topic-directory .sg-topic-overview-text strong{color:var(--sg-text);font-weight:650}
+      .sg-memory .sg-topic-directory .sg-topic-overview-text code{padding:1px 4.5px;border-radius:4px;background:color-mix(in srgb,var(--sg-text) 6%,transparent);font:12px/1.4 var(--sg-mono);color:var(--sg-text)}
+      .sg-memory .sg-topic-directory .sg-topic-overview-text .sg-topic-md-subhead{margin:10px 0 4px;color:var(--sg-text);font-weight:650}
+      .sg-memory .sg-topic-directory .sg-topic-overview-text .sg-topic-md-list{margin:4px 0 8px;padding-left:18px;display:grid;gap:3px}
+      .sg-memory .sg-topic-directory .sg-topic-overview-text .sg-topic-md-list:last-child{margin-bottom:0}
       .sg-memory .sg-topic-directory .sg-topic-event-list{border-top:1px solid var(--sg-border)}
       .sg-memory .sg-topic-directory .sg-topic-event{display:grid;grid-template-columns:minmax(3.2em,auto) minmax(0,1fr) auto auto;align-items:baseline;gap:10px;padding:8px 4px;border:0;border-bottom:1px solid var(--sg-hair);border-radius:0;transition:background-color .14s ease}
       .sg-memory .sg-topic-directory .sg-topic-event:hover{background:var(--sg-moss-soft)}
@@ -1678,8 +1685,10 @@ window.__ModuleLoader__.load({
         .sg-memory .sg-topic-directory .sg-toc-title,.sg-memory .sg-topic-directory .sg-toc-col,.sg-memory .sg-topic-directory .sg-topic-chapters,.sg-memory .sg-topic-directory .sg-topic-pending,.sg-memory .sg-topic-directory .sg-toc-foot{grid-column:1;min-width:0}
         .sg-memory .sg-topic-directory .sg-reader-track{grid-column:2;grid-row:1 / span 7;align-self:stretch;position:relative;z-index:1;min-width:0;padding-left:28px;border-left:1px solid var(--sg-border);pointer-events:none}
         .sg-memory .sg-topic-directory .sg-reader-sticky-anchor{position:sticky;top:14px;height:0;pointer-events:none}
-        .sg-memory .sg-topic-directory .sg-book-preview{display:flex;flex-direction:column;position:sticky;top:14px;left:auto;right:auto;width:auto;min-height:min(440px,calc(100vh - 240px));max-height:calc(100vh - 70px);padding:0 6px 0 0;border:0;overflow:auto;pointer-events:auto;animation:sg-daily-fade .2s var(--sg-ease) both}
-        .sg-memory .sg-topic-directory .sg-directory-fold.open>.sg-directory-fold-inner>.sg-topic-section-body{display:flex;flex-direction:column;z-index:2;min-height:min(440px,calc(100vh - 240px));max-height:var(--sg-reader-max-height,max(320px,calc(100vh - 136px)));padding-right:6px;pointer-events:auto}
+        .sg-memory .sg-topic-directory .sg-book-preview{display:flex;flex-direction:column;position:sticky;top:14px;left:auto;right:auto;width:auto;min-height:min(440px,calc(100vh - 240px));max-height:calc(100vh - 70px);padding:0 6px 0 0;border:0;overflow:auto;pointer-events:auto;animation:none}
+        .sg-memory .sg-topic-directory .sg-topic-section>.sg-directory-fold{display:none;transition:none}
+        .sg-memory .sg-topic-directory .sg-topic-section>.sg-directory-fold.open{display:block;opacity:1;visibility:visible}
+        .sg-memory .sg-topic-directory .sg-directory-fold.open>.sg-directory-fold-inner>.sg-topic-section-body{display:flex;flex-direction:column;z-index:2;min-height:min(440px,calc(100vh - 240px));max-height:var(--sg-reader-max-height,max(320px,calc(100vh - 136px)));padding-right:6px;pointer-events:auto;animation:none}
       }
       @container sg-memory (max-width:760px){
         .sg-memory .sg-topic-directory .sg-book-ribbon,.sg-memory .sg-topic-directory .sg-reader-track{display:none}
@@ -1688,10 +1697,10 @@ window.__ModuleLoader__.load({
         .sg-memory .sg-topic-directory .sg-topic-chapter-toggle{padding:4px 0}
         .sg-memory .sg-topic-directory .sg-topic-chapter-toggle>.sg-topic-chapter-title{white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere}
         .sg-memory .sg-topic-directory .sg-topic-sections{padding:4px 0 2px}
-        .sg-memory .sg-topic-directory .sg-topic-section-toggle{display:grid;grid-template-columns:auto minmax(0,1fr) auto;width:100%;margin-left:0;padding:6px 4px 6px 16px}
-        .sg-memory .sg-topic-directory .sg-topic-section-toggle>.sg-toc-lead{display:none}
+        .sg-memory .sg-topic-directory .sg-topic-section-toggle{display:flex;align-items:baseline;width:100%;margin-left:0;padding:6px 4px 6px 16px}
         .sg-memory .sg-topic-directory .sg-topic-section-toggle>.sg-toc-sec-title{white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere}
         .sg-memory .sg-topic-directory .sg-topic-section-toggle>.sg-toc-cnt{margin:0}
+        .sg-memory .sg-topic-directory .sg-topic-section-toggle>.sg-toc-nav-arrow{display:none}
         .sg-memory .sg-topic-directory .sg-topic-section-toggle.cur:before{left:6px}
         .sg-memory .sg-topic-directory .sg-topic-other-events{margin:4px 0 0 16px;padding:2px 4px}
         .sg-memory .sg-topic-directory .sg-directory-fold.open>.sg-directory-fold-inner>.sg-topic-section-body{position:static;top:auto;left:auto;z-index:auto;width:auto;min-height:0;max-height:none;margin:6px 0 10px 12px;padding:12px 12px 10px 14px;border:1px solid var(--sg-hair);border-left:2.5px solid var(--sg-moss);border-radius:0 6px 6px 0;background:var(--sg-page)}
@@ -3942,6 +3951,68 @@ window.__ModuleLoader__.load({
       return title || '未命名主题'
     }
 
+    function renderTopicInline(text) {
+      const parts = []
+      let key = 0
+      for (const segment of String(text || '').split(/(`[^`\n]+`)/g)) {
+        if (/^`[^`\n]+`$/.test(segment)) {
+          parts.push(h('code', { key: key++ }, segment.slice(1, -1)))
+        } else if (segment) {
+          for (const piece of segment.split(/(\*\*[^*\n]+\*\*)/g)) {
+            if (/^\*\*[^*\n]+\*\*$/.test(piece)) {
+              const inner = piece.slice(2, -2).trim()
+              if (inner) parts.push(h('strong', { key: key++ }, inner))
+            } else if (piece) parts.push(piece)
+          }
+        }
+      }
+      return parts
+    }
+
+    function renderTopicProse(text) {
+      const source = String(text || '')
+      if (!source.trim()) return null
+      const blocks = []
+      let list = []
+      let para = []
+      const flushList = () => {
+        if (!list.length) return
+        blocks.push(h('ul', { key: 'ul-' + blocks.length, className: 'sg-topic-md-list' }, list))
+        list = []
+      }
+      const flushPara = () => {
+        if (!para.length) return
+        const children = []
+        para.forEach((line, idx) => {
+          if (idx > 0) children.push(h('br', { key: 'br-' + idx }))
+          children.push(...renderTopicInline(line))
+        })
+        blocks.push(h('p', { key: 'p-' + blocks.length }, children))
+        para = []
+      }
+      for (const raw of source.split(/\r?\n/)) {
+        const trimmed = raw.trim()
+        if (!trimmed) { flushList(); flushPara(); continue }
+        const bullet = trimmed.match(/^(?:[-*•])\s+(.*)$/)
+        if (bullet) {
+          flushPara()
+          list.push(h('li', { key: list.length }, renderTopicInline(bullet[1])))
+          continue
+        }
+        const heading = trimmed.match(/^#{1,4}\s+(.*)$/)
+        if (heading) {
+          flushList(); flushPara()
+          blocks.push(h('p', { key: 'h-' + blocks.length, className: 'sg-topic-md-subhead' }, renderTopicInline(heading[1])))
+          continue
+        }
+        flushList()
+        para.push(trimmed)
+      }
+      flushList()
+      flushPara()
+      return blocks
+    }
+
     function directoryScrollAction(saved, section, namespace, viewName) {
       if (!saved) return 'none'
       if (section !== 'long' || namespace !== saved.namespace) return 'clear'
@@ -4048,7 +4119,7 @@ window.__ModuleLoader__.load({
       const paragraphs = (part.paragraphs || []).map(paragraph => paragraph.text || '').filter(Boolean)
       return h('section', { className: 'sg-topic-section', 'data-section-index': String(index) },
         h('h3', { className: 'sg-topic-section-heading' }, h('button', { type: 'button', className: 'sg-topic-section-toggle' + (open ? ' cur' : ''), title: part.uiTitle, 'data-count': String(sourceCount), 'aria-expanded': open, 'aria-controls': regionId, onClick: () => onToggle?.(part.uiKey) },
-          h('span', { className: 'sg-directory-number' }, sectionNumber), h('span', { className: 'sg-toc-sec-title' }, part.uiTitle), h('span', { className: 'sg-toc-lead', 'aria-hidden': 'true' }), h('span', { className: 'sg-toc-cnt', title: sourceCount + ' 条事件'}, String(sourceCount)), h('span', { className: 'sg-directory-chevron', 'aria-hidden': 'true' }, '\u203a'))),
+          h('span', { className: 'sg-directory-number' }, sectionNumber), h('span', { className: 'sg-toc-sec-title' }, part.uiTitle), h('span', { className: 'sg-toc-cnt', title: sourceCount + ' 条事件' }, sourceCount + ' 条'), h('span', { className: 'sg-toc-nav-arrow', 'aria-hidden': 'true' }, '→'), h('span', { className: 'sg-directory-chevron', 'aria-hidden': 'true' }, '\u203a'))),
         h(DirectoryFold, { open, id: regionId }, h('div', { className: 'sg-topic-section-body' },
           h('div', { className: 'sg-leaf-head' },
             h('span', { className: 'sg-leaf-k', title: chapterName || undefined }, sectionNumber + ' · ' + sourceCount + ' 条事件'),
@@ -4057,7 +4128,7 @@ window.__ModuleLoader__.load({
           // Keep the .0 control for focus, overview state and pagination; CSS
           // hides the "总览" label so the right page reads as prose + dated rows.
           (part.paragraphs || []).length ? h('div', { className: 'sg-topic-overview' }, h('h4', { className: 'sg-topic-overview-heading' }, h('button', { type: 'button', className: 'sg-topic-overview-toggle', 'aria-expanded': overviewOpen, 'aria-controls': regionId + '-overview', onClick: () => setOverviewOpen((current) => !current) }, h('span', { className: 'sg-directory-number' }, sectionNumber + '.0'), h('span', null, '总览'), h('span', { className: 'sg-directory-chevron', 'aria-hidden': 'true' }, '›'))),
-            h(DirectoryFold, { open: overviewOpen, id: regionId + '-overview' }, (part.paragraphs || []).map((paragraph, paragraphIndex) => h('p', { key: paragraphIndex, className: 'sg-topic-overview-text', 'data-overview-paragraph-index': String(paragraphIndex) }, paragraph.text || '暂无总览')))) : null,
+            h(DirectoryFold, { open: overviewOpen, id: regionId + '-overview' }, (part.paragraphs || []).map((paragraph, paragraphIndex) => h('div', { key: paragraphIndex, className: 'sg-topic-overview-text', 'data-overview-paragraph-index': String(paragraphIndex) }, renderTopicProse(paragraph.text || '暂无总览'))))) : null,
           h(TopicEventList, { namespace, revision, topicId, sectionKey: part.uiKey, total: sourceCount, active: active && open, openEvent, numberPrefix: sectionNumber, onDirectoryChanged }),
           h('div', { className: 'sg-leaf-folio', 'aria-hidden': 'true' }, '— 第' + chapterOrdinal(chapter) + '章 · ' + sectionNumber + ' —'))))
     }
@@ -4073,7 +4144,7 @@ window.__ModuleLoader__.load({
       return h('article', { className: 'sg-topic-chapter', 'data-topic-id': topic.id },
         h('header', { className: 'sg-topic-chapter-header' },
           h('span', { className: 'sg-topic-chapter-number', 'aria-hidden': 'true' }, String(number).padStart(2, '0')),
-          h('div', { className: 'sg-topic-chapter-copy' }, h('h2', null, h('button', { type: 'button', className: 'sg-topic-chapter-toggle', title: displayTitle, 'data-count': String(chapterEvents), 'aria-expanded': open, 'aria-controls': regionId, 'aria-label': chapterLabel + ' ' + displayTitle, onClick: () => setOpen((current) => !current) }, h('span', { className: 'sg-topic-chapter-label' }, chapterLabel), h('span', { className: 'sg-topic-chapter-title' }, displayTitle), h('span', { className: 'sg-toc-lead', 'aria-hidden': 'true' }), h('span', { className: 'sg-toc-cnt', title: chapterEvents + ' 条事件'}, String(chapterEvents)), h('span', { className: 'sg-directory-chevron', 'aria-hidden': 'true' }, '›'))), topic.description ? h('p', { className: 'sg-topic-description' }, topic.description) : null)),
+          h('div', { className: 'sg-topic-chapter-copy' }, h('h2', null, h('button', { type: 'button', className: 'sg-topic-chapter-toggle', title: displayTitle, 'data-count': String(chapterEvents), 'aria-expanded': open, 'aria-controls': regionId, 'aria-label': chapterLabel + ' ' + displayTitle, onClick: () => setOpen((current) => !current) }, h('span', { className: 'sg-topic-chapter-label' }, chapterLabel), h('span', { className: 'sg-topic-chapter-title' }, displayTitle), h('span', { className: 'sg-toc-cnt', title: chapterEvents + ' 条事件' }, chapterEvents + ' 条'), h('span', { className: 'sg-directory-chevron', 'aria-hidden': 'true' }, '›'))), topic.description ? h('p', { className: 'sg-topic-description' }, topic.description) : null)),
         h(DirectoryFold, { open, id: regionId }, h('div', { className: 'sg-topic-sections' },
           topicSections(topic).map((part, index) => { const selectionKey = topic.id + ':' + part.uiKey; return h(TopicSection, { key: part.uiKey, part, chapter: number, chapterName: chapterLabel + ' · ' + displayTitle, index: index + 1, topicId: topic.id, namespace, revision, open: openSection === selectionKey, onToggle: () => onSectionToggle?.(selectionKey, part), active: active && open, openEvent, onDirectoryChanged }) }),
           !(topic.sections || []).length ? h('p', { className: 'sg-topic-no-overview' }, '这个主题还没有小节。') : null,
@@ -4727,7 +4798,8 @@ window.__ModuleLoader__.load({
       const unassignedTotal = pendingTotal
       const firstSection = topics.flatMap((topic) => topicSections(topic).map((part) => ({ topic, part })))[0]
       const openSection = selectedSection
-      React.useEffect(() => {
+      const useReaderLayoutEffect = (typeof window !== 'undefined' && React.useLayoutEffect) || React.useEffect
+      useReaderLayoutEffect(() => {
         if (typeof window === 'undefined' || typeof ResizeObserver !== 'function') return undefined
         const leaf = leafRef.current
         const track = readerTrackRef.current
@@ -4799,7 +4871,6 @@ window.__ModuleLoader__.load({
                 h('path', { d: 'M0 0h18v35l-9-7-9 7z', fill: 'currentColor' }))) : null,
             h('div', { className: 'sg-leaf', ref: leafRef },
             h('h3', { className: 'sg-toc-title' }, '目录'),
-            h('div', { className: 'sg-toc-col' }, '事件'),
             h('div', { ref: chaptersRef, className: 'sg-topic-chapters' }, topics.map((topic, index) => h(TopicChapter, { key: topic.id, topic, number: index + 1, namespace, revision: pageRevision, active: active && !blocked, openEvent, onDirectoryChanged: invalidate, expandRequest, openSection, onSectionToggle: (key, part) => setSelectedSection((current) => current === key ? '' : key) }))),
             // The right page shows the first section's title and prose until a
             // section is clicked; this avoids a blank page without prefetching
@@ -4810,7 +4881,10 @@ window.__ModuleLoader__.load({
                 h('div', { className: 'sg-leaf-head' },
                   h('span', { className: 'sg-leaf-k' }, '1.1 · ' + Number(firstSection.part.sourceEventCount || 0) + ' 条事件'),
                   h('h3', null, firstSection.part.uiTitle)),
-                h('p', { className: 'sg-leaf-sum' }, (firstSection.part.paragraphs || []).map((paragraph) => paragraph.text || '').filter(Boolean).join('\n\n') || '这一节暂时没有概要，点下方按钮或左侧任意小节可翻看原事件。'),
+                h('div', { className: 'sg-leaf-sum' },
+                  (firstSection.part.paragraphs || []).some((paragraph) => paragraph.text && paragraph.text.trim())
+                    ? (firstSection.part.paragraphs || []).map((paragraph, paragraphIndex) => paragraph.text && paragraph.text.trim() ? h('div', { key: paragraphIndex, className: 'sg-topic-overview-text' }, renderTopicProse(paragraph.text)) : null)
+                    : h('p', null, '这一节暂时没有概要，点下方按钮或左侧任意小节可翻看原事件。')),
                 h('div', { className: 'sg-reader-cta-row' },
                   h('button', { type: 'button', className: 'sg-reader-open-btn', onClick: () => setSelectedSection(firstSection.topic.id + ':' + firstSection.part.uiKey) },
                     Number(firstSection.part.sourceEventCount || 0) > 0 ? '翻看本节 ' + Number(firstSection.part.sourceEventCount) + ' 条事件 →' : '打开本节 →')),

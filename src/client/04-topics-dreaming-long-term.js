@@ -16,6 +16,68 @@
       return title || '未命名主题'
     }
 
+    function renderTopicInline(text) {
+      const parts = []
+      let key = 0
+      for (const segment of String(text || '').split(/(`[^`\n]+`)/g)) {
+        if (/^`[^`\n]+`$/.test(segment)) {
+          parts.push(h('code', { key: key++ }, segment.slice(1, -1)))
+        } else if (segment) {
+          for (const piece of segment.split(/(\*\*[^*\n]+\*\*)/g)) {
+            if (/^\*\*[^*\n]+\*\*$/.test(piece)) {
+              const inner = piece.slice(2, -2).trim()
+              if (inner) parts.push(h('strong', { key: key++ }, inner))
+            } else if (piece) parts.push(piece)
+          }
+        }
+      }
+      return parts
+    }
+
+    function renderTopicProse(text) {
+      const source = String(text || '')
+      if (!source.trim()) return null
+      const blocks = []
+      let list = []
+      let para = []
+      const flushList = () => {
+        if (!list.length) return
+        blocks.push(h('ul', { key: 'ul-' + blocks.length, className: 'sg-topic-md-list' }, list))
+        list = []
+      }
+      const flushPara = () => {
+        if (!para.length) return
+        const children = []
+        para.forEach((line, idx) => {
+          if (idx > 0) children.push(h('br', { key: 'br-' + idx }))
+          children.push(...renderTopicInline(line))
+        })
+        blocks.push(h('p', { key: 'p-' + blocks.length }, children))
+        para = []
+      }
+      for (const raw of source.split(/\r?\n/)) {
+        const trimmed = raw.trim()
+        if (!trimmed) { flushList(); flushPara(); continue }
+        const bullet = trimmed.match(/^(?:[-*•])\s+(.*)$/)
+        if (bullet) {
+          flushPara()
+          list.push(h('li', { key: list.length }, renderTopicInline(bullet[1])))
+          continue
+        }
+        const heading = trimmed.match(/^#{1,4}\s+(.*)$/)
+        if (heading) {
+          flushList(); flushPara()
+          blocks.push(h('p', { key: 'h-' + blocks.length, className: 'sg-topic-md-subhead' }, renderTopicInline(heading[1])))
+          continue
+        }
+        flushList()
+        para.push(trimmed)
+      }
+      flushList()
+      flushPara()
+      return blocks
+    }
+
     function directoryScrollAction(saved, section, namespace, viewName) {
       if (!saved) return 'none'
       if (section !== 'long' || namespace !== saved.namespace) return 'clear'
@@ -122,7 +184,7 @@
       const paragraphs = (part.paragraphs || []).map(paragraph => paragraph.text || '').filter(Boolean)
       return h('section', { className: 'sg-topic-section', 'data-section-index': String(index) },
         h('h3', { className: 'sg-topic-section-heading' }, h('button', { type: 'button', className: 'sg-topic-section-toggle' + (open ? ' cur' : ''), title: part.uiTitle, 'data-count': String(sourceCount), 'aria-expanded': open, 'aria-controls': regionId, onClick: () => onToggle?.(part.uiKey) },
-          h('span', { className: 'sg-directory-number' }, sectionNumber), h('span', { className: 'sg-toc-sec-title' }, part.uiTitle), h('span', { className: 'sg-toc-lead', 'aria-hidden': 'true' }), h('span', { className: 'sg-toc-cnt', title: sourceCount + ' 条事件'}, String(sourceCount)), h('span', { className: 'sg-directory-chevron', 'aria-hidden': 'true' }, '\u203a'))),
+          h('span', { className: 'sg-directory-number' }, sectionNumber), h('span', { className: 'sg-toc-sec-title' }, part.uiTitle), h('span', { className: 'sg-toc-cnt', title: sourceCount + ' 条事件' }, sourceCount + ' 条'), h('span', { className: 'sg-toc-nav-arrow', 'aria-hidden': 'true' }, '→'), h('span', { className: 'sg-directory-chevron', 'aria-hidden': 'true' }, '\u203a'))),
         h(DirectoryFold, { open, id: regionId }, h('div', { className: 'sg-topic-section-body' },
           h('div', { className: 'sg-leaf-head' },
             h('span', { className: 'sg-leaf-k', title: chapterName || undefined }, sectionNumber + ' · ' + sourceCount + ' 条事件'),
@@ -131,7 +193,7 @@
           // Keep the .0 control for focus, overview state and pagination; CSS
           // hides the "总览" label so the right page reads as prose + dated rows.
           (part.paragraphs || []).length ? h('div', { className: 'sg-topic-overview' }, h('h4', { className: 'sg-topic-overview-heading' }, h('button', { type: 'button', className: 'sg-topic-overview-toggle', 'aria-expanded': overviewOpen, 'aria-controls': regionId + '-overview', onClick: () => setOverviewOpen((current) => !current) }, h('span', { className: 'sg-directory-number' }, sectionNumber + '.0'), h('span', null, '总览'), h('span', { className: 'sg-directory-chevron', 'aria-hidden': 'true' }, '›'))),
-            h(DirectoryFold, { open: overviewOpen, id: regionId + '-overview' }, (part.paragraphs || []).map((paragraph, paragraphIndex) => h('p', { key: paragraphIndex, className: 'sg-topic-overview-text', 'data-overview-paragraph-index': String(paragraphIndex) }, paragraph.text || '暂无总览')))) : null,
+            h(DirectoryFold, { open: overviewOpen, id: regionId + '-overview' }, (part.paragraphs || []).map((paragraph, paragraphIndex) => h('div', { key: paragraphIndex, className: 'sg-topic-overview-text', 'data-overview-paragraph-index': String(paragraphIndex) }, renderTopicProse(paragraph.text || '暂无总览'))))) : null,
           h(TopicEventList, { namespace, revision, topicId, sectionKey: part.uiKey, total: sourceCount, active: active && open, openEvent, numberPrefix: sectionNumber, onDirectoryChanged }),
           h('div', { className: 'sg-leaf-folio', 'aria-hidden': 'true' }, '— 第' + chapterOrdinal(chapter) + '章 · ' + sectionNumber + ' —'))))
     }
@@ -147,7 +209,7 @@
       return h('article', { className: 'sg-topic-chapter', 'data-topic-id': topic.id },
         h('header', { className: 'sg-topic-chapter-header' },
           h('span', { className: 'sg-topic-chapter-number', 'aria-hidden': 'true' }, String(number).padStart(2, '0')),
-          h('div', { className: 'sg-topic-chapter-copy' }, h('h2', null, h('button', { type: 'button', className: 'sg-topic-chapter-toggle', title: displayTitle, 'data-count': String(chapterEvents), 'aria-expanded': open, 'aria-controls': regionId, 'aria-label': chapterLabel + ' ' + displayTitle, onClick: () => setOpen((current) => !current) }, h('span', { className: 'sg-topic-chapter-label' }, chapterLabel), h('span', { className: 'sg-topic-chapter-title' }, displayTitle), h('span', { className: 'sg-toc-lead', 'aria-hidden': 'true' }), h('span', { className: 'sg-toc-cnt', title: chapterEvents + ' 条事件'}, String(chapterEvents)), h('span', { className: 'sg-directory-chevron', 'aria-hidden': 'true' }, '›'))), topic.description ? h('p', { className: 'sg-topic-description' }, topic.description) : null)),
+          h('div', { className: 'sg-topic-chapter-copy' }, h('h2', null, h('button', { type: 'button', className: 'sg-topic-chapter-toggle', title: displayTitle, 'data-count': String(chapterEvents), 'aria-expanded': open, 'aria-controls': regionId, 'aria-label': chapterLabel + ' ' + displayTitle, onClick: () => setOpen((current) => !current) }, h('span', { className: 'sg-topic-chapter-label' }, chapterLabel), h('span', { className: 'sg-topic-chapter-title' }, displayTitle), h('span', { className: 'sg-toc-cnt', title: chapterEvents + ' 条事件' }, chapterEvents + ' 条'), h('span', { className: 'sg-directory-chevron', 'aria-hidden': 'true' }, '›'))), topic.description ? h('p', { className: 'sg-topic-description' }, topic.description) : null)),
         h(DirectoryFold, { open, id: regionId }, h('div', { className: 'sg-topic-sections' },
           topicSections(topic).map((part, index) => { const selectionKey = topic.id + ':' + part.uiKey; return h(TopicSection, { key: part.uiKey, part, chapter: number, chapterName: chapterLabel + ' · ' + displayTitle, index: index + 1, topicId: topic.id, namespace, revision, open: openSection === selectionKey, onToggle: () => onSectionToggle?.(selectionKey, part), active: active && open, openEvent, onDirectoryChanged }) }),
           !(topic.sections || []).length ? h('p', { className: 'sg-topic-no-overview' }, '这个主题还没有小节。') : null,
@@ -801,7 +863,8 @@
       const unassignedTotal = pendingTotal
       const firstSection = topics.flatMap((topic) => topicSections(topic).map((part) => ({ topic, part })))[0]
       const openSection = selectedSection
-      React.useEffect(() => {
+      const useReaderLayoutEffect = (typeof window !== 'undefined' && React.useLayoutEffect) || React.useEffect
+      useReaderLayoutEffect(() => {
         if (typeof window === 'undefined' || typeof ResizeObserver !== 'function') return undefined
         const leaf = leafRef.current
         const track = readerTrackRef.current
@@ -873,7 +936,6 @@
                 h('path', { d: 'M0 0h18v35l-9-7-9 7z', fill: 'currentColor' }))) : null,
             h('div', { className: 'sg-leaf', ref: leafRef },
             h('h3', { className: 'sg-toc-title' }, '目录'),
-            h('div', { className: 'sg-toc-col' }, '事件'),
             h('div', { ref: chaptersRef, className: 'sg-topic-chapters' }, topics.map((topic, index) => h(TopicChapter, { key: topic.id, topic, number: index + 1, namespace, revision: pageRevision, active: active && !blocked, openEvent, onDirectoryChanged: invalidate, expandRequest, openSection, onSectionToggle: (key, part) => setSelectedSection((current) => current === key ? '' : key) }))),
             // The right page shows the first section's title and prose until a
             // section is clicked; this avoids a blank page without prefetching
@@ -884,7 +946,10 @@
                 h('div', { className: 'sg-leaf-head' },
                   h('span', { className: 'sg-leaf-k' }, '1.1 · ' + Number(firstSection.part.sourceEventCount || 0) + ' 条事件'),
                   h('h3', null, firstSection.part.uiTitle)),
-                h('p', { className: 'sg-leaf-sum' }, (firstSection.part.paragraphs || []).map((paragraph) => paragraph.text || '').filter(Boolean).join('\n\n') || '这一节暂时没有概要，点下方按钮或左侧任意小节可翻看原事件。'),
+                h('div', { className: 'sg-leaf-sum' },
+                  (firstSection.part.paragraphs || []).some((paragraph) => paragraph.text && paragraph.text.trim())
+                    ? (firstSection.part.paragraphs || []).map((paragraph, paragraphIndex) => paragraph.text && paragraph.text.trim() ? h('div', { key: paragraphIndex, className: 'sg-topic-overview-text' }, renderTopicProse(paragraph.text)) : null)
+                    : h('p', null, '这一节暂时没有概要，点下方按钮或左侧任意小节可翻看原事件。')),
                 h('div', { className: 'sg-reader-cta-row' },
                   h('button', { type: 'button', className: 'sg-reader-open-btn', onClick: () => setSelectedSection(firstSection.topic.id + ':' + firstSection.part.uiKey) },
                     Number(firstSection.part.sourceEventCount || 0) > 0 ? '翻看本节 ' + Number(firstSection.part.sourceEventCount) + ' 条事件 →' : '打开本节 →')),
