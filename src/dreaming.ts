@@ -503,6 +503,16 @@ export function dreamingPayload(memory: StrataGate, run: DreamingRun, timeZone =
     }
     const visibleTopics = memory.listMemoryTopics(visibleEvents.map(event => event.id)).filter(topic => !topic.isFallback)
     const directoryOverview = visibleTopics.length ? buildDreamingDirectoryOverview(visibleTopics) : null
+    const externalImportBlockIds = new Set(
+      memory.listBlocks()
+        .filter(block => block.threadId?.startsWith('external-import:') || block.l0Tags?.includes('external-memory-import'))
+        .map(block => block.id),
+    )
+    const batchEvents = visibleEvents.filter(event => batchEventIds.has(event.id))
+    const externalImportCount = externalImportBlockIds.size
+      ? batchEvents.filter(event => (event.sourceBlockId !== undefined && externalImportBlockIds.has(event.sourceBlockId))
+        || (event.sourceBlockIds?.some(id => externalImportBlockIds.has(id)) ?? false)).length
+      : 0
     return {
       scope: 'memory', phase: run.phase ?? 'orient', trigger: run.trigger,
       currentDate: today, timeZone,
@@ -514,7 +524,8 @@ export function dreamingPayload(memory: StrataGate, run: DreamingRun, timeZone =
       openMessages: memory.listOpenTail().filter(message => visible.has(message.id) && unit.messageIds?.includes(message.id)).slice(0, DREAMING_CHANGE_PREVIEW_LIMIT)
         .map(({ id, threadId, createdAt, role }) => ({ id, threadId, createdAt, role })),
       changeCounts: { blocks: batchBlockIds.size, openMessages: batchMessageIds.size, events: batchEventIds.size, daily: batchNoteDates.size, experiences: unit.experienceIds?.length ?? 0 },
-      events: visibleEvents.filter(event => batchEventIds.has(event.id)).slice(0, DREAMING_CHANGE_PREVIEW_LIMIT).map(eventOrientItem),
+      events: batchEvents.slice(0, DREAMING_CHANGE_PREVIEW_LIMIT).map(eventOrientItem),
+      ...(externalImportCount > 0 ? { externalImportSummary: { count: externalImportCount, previewed: Math.min(externalImportCount, DREAMING_CHANGE_PREVIEW_LIMIT) } } : {}),
       experiencesToReview: unit.experienceIds?.length ? memory.listExperiences(true)
         .filter(item => item.status === 'needs-review' && unit.experienceIds?.includes(item.id))
         .slice(0, DREAMING_CHANGE_PREVIEW_LIMIT).map(({ id, title }) => ({ id, title })) : [],

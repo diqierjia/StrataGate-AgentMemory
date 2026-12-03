@@ -21,37 +21,35 @@ describe('external memory export parser', () => {
 });
 
 describe('external AI memory import', () => {
-  it('persists per-candidate analysis progress and forces recovered candidates through review', async () => {
+  it('marks valid JSON import jobs ready immediately with exact-duplicate skipping, while forcing recovered candidates through review', async () => {
     const memory = StrataGate.inMemory({ blockTurnSize: 1 });
     const job = await memory.createExternalMemoryImportJob(JSON.stringify({
       schemaVersion: 'stratagate.external-memory.v2',
       sourceType: 'external_ai_memory_export',
       candidates: [
         { title: '记忆一', summary: '第一条长期记忆。' },
+        { title: '记忆一', summary: '第一条长期记忆。' },
         { title: '记忆二', summary: '第二条长期记忆。' },
       ],
     }));
-    expect(job).toMatchObject({ status: 'processing', processedCount: 0, totalCount: 2 });
-    const first = await memory.processNextExternalMemoryImport(job.id, async () => ({ action: 'ADD', confidence: 0.95 }));
-    expect(first).toMatchObject({ status: 'processing', processedCount: 1, totalCount: 2 });
-    const completed = await memory.processNextExternalMemoryImport(job.id, async () => ({ action: 'ADD', confidence: 0.95 }));
-    expect(completed).toMatchObject({ status: 'ready', processedCount: 2 });
+    expect(job).toMatchObject({ status: 'ready', processedCount: 3, totalCount: 3 });
+    expect(job.decisions.map(({ action }) => action)).toEqual(['ADD', 'IGNORE', 'ADD']);
+    expect(job.decisions.every(({ requiresConfirmation }) => !requiresConfirmation)).toBe(true);
 
     const malformed = await memory.createExternalMemoryImportJob('{not valid json');
     expect(malformed).toMatchObject({ status: 'extracting', recoveredFromInvalidJson: false });
-    await memory.completeExternalMemoryFallback(malformed.id, {
+    const recovered = await memory.completeExternalMemoryFallback(malformed.id, {
       candidates: [{ title: '恢复候选', summary: '由不合格输入恢复。' }],
     });
-    const recovered = await memory.processNextExternalMemoryImport(
-      malformed.id,
-      async () => ({ action: 'ADD', confidence: 0.99 }),
-    );
     expect(recovered).toMatchObject({
       status: 'awaiting_confirmation',
       recoveredFromInvalidJson: true,
       processedCount: 1,
     });
-    expect(recovered.decisions[0]?.requiresConfirmation).toBe(true);
+    expect(recovered.decisions[0]).toMatchObject({
+      action: 'ADD',
+      requiresConfirmation: true,
+    });
   });
 
   it('previews without writes, skips exact duplicates deterministically, and can undo a committed batch', async () => {
