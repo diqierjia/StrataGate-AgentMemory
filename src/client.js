@@ -1411,7 +1411,10 @@ window.__ModuleLoader__.load({
       .sg-memory .sg-settings-panel .sg-dirty{margin:0 -14px -13px;border-radius:0 0 9px 9px}
       .sg-memory .sg-settings-panel .sg-dirty~*{display:none}
       .sg-memory .sg-storage-card{border-radius:10px;background:var(--sg-page)}
-      .sg-memory .sg-settings-panel .sg-storage-card{border:0;border-radius:0;padding:0 0 12px}
+      .sg-memory .sg-settings-panel .sg-storage-card{border:0;border-radius:0;padding:11px 0;border-top:1px solid var(--sg-hair);background:transparent}
+      .sg-memory .sg-settings-panel .sg-storage-card .sg-stage{padding:0;border:0}
+      .sg-memory .sg-settings-panel .sg-storage-card .sg-graph-copy b{font-size:13px;font-weight:500}
+      .sg-memory .sg-settings-panel .sg-storage-card>.sg-storage-button{margin-top:8px}
       .sg-settings-columns{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;align-items:start;min-width:0}
       .sg-settings-column{display:grid;gap:14px;align-content:start;min-width:0}
       .sg-settings-column>.sg-model-settings,.sg-settings-column>.sg-settings-panel,.sg-settings-column>.sg-storage-card{margin-bottom:0;min-width:0}
@@ -6147,6 +6150,9 @@ window.__ModuleLoader__.load({
       const sessionMemoryEnabled = pluginSettings?.value?.sessionMemoryEnabled !== undefined
         ? pluginSettings.value.sessionMemoryEnabled !== false
         : overview?.sessionMemoryEnabled !== false
+      const agentMemoryEnabled = selected?.agentMemoryEnabled !== undefined
+        ? selected.agentMemoryEnabled !== false
+        : overview?.agentMemoryEnabled !== false
       const [pending, setPending] = React.useState({})
       const [settingError, setSettingError] = React.useState({ key: '', text: '' })
       const [savingKey, setSavingKey] = React.useState('')
@@ -6159,22 +6165,42 @@ window.__ModuleLoader__.load({
           agentMemoryRetrievalWeight: String(selected?.agentMemoryRetrievalWeight ?? 1),
         })
       }, [selected?.blockTurnSize, selected?.blockDecayLambda, selected?.eventDecayLambda, selected?.agentMemoryRetrievalWeight])
-      const engine = [
+      const sessionParams = [
         ['blockTurnSize', '每块轮数', '', 1, 30, 1],
         ['blockDecayLambda', 'Block 衰减系数', '', 0, 0.4, 0.05],
+      ]
+      const longTermParams = [
         ['eventDecayLambda', 'Event 衰减系数', '', 0, 0.2, 0.005],
         ['agentMemoryRetrievalWeight', '主动检索占比', '', 0, 5, 0.05],
       ]
       const saved = (key) => Number(selected?.[key] ?? (key === 'blockTurnSize' ? 6 : key === 'blockDecayLambda' ? 0.3 : key === 'eventDecayLambda' ? 0.015 : 1))
-      const changedKeys = engine.map(([key]) => key).filter((key) => pending[key] !== undefined && Number(pending[key]) !== saved(key) && pending[key] !== '')
-      const validEngine = engine.every(([key]) => { const raw = pending[key]; return raw !== undefined && raw !== '' && Number.isFinite(Number(raw)) })
-      const saveEngine = async () => {
-        if (!changedKeys.length || !validEngine || savingSettings) return
+      const changedKeysOf = (params) => params.map(([key]) => key).filter((key) => pending[key] !== undefined && Number(pending[key]) !== saved(key) && pending[key] !== '')
+      const validOf = (params) => params.every(([key]) => { const raw = pending[key]; return raw !== undefined && raw !== '' && Number.isFinite(Number(raw)) })
+      const sessionChangedKeys = changedKeysOf(sessionParams)
+      const longTermChangedKeys = changedKeysOf(longTermParams)
+      const validSessionParams = validOf(sessionParams)
+      const validLongTermParams = validOf(longTermParams)
+      const saveSessionParams = async () => {
+        if (!sessionChangedKeys.length || !validSessionParams || savingSettings) return
         setSettingError({ key: '', text: '' })
-        try { await updateSettings({ blockTurnSize: Number(pending.blockTurnSize), blockDecayLambda: Number(pending.blockDecayLambda), eventDecayLambda: Number(pending.eventDecayLambda), agentMemoryRetrievalWeight: Number(pending.agentMemoryRetrievalWeight) }) }
-        catch (reason) { setSettingError({ key: 'engine', text: '未能保存引擎参数：' + String(reason?.message || reason) }) }
+        try { await updateSettings({ blockTurnSize: Number(pending.blockTurnSize), blockDecayLambda: Number(pending.blockDecayLambda) }) }
+        catch (reason) { setSettingError({ key: 'sessionParams', text: '未能保存会话记忆参数：' + String(reason?.message || reason) }) }
       }
-      const discardEngine = () => setPending({ blockTurnSize: String(saved('blockTurnSize')), blockDecayLambda: String(saved('blockDecayLambda')), eventDecayLambda: String(saved('eventDecayLambda')), agentMemoryRetrievalWeight: String(saved('agentMemoryRetrievalWeight')) })
+      const discardSessionParams = () => setPending((current) => ({ ...current, blockTurnSize: String(saved('blockTurnSize')), blockDecayLambda: String(saved('blockDecayLambda')) }))
+      const saveLongTermParams = async () => {
+        if (!longTermChangedKeys.length || !validLongTermParams || savingSettings) return
+        setSettingError({ key: '', text: '' })
+        try { await updateSettings({ eventDecayLambda: Number(pending.eventDecayLambda), agentMemoryRetrievalWeight: Number(pending.agentMemoryRetrievalWeight) }) }
+        catch (reason) { setSettingError({ key: 'longTermParams', text: '未能保存长期记忆参数：' + String(reason?.message || reason) }) }
+      }
+      const discardLongTermParams = () => setPending((current) => ({ ...current, eventDecayLambda: String(saved('eventDecayLambda')), agentMemoryRetrievalWeight: String(saved('agentMemoryRetrievalWeight')) }))
+      const toggleAgentMemory = async (next) => {
+        if (!updateSettings || savingKey === 'agentMemory' || savingSettings) return
+        setSavingKey('agentMemory'); setSettingError({ key: '', text: '' })
+        try { await updateSettings({ agentMemoryEnabled: next }) }
+        catch (reason) { setSettingError({ key: 'agentMemory', text: '保存失败：' + String(reason?.message || reason) }) }
+        finally { setSavingKey('') }
+      }
       // Every switch writes its own setting immediately; a failure is reported on
       // the row that caused it instead of a page-level banner.
       const toggle = async (key, setter, next) => {
@@ -6244,24 +6270,46 @@ window.__ModuleLoader__.load({
           ? switchRow({ key: 'master', title: '恢复状态提示', description: '之前整体关闭了聊天界面的状态提示', checked: false, setter: setStrataGateStatus })
           : null,
       ].filter(Boolean)
+      const renderParamRows = (params, changedKeys) => params.map(([key, title, unit, min, max, step]) => {
+        const dirty = changedKeys.includes(key)
+        const inactive = key === 'blockDecayLambda' && !sessionMemoryEnabled
+        const subtitle = key === 'blockTurnSize' && !sessionMemoryEnabled
+          ? '会话记忆已关闭，当前控制长期记忆提取间隔'
+          : inactive
+            ? '会话记忆已关闭，当前不生效'
+            : key === 'agentMemoryRetrievalWeight' && !agentMemoryEnabled
+              ? '已关闭 AI 主动记忆，仅影响已有记录排序'
+              : ''
+        return h('li', { key, className: 'sg-more-row' + (inactive ? ' sg-display-disabled' : '') },
+          h('div', null, h('span', { className: 'sg-k2' + (dirty ? ' dirty' : '') }, title), subtitle ? h('span', { className: 'sg-s2' }, subtitle) : null),
+          h('span', { className: 'sg-engine-value' + (dirty ? ' dirty' : '') }, SettingStepper({ value: pending[key] ?? saved(key), unit, min, max, step, disabled: savingSettings || inactive, label: title, onChange: (next) => setPending((current) => ({ ...current, [key]: String(next) })) })))
+      })
       const sessionRows = [
         switchRow({ key: 'sessionMemory', title: '压缩较早对话', description: '关闭后由宿主原生管理上下文；长期记忆仍按轮数自动提取', checked: sessionMemoryEnabled, setter: setSessionMemoryEnabled }),
+        ...renderParamRows(sessionParams, sessionChangedKeys),
       ]
       const dailyRows = [
         switchRow({ key: 'daily', title: '写每日笔记', description: '关闭后不再写入，已有笔记保留', checked: pluginSettings?.value?.dailyNotesEnabled !== false, setter: setDailyEnabled }),
         h('li', { key: 'days', className: 'sg-more-row' }, h('div', null, h('span', { className: 'sg-k2' }, '带入天数'), h('span', { className: 'sg-s2' }, '取最近有笔记的日期')),
           SettingStepper({ value: pluginSettings?.value?.dailyNotesInjectionDays ?? 3, unit: ' 天', min: 1, max: 30, disabled: !settingsWritable || savingKey === 'dailyDays', label: '带入新会话的天数', onChange: (next) => void stepDays(next) })),
       ]
-      const engineRows = engine.map(([key, title, unit, min, max, step]) => {
-        const dirty = changedKeys.includes(key)
-        const inactive = key === 'blockDecayLambda' && !sessionMemoryEnabled
-        const subtitle = key === 'blockTurnSize' && !sessionMemoryEnabled
-          ? '会话记忆已关闭，当前控制长期记忆提取间隔'
-          : inactive ? '会话记忆已关闭，当前不生效' : ''
-        return h('li', { key, className: 'sg-more-row' + (inactive ? ' sg-display-disabled' : '') },
-          h('div', null, h('span', { className: 'sg-k2' + (dirty ? ' dirty' : '') }, title), subtitle ? h('span', { className: 'sg-s2' }, subtitle) : null),
-          h('span', { className: 'sg-engine-value' + (dirty ? ' dirty' : '') }, SettingStepper({ value: pending[key] ?? saved(key), unit, min, max, step, disabled: savingSettings || inactive, label: title, onChange: (next) => setPending((current) => ({ ...current, [key]: String(next) })) })))
-      })
+      const longTermRows = [
+        h('li', { key: 'agentMemory', className: 'sg-more-row sg-more-switch' },
+          h('div', null,
+            h('span', { className: 'sg-k2' }, 'AI 主动记忆'),
+            h('span', { className: 'sg-s2' }, '允许 AI 主动记录重要事实；关闭后已有记录保留'),
+            rowError('agentMemory', () => updateSettings({ agentMemoryEnabled: !agentMemoryEnabled }))),
+          h('button', {
+            type: 'button',
+            className: 'sg-setting-switch',
+            role: 'switch',
+            'aria-label': 'AI 主动记忆',
+            'aria-checked': agentMemoryEnabled,
+            disabled: overview?.settingsWritable === false || savingKey === 'agentMemory' || savingSettings || !updateSettings,
+            onClick: () => void toggleAgentMemory(!agentMemoryEnabled),
+          })),
+        ...renderParamRows(longTermParams, longTermChangedKeys),
+      ]
       return h(React.Fragment, null,
         h('div', { className: 'sg-pg-head' }, h('h2', null, '更多')),
         h('div', { className: 'sg-more' },
@@ -6271,14 +6319,19 @@ window.__ModuleLoader__.load({
             group('反馈', feedbackRows)),
           h('div', { className: 'sg-more-col' },
             group('显示', displayRows),
-            group('会话记忆', sessionRows),
+            group('会话记忆', sessionRows, h(React.Fragment, null,
+              rowError('sessionParams', () => updateSettings({ blockTurnSize: Number(pending.blockTurnSize), blockDecayLambda: Number(pending.blockDecayLambda) })),
+              sessionChangedKeys.length ? h('li', { className: 'sg-dirty' },
+                h('span', null, sessionChangedKeys.length + ' 项未保存'),
+                h('button', { type: 'button', className: 'sg-quiet-button', disabled: savingSettings, onClick: discardSessionParams }, '放弃'),
+                h('button', { type: 'button', className: 'sg-save-button', disabled: savingSettings || !validSessionParams, onClick: () => void saveSessionParams() }, savingSettings ? '保存中…' : '保存')) : null)),
             group('短期记忆', dailyRows),
-            group('引擎参数', engineRows, h(React.Fragment, null,
-              rowError('engine', () => updateSettings({ blockTurnSize: Number(pending.blockTurnSize), blockDecayLambda: Number(pending.blockDecayLambda), eventDecayLambda: Number(pending.eventDecayLambda), agentMemoryRetrievalWeight: Number(pending.agentMemoryRetrievalWeight) })),
-              changedKeys.length ? h('li', { className: 'sg-dirty' },
-                h('span', null, changedKeys.length + ' 项未保存'),
-                h('button', { type: 'button', className: 'sg-quiet-button', disabled: savingSettings, onClick: discardEngine }, '放弃'),
-                h('button', { type: 'button', className: 'sg-save-button', disabled: savingSettings || !validEngine, onClick: () => void saveEngine() }, savingSettings ? '保存中…' : '保存')) : null)))))
+            group('长期记忆', longTermRows, h(React.Fragment, null,
+              rowError('longTermParams', () => updateSettings({ eventDecayLambda: Number(pending.eventDecayLambda), agentMemoryRetrievalWeight: Number(pending.agentMemoryRetrievalWeight) })),
+              longTermChangedKeys.length ? h('li', { className: 'sg-dirty' },
+                h('span', null, longTermChangedKeys.length + ' 项未保存'),
+                h('button', { type: 'button', className: 'sg-quiet-button', disabled: savingSettings, onClick: discardLongTermParams }, '放弃'),
+                h('button', { type: 'button', className: 'sg-save-button', disabled: savingSettings || !validLongTermParams, onClick: () => void saveLongTermParams() }, savingSettings ? '保存中…' : '保存')) : null)))))
     }
 
     function DisplayPage({ onBack, usePluginSettings, setStrataGateStatus, setShortTermStatus, setRetrievalStatus, setSidebarEntry }) {
@@ -7937,6 +7990,8 @@ window.__ModuleLoader__.load({
       const [agentWeight, setAgentWeight] = React.useState(String(selected.agentMemoryRetrievalWeight ?? 1))
       const [sessionMemorySaving, setSessionMemorySaving] = React.useState(false)
       const [sessionMemoryError, setSessionMemoryError] = React.useState('')
+      const [agentMemorySaving, setAgentMemorySaving] = React.useState(false)
+      const [agentMemoryError, setAgentMemoryError] = React.useState('')
       const [directoryOpening, setDirectoryOpening] = React.useState(false)
       const [directoryFeedback, setDirectoryFeedback] = React.useState({ kind: '', text: '' })
       React.useEffect(() => {
@@ -7949,16 +8004,17 @@ window.__ModuleLoader__.load({
       const lambdaValue = Number(lambda)
       const eventLambdaValue = Number(eventLambda)
       const agentWeightValue = Number(agentWeight)
-      const valid = Number.isSafeInteger(turnSizeValue) && turnSizeValue >= 1 && lambda !== '' && Number.isFinite(lambdaValue) && lambdaValue >= 0
-        && eventLambda !== '' && Number.isFinite(eventLambdaValue) && eventLambdaValue >= 0
+      const sessionValid = Number.isSafeInteger(turnSizeValue) && turnSizeValue >= 1 && lambda !== '' && Number.isFinite(lambdaValue) && lambdaValue >= 0
+      const sessionChanged = sessionValid && (turnSizeValue !== selected.blockTurnSize || lambdaValue !== selected.blockDecayLambda)
+      const longTermValid = eventLambda !== '' && Number.isFinite(eventLambdaValue) && eventLambdaValue >= 0
         && agentWeight !== '' && Number.isFinite(agentWeightValue) && agentWeightValue >= 0 && agentWeightValue <= 5
-      const changed = valid && (turnSizeValue !== selected.blockTurnSize || lambdaValue !== selected.blockDecayLambda
-        || eventLambdaValue !== (selected.eventDecayLambda ?? 0.015)
+      const longTermChanged = longTermValid && (eventLambdaValue !== (selected.eventDecayLambda ?? 0.015)
         || agentWeightValue !== (selected.agentMemoryRetrievalWeight ?? 1))
       const suggestedLambda = Math.round(((selected.blockDecayLambda ?? 0.3) * turnSizeValue / (selected.blockTurnSize || 6)) / 0.05) * 0.05
       const showSuggestion = Number.isSafeInteger(turnSizeValue) && turnSizeValue >= 1 && turnSizeValue !== selected.blockTurnSize
       const pluginSettings = usePluginSettings ? usePluginSettings((state) => state) : null
       const sessionMemoryEnabled = pluginSettings?.value?.sessionMemoryEnabled !== false
+      const agentMemoryEnabled = selected?.agentMemoryEnabled !== false
       const effortMode = pluginSettings?.value?.structuredReasoningEffort || 'auto'
       const effortOverridden = pluginSettings?.user?.structuredReasoningEffort !== undefined
       const settingsWritable = pluginSettings?.writable === true
@@ -7971,6 +8027,17 @@ window.__ModuleLoader__.load({
           setSessionMemoryError('保存失败：' + String(reason?.message || reason))
         } finally {
           setSessionMemorySaving(false)
+        }
+      }
+      const toggleAgentMemory = async (enabled) => {
+        if (!updateSettings || agentMemorySaving || savingSettings) return
+        setAgentMemorySaving(true); setAgentMemoryError('')
+        try {
+          await updateSettings({ agentMemoryEnabled: enabled })
+        } catch (reason) {
+          setAgentMemoryError('保存失败：' + String(reason?.message || reason))
+        } finally {
+          setAgentMemorySaving(false)
         }
       }
       const workspaceRows = [['Schema', 'v' + selected.schemaVersion], ['工作区', projectName(selected?.namespace ? selected : namespace, workspaceTitles)], ['内部空间 ID', namespace], ['已处理轮次', selected.currentTurn]]
@@ -8015,7 +8082,7 @@ window.__ModuleLoader__.load({
           h('input', { className: 'sg-number-input', type: 'number', min: String(min), max: max === undefined ? undefined : String(max), step: String(step), value, disabled, onChange: (event) => onChange(event.target.value), 'aria-label': label }),
           h('button', { type: 'button', 'aria-label': '增加' + label, disabled: disabled || !Number.isFinite(current) || max === undefined || current >= max, onClick: () => bump(1) }, '+'))
       }
-      const blockSettings = h('div', { className: 'sg-settings-panel sg-pipeline' },
+      const sessionMemorySettings = h('div', { className: 'sg-settings-panel sg-pipeline', 'data-testid': 'stratagate-session-memory-panel' },
         h('div', { className: 'sg-display-setting', 'data-testid': 'stratagate-session-memory-setting' },
           h('span', { className: 'sg-display-setting-copy' },
             h('span', { className: 'sg-display-setting-title' }, '会话记忆'),
@@ -8035,13 +8102,37 @@ window.__ModuleLoader__.load({
         h('div', { className: 'sg-stage' + (sessionMemoryEnabled ? '' : ' sg-display-disabled') }, h('span', null, 'Block 衰减系数 λ'), h('span', { className: 'sg-lambda-control' }, stepper({ value: lambda, onChange: setLambda, min: 0, max: 0.4, step: 0.05, label: 'Block 衰减系数 λ', allowFloat: true, disabled: !sessionMemoryEnabled }))),
         h('p', { className: 'sg-setting-note' }, sessionMemoryEnabled ? '越小遗忘越慢，token 消耗越多。' : '会话记忆已关闭，当前不生效。'),
         sessionMemoryEnabled && showSuggestion ? h('div', { className: 'sg-setting-suggestion' }, h('span', null, '建议 λ 调整为 ' + suggestedLambda.toFixed(2) + '。'), h('button', { type: 'button', className: 'sg-quiet-button', onClick: () => setLambda(String(Number(suggestedLambda.toFixed(2)))) }, '采用建议值')) : null,
+        sessionChanged ? h('div', { className: 'sg-dirty' }, h('span', null, [turnSizeValue !== selected.blockTurnSize, lambdaValue !== selected.blockDecayLambda].filter(Boolean).length + ' 项未保存'),
+          h('button', { type: 'button', className: 'sg-quiet-button', disabled: savingSettings, onClick: () => { setTurnSize(String(selected.blockTurnSize ?? 6)); setLambda(String(selected.blockDecayLambda ?? 0.3)) } }, '放弃'),
+          h('button', { type: 'button', className: 'sg-save-button', disabled: !sessionChanged || savingSettings, onClick: () => void updateSettings({ blockTurnSize: turnSizeValue, blockDecayLambda: lambdaValue }) }, savingSettings ? '保存中…' : '保存'))
+          : h('span', { className: 'sg-status organized sg-save-state', role: 'status', title: '已保存', 'aria-label': '已保存' }))
+      const longTermMemorySettings = h('div', { className: 'sg-settings-panel sg-pipeline', 'data-testid': 'stratagate-long-term-memory-panel' },
+        h('div', { className: 'sg-display-setting' },
+          h('span', { className: 'sg-display-setting-copy' },
+            h('span', { className: 'sg-display-setting-title' }, '长期记忆'),
+            h('span', { className: 'sg-display-setting-description' }, '跨会话持久事件与检索权重；自动整理见上方 Dreaming，语义召回见右侧检索模型。'))),
+        h('div', { className: 'sg-display-setting', 'data-testid': 'stratagate-agent-memory-setting' },
+          h('span', { className: 'sg-display-setting-copy' },
+            h('span', { className: 'sg-display-setting-title' }, 'AI 主动记忆'),
+            h('span', { className: 'sg-display-setting-description' }, '允许 AI 调用 memory_remember 主动记录重要事实；关闭后仅保留按轮自动提取与已有记录。')),
+          h('button', {
+            type: 'button',
+            className: 'sg-setting-switch',
+            role: 'switch',
+            'aria-label': 'AI 主动记忆',
+            'aria-checked': agentMemoryEnabled,
+            disabled: retrievalSettingsWritable === false || agentMemorySaving || savingSettings || !updateSettings,
+            onClick: () => void toggleAgentMemory(!agentMemoryEnabled),
+          })),
+        agentMemoryError ? h('p', { className: 'sg-storage-feedback failed', role: 'alert' }, agentMemoryError) : null,
+        h(GraphSettingsPanel, { state: graphSettings, refresh }),
         h('div', { className: 'sg-stage' }, h('span', null, 'Event 衰减系数 λ'), h('span', { className: 'sg-lambda-control' }, stepper({ value: eventLambda, onChange: setEventLambda, min: 0, max: 0.2, step: 0.005, label: 'Event 衰减系数 λ', allowFloat: true }))),
         h('p', { className: 'sg-setting-note' }, '默认 0.015，越小长期记忆权重衰减越慢，0 表示不衰减；只影响检索排序与展示，不会删除记忆。'),
         h('div', { className: 'sg-stage' }, h('span', null, '主动记忆检索占比'), h('span', { className: 'sg-lambda-control' }, stepper({ value: agentWeight, onChange: setAgentWeight, min: 0, max: 5, step: 0.05, label: '主动记忆检索占比', allowFloat: true }))),
-        h('p', { className: 'sg-setting-note' }, '1 为平权，0 不展示 agent 记录。'),
-        changed ? h('div', { className: 'sg-dirty' }, h('span', null, [turnSizeValue !== selected.blockTurnSize, lambdaValue !== selected.blockDecayLambda, eventLambdaValue !== (selected.eventDecayLambda ?? 0.015), agentWeightValue !== (selected.agentMemoryRetrievalWeight ?? 1)].filter(Boolean).length + ' 项未保存'),
-          h('button', { type: 'button', className: 'sg-quiet-button', disabled: savingSettings, onClick: () => { setTurnSize(String(selected.blockTurnSize ?? 6)); setLambda(String(selected.blockDecayLambda ?? 0.3)); setEventLambda(String(selected.eventDecayLambda ?? 0.015)); setAgentWeight(String(selected.agentMemoryRetrievalWeight ?? 1)) } }, '放弃'),
-          h('button', { type: 'button', className: 'sg-save-button', disabled: !changed || savingSettings, onClick: () => void updateSettings({ blockTurnSize: turnSizeValue, blockDecayLambda: lambdaValue, eventDecayLambda: eventLambdaValue, agentMemoryRetrievalWeight: agentWeightValue }) }, savingSettings ? '保存中…' : '保存'))
+        h('p', { className: 'sg-setting-note' }, agentMemoryEnabled ? '1 为平权，0 不展示 agent 记录。' : 'AI 主动记忆已关闭；当前仅影响已有主动记忆的检索排序。'),
+        longTermChanged ? h('div', { className: 'sg-dirty' }, h('span', null, [eventLambdaValue !== (selected.eventDecayLambda ?? 0.015), agentWeightValue !== (selected.agentMemoryRetrievalWeight ?? 1)].filter(Boolean).length + ' 项未保存'),
+          h('button', { type: 'button', className: 'sg-quiet-button', disabled: savingSettings, onClick: () => { setEventLambda(String(selected.eventDecayLambda ?? 0.015)); setAgentWeight(String(selected.agentMemoryRetrievalWeight ?? 1)) } }, '放弃'),
+          h('button', { type: 'button', className: 'sg-save-button', disabled: !longTermChanged || savingSettings, onClick: () => void updateSettings({ eventDecayLambda: eventLambdaValue, agentMemoryRetrievalWeight: agentWeightValue }) }, savingSettings ? '保存中…' : '保存'))
           : h('span', { className: 'sg-status organized sg-save-state', role: 'status', title: '已保存', 'aria-label': '已保存' }))
       const effortSettings = h('div', { className: 'sg-settings-panel sg-pipeline' },
         h('div', { className: 'sg-stage' }, h('span', null, '结构化推理档位'), h('span', { className: 'sg-lambda-control' },
@@ -8060,10 +8151,10 @@ window.__ModuleLoader__.load({
           h('h3', { id: 'sg-memory-settings-title', className: 'sg-settings-group-title' }, '安装级设置'),
           h('div', { className: 'sg-settings-columns' },
             h('div', { className: 'sg-settings-column' },
-              h(GraphSettingsPanel, { state: graphSettings, refresh }),
               h(ProfileLimitSettings),
+              sessionMemorySettings,
               h(DailyNotesSettings, { usePluginSettings, setDailyEnabled, setDailyTimeZone, setDailyInjectionDays }),
-              blockSettings),
+              longTermMemorySettings),
             h('div', { className: 'sg-settings-column' },
               h(RetrievalModelSettings, { kind: 'embedding', settings: vectorSettings, writable: retrievalSettingsWritable, onSaved: onRetrievalSettingsSaved }),
               h(RetrievalModelSettings, { kind: 'rerank', settings: vectorSettings, writable: retrievalSettingsWritable, onSaved: onRetrievalSettingsSaved })))),
@@ -8522,7 +8613,7 @@ window.__ModuleLoader__.load({
       let content = null
       if (selected && (section === 'long' || view.name === 'support') && loadedNamespaceRef.current !== namespace) content = h(Loading)
       else if (loading && !selected && !namespace) content = h(Loading)
-      else if (view.name === 'settings') content = h(SettingsPage, { workspaceTitles, selected: selected || { blockTurnSize: 6, blockDecayLambda: 0.3, eventDecayLambda: 0.015, agentMemoryRetrievalWeight: 1, currentTurn: 0, schemaVersion: 12 }, graphSettings: overview.graphSettings, vectorSettings: overview.vectorSettings, retrievalSettingsWritable: overview.settingsWritable, onRetrievalSettingsSaved, refresh, namespace, dataDirectory: overview.dataDirectory, onBack: moreBack, setView, updateSettings, savingSettings, usePluginSettings, setSessionMemoryEnabled, setMemoryModel, setEffort, resetEffort, setDailyEnabled, setDailyTimeZone, setDailyInjectionDays, onDirectoryChanged: refreshDirectory, onOpenDreamingSession })
+      else if (view.name === 'settings') content = h(SettingsPage, { workspaceTitles, selected: selected || { blockTurnSize: 6, blockDecayLambda: 0.3, eventDecayLambda: 0.015, agentMemoryEnabled: overview.agentMemoryEnabled !== false, agentMemoryRetrievalWeight: 1, currentTurn: 0, schemaVersion: 12 }, graphSettings: overview.graphSettings, vectorSettings: overview.vectorSettings, retrievalSettingsWritable: overview.settingsWritable, onRetrievalSettingsSaved, refresh, namespace, dataDirectory: overview.dataDirectory, onBack: moreBack, setView, updateSettings, savingSettings, usePluginSettings, setSessionMemoryEnabled, setMemoryModel, setEffort, resetEffort, setDailyEnabled, setDailyTimeZone, setDailyInjectionDays, onDirectoryChanged: refreshDirectory, onOpenDreamingSession })
       else if (section === 'overview' && view.name === 'root') content = h(OverviewPage, { key: namespace, selected: overviewSelected, loading, onOpenSection: goSection, usePluginSettings,
         dreaming: selected && namespace ? h(DreamingPanel, { key: namespace, namespace, active: true, available: true, onDirectoryChanged: refreshDirectory, onOpenDreamingSession }) : null })
       else if (section === 'profile' && view.name === 'root') content = h(ProfilePage)

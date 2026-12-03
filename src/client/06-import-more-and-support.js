@@ -199,6 +199,9 @@
       const sessionMemoryEnabled = pluginSettings?.value?.sessionMemoryEnabled !== undefined
         ? pluginSettings.value.sessionMemoryEnabled !== false
         : overview?.sessionMemoryEnabled !== false
+      const agentMemoryEnabled = selected?.agentMemoryEnabled !== undefined
+        ? selected.agentMemoryEnabled !== false
+        : overview?.agentMemoryEnabled !== false
       const [pending, setPending] = React.useState({})
       const [settingError, setSettingError] = React.useState({ key: '', text: '' })
       const [savingKey, setSavingKey] = React.useState('')
@@ -211,22 +214,42 @@
           agentMemoryRetrievalWeight: String(selected?.agentMemoryRetrievalWeight ?? 1),
         })
       }, [selected?.blockTurnSize, selected?.blockDecayLambda, selected?.eventDecayLambda, selected?.agentMemoryRetrievalWeight])
-      const engine = [
+      const sessionParams = [
         ['blockTurnSize', '每块轮数', '', 1, 30, 1],
         ['blockDecayLambda', 'Block 衰减系数', '', 0, 0.4, 0.05],
+      ]
+      const longTermParams = [
         ['eventDecayLambda', 'Event 衰减系数', '', 0, 0.2, 0.005],
         ['agentMemoryRetrievalWeight', '主动检索占比', '', 0, 5, 0.05],
       ]
       const saved = (key) => Number(selected?.[key] ?? (key === 'blockTurnSize' ? 6 : key === 'blockDecayLambda' ? 0.3 : key === 'eventDecayLambda' ? 0.015 : 1))
-      const changedKeys = engine.map(([key]) => key).filter((key) => pending[key] !== undefined && Number(pending[key]) !== saved(key) && pending[key] !== '')
-      const validEngine = engine.every(([key]) => { const raw = pending[key]; return raw !== undefined && raw !== '' && Number.isFinite(Number(raw)) })
-      const saveEngine = async () => {
-        if (!changedKeys.length || !validEngine || savingSettings) return
+      const changedKeysOf = (params) => params.map(([key]) => key).filter((key) => pending[key] !== undefined && Number(pending[key]) !== saved(key) && pending[key] !== '')
+      const validOf = (params) => params.every(([key]) => { const raw = pending[key]; return raw !== undefined && raw !== '' && Number.isFinite(Number(raw)) })
+      const sessionChangedKeys = changedKeysOf(sessionParams)
+      const longTermChangedKeys = changedKeysOf(longTermParams)
+      const validSessionParams = validOf(sessionParams)
+      const validLongTermParams = validOf(longTermParams)
+      const saveSessionParams = async () => {
+        if (!sessionChangedKeys.length || !validSessionParams || savingSettings) return
         setSettingError({ key: '', text: '' })
-        try { await updateSettings({ blockTurnSize: Number(pending.blockTurnSize), blockDecayLambda: Number(pending.blockDecayLambda), eventDecayLambda: Number(pending.eventDecayLambda), agentMemoryRetrievalWeight: Number(pending.agentMemoryRetrievalWeight) }) }
-        catch (reason) { setSettingError({ key: 'engine', text: '未能保存引擎参数：' + String(reason?.message || reason) }) }
+        try { await updateSettings({ blockTurnSize: Number(pending.blockTurnSize), blockDecayLambda: Number(pending.blockDecayLambda) }) }
+        catch (reason) { setSettingError({ key: 'sessionParams', text: '未能保存会话记忆参数：' + String(reason?.message || reason) }) }
       }
-      const discardEngine = () => setPending({ blockTurnSize: String(saved('blockTurnSize')), blockDecayLambda: String(saved('blockDecayLambda')), eventDecayLambda: String(saved('eventDecayLambda')), agentMemoryRetrievalWeight: String(saved('agentMemoryRetrievalWeight')) })
+      const discardSessionParams = () => setPending((current) => ({ ...current, blockTurnSize: String(saved('blockTurnSize')), blockDecayLambda: String(saved('blockDecayLambda')) }))
+      const saveLongTermParams = async () => {
+        if (!longTermChangedKeys.length || !validLongTermParams || savingSettings) return
+        setSettingError({ key: '', text: '' })
+        try { await updateSettings({ eventDecayLambda: Number(pending.eventDecayLambda), agentMemoryRetrievalWeight: Number(pending.agentMemoryRetrievalWeight) }) }
+        catch (reason) { setSettingError({ key: 'longTermParams', text: '未能保存长期记忆参数：' + String(reason?.message || reason) }) }
+      }
+      const discardLongTermParams = () => setPending((current) => ({ ...current, eventDecayLambda: String(saved('eventDecayLambda')), agentMemoryRetrievalWeight: String(saved('agentMemoryRetrievalWeight')) }))
+      const toggleAgentMemory = async (next) => {
+        if (!updateSettings || savingKey === 'agentMemory' || savingSettings) return
+        setSavingKey('agentMemory'); setSettingError({ key: '', text: '' })
+        try { await updateSettings({ agentMemoryEnabled: next }) }
+        catch (reason) { setSettingError({ key: 'agentMemory', text: '保存失败：' + String(reason?.message || reason) }) }
+        finally { setSavingKey('') }
+      }
       // Every switch writes its own setting immediately; a failure is reported on
       // the row that caused it instead of a page-level banner.
       const toggle = async (key, setter, next) => {
@@ -296,24 +319,46 @@
           ? switchRow({ key: 'master', title: '恢复状态提示', description: '之前整体关闭了聊天界面的状态提示', checked: false, setter: setStrataGateStatus })
           : null,
       ].filter(Boolean)
+      const renderParamRows = (params, changedKeys) => params.map(([key, title, unit, min, max, step]) => {
+        const dirty = changedKeys.includes(key)
+        const inactive = key === 'blockDecayLambda' && !sessionMemoryEnabled
+        const subtitle = key === 'blockTurnSize' && !sessionMemoryEnabled
+          ? '会话记忆已关闭，当前控制长期记忆提取间隔'
+          : inactive
+            ? '会话记忆已关闭，当前不生效'
+            : key === 'agentMemoryRetrievalWeight' && !agentMemoryEnabled
+              ? '已关闭 AI 主动记忆，仅影响已有记录排序'
+              : ''
+        return h('li', { key, className: 'sg-more-row' + (inactive ? ' sg-display-disabled' : '') },
+          h('div', null, h('span', { className: 'sg-k2' + (dirty ? ' dirty' : '') }, title), subtitle ? h('span', { className: 'sg-s2' }, subtitle) : null),
+          h('span', { className: 'sg-engine-value' + (dirty ? ' dirty' : '') }, SettingStepper({ value: pending[key] ?? saved(key), unit, min, max, step, disabled: savingSettings || inactive, label: title, onChange: (next) => setPending((current) => ({ ...current, [key]: String(next) })) })))
+      })
       const sessionRows = [
         switchRow({ key: 'sessionMemory', title: '压缩较早对话', description: '关闭后由宿主原生管理上下文；长期记忆仍按轮数自动提取', checked: sessionMemoryEnabled, setter: setSessionMemoryEnabled }),
+        ...renderParamRows(sessionParams, sessionChangedKeys),
       ]
       const dailyRows = [
         switchRow({ key: 'daily', title: '写每日笔记', description: '关闭后不再写入，已有笔记保留', checked: pluginSettings?.value?.dailyNotesEnabled !== false, setter: setDailyEnabled }),
         h('li', { key: 'days', className: 'sg-more-row' }, h('div', null, h('span', { className: 'sg-k2' }, '带入天数'), h('span', { className: 'sg-s2' }, '取最近有笔记的日期')),
           SettingStepper({ value: pluginSettings?.value?.dailyNotesInjectionDays ?? 3, unit: ' 天', min: 1, max: 30, disabled: !settingsWritable || savingKey === 'dailyDays', label: '带入新会话的天数', onChange: (next) => void stepDays(next) })),
       ]
-      const engineRows = engine.map(([key, title, unit, min, max, step]) => {
-        const dirty = changedKeys.includes(key)
-        const inactive = key === 'blockDecayLambda' && !sessionMemoryEnabled
-        const subtitle = key === 'blockTurnSize' && !sessionMemoryEnabled
-          ? '会话记忆已关闭，当前控制长期记忆提取间隔'
-          : inactive ? '会话记忆已关闭，当前不生效' : ''
-        return h('li', { key, className: 'sg-more-row' + (inactive ? ' sg-display-disabled' : '') },
-          h('div', null, h('span', { className: 'sg-k2' + (dirty ? ' dirty' : '') }, title), subtitle ? h('span', { className: 'sg-s2' }, subtitle) : null),
-          h('span', { className: 'sg-engine-value' + (dirty ? ' dirty' : '') }, SettingStepper({ value: pending[key] ?? saved(key), unit, min, max, step, disabled: savingSettings || inactive, label: title, onChange: (next) => setPending((current) => ({ ...current, [key]: String(next) })) })))
-      })
+      const longTermRows = [
+        h('li', { key: 'agentMemory', className: 'sg-more-row sg-more-switch' },
+          h('div', null,
+            h('span', { className: 'sg-k2' }, 'AI 主动记忆'),
+            h('span', { className: 'sg-s2' }, '允许 AI 主动记录重要事实；关闭后已有记录保留'),
+            rowError('agentMemory', () => updateSettings({ agentMemoryEnabled: !agentMemoryEnabled }))),
+          h('button', {
+            type: 'button',
+            className: 'sg-setting-switch',
+            role: 'switch',
+            'aria-label': 'AI 主动记忆',
+            'aria-checked': agentMemoryEnabled,
+            disabled: overview?.settingsWritable === false || savingKey === 'agentMemory' || savingSettings || !updateSettings,
+            onClick: () => void toggleAgentMemory(!agentMemoryEnabled),
+          })),
+        ...renderParamRows(longTermParams, longTermChangedKeys),
+      ]
       return h(React.Fragment, null,
         h('div', { className: 'sg-pg-head' }, h('h2', null, '更多')),
         h('div', { className: 'sg-more' },
@@ -323,14 +368,19 @@
             group('反馈', feedbackRows)),
           h('div', { className: 'sg-more-col' },
             group('显示', displayRows),
-            group('会话记忆', sessionRows),
+            group('会话记忆', sessionRows, h(React.Fragment, null,
+              rowError('sessionParams', () => updateSettings({ blockTurnSize: Number(pending.blockTurnSize), blockDecayLambda: Number(pending.blockDecayLambda) })),
+              sessionChangedKeys.length ? h('li', { className: 'sg-dirty' },
+                h('span', null, sessionChangedKeys.length + ' 项未保存'),
+                h('button', { type: 'button', className: 'sg-quiet-button', disabled: savingSettings, onClick: discardSessionParams }, '放弃'),
+                h('button', { type: 'button', className: 'sg-save-button', disabled: savingSettings || !validSessionParams, onClick: () => void saveSessionParams() }, savingSettings ? '保存中…' : '保存')) : null)),
             group('短期记忆', dailyRows),
-            group('引擎参数', engineRows, h(React.Fragment, null,
-              rowError('engine', () => updateSettings({ blockTurnSize: Number(pending.blockTurnSize), blockDecayLambda: Number(pending.blockDecayLambda), eventDecayLambda: Number(pending.eventDecayLambda), agentMemoryRetrievalWeight: Number(pending.agentMemoryRetrievalWeight) })),
-              changedKeys.length ? h('li', { className: 'sg-dirty' },
-                h('span', null, changedKeys.length + ' 项未保存'),
-                h('button', { type: 'button', className: 'sg-quiet-button', disabled: savingSettings, onClick: discardEngine }, '放弃'),
-                h('button', { type: 'button', className: 'sg-save-button', disabled: savingSettings || !validEngine, onClick: () => void saveEngine() }, savingSettings ? '保存中…' : '保存')) : null)))))
+            group('长期记忆', longTermRows, h(React.Fragment, null,
+              rowError('longTermParams', () => updateSettings({ eventDecayLambda: Number(pending.eventDecayLambda), agentMemoryRetrievalWeight: Number(pending.agentMemoryRetrievalWeight) })),
+              longTermChangedKeys.length ? h('li', { className: 'sg-dirty' },
+                h('span', null, longTermChangedKeys.length + ' 项未保存'),
+                h('button', { type: 'button', className: 'sg-quiet-button', disabled: savingSettings, onClick: discardLongTermParams }, '放弃'),
+                h('button', { type: 'button', className: 'sg-save-button', disabled: savingSettings || !validLongTermParams, onClick: () => void saveLongTermParams() }, savingSettings ? '保存中…' : '保存')) : null)))))
     }
 
     function DisplayPage({ onBack, usePluginSettings, setStrataGateStatus, setShortTermStatus, setRetrievalStatus, setSidebarEntry }) {

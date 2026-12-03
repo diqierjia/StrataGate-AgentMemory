@@ -37,7 +37,7 @@ export const STRATAGATE_SETTINGS_NAMESPACE = 'stratagate-memory'
 export { Config }
 export type { StrataGateConfig as PluginConfig }
 
-export function memoryProtocol(dailyEnabled: boolean, injectionDays = 3, graphEnabled = true, sessionMemoryEnabled = true): string {
+export function memoryProtocol(dailyEnabled: boolean, injectionDays = 3, graphEnabled = true, sessionMemoryEnabled = true, agentMemoryEnabled = true): string {
   const sessionMemorySection = sessionMemoryEnabled
     ? `StrataGate represents earlier conversation history as layered Blocks:
 
@@ -71,10 +71,9 @@ Memory use:
 
 Memory writing:
 
-- Choose by scope rather than the word "remember": memory_profile_update updates always-on global Profile fields; memory_remember records durable facts, decisions, preferences, or corrections surfaced when relevant; memory_update_event edits or replaces existing Events and memory_forget forgets an Event${dailyEnabled ? '; memory_daily_write keeps dated ongoing work logs across sessions' : ''}. Store each piece of information in one place by default, and skip transient single-turn details.
-- Authorization boundary: updating Profile fields (memory_profile_update) or modifying, replacing, or forgetting existing memories (memory_remember with replacement target IDs, memory_update_event, memory_forget) requires explicit user authorization (a direct user request or explicit user confirmation of a proposed change).
-- Profile fields (preferredLanguage, reasoningLanguage, defaultLocation, homeCity, currentCity, etc.) are independent and persist until updated or cleared; never copy or infer across independent fields, and do not use memory_remember to bypass Profile authorization.
-- Record one self-contained, grounded fact per memory_remember call; never record speculation, secrets, credentials, or ${dailyEnabled ? 'ongoing work progress (use memory_daily_write)' : 'transient task state'}.`,
+- Choose by scope rather than the word "remember": memory_profile_update updates always-on global Profile fields; ${agentMemoryEnabled ? 'memory_remember records durable facts, decisions, preferences, or corrections surfaced when relevant; ' : 'active agent recording (memory_remember) is disabled; '}memory_update_event edits or replaces existing Events and memory_forget forgets an Event${dailyEnabled ? '; memory_daily_write keeps dated ongoing work logs across sessions' : ''}. Store each piece of information in one place by default, and skip transient single-turn details.
+- Authorization boundary: updating Profile fields (memory_profile_update) or modifying, replacing, or forgetting existing memories (${agentMemoryEnabled ? 'memory_remember with replacement target IDs, ' : ''}memory_update_event, memory_forget) requires explicit user authorization (a direct user request or explicit user confirmation of a proposed change).
+- Profile fields (preferredLanguage, reasoningLanguage, defaultLocation, homeCity, currentCity, etc.) are independent and persist until updated or cleared; never copy or infer across independent fields${agentMemoryEnabled ? ', and do not use memory_remember to bypass Profile authorization' : ''}.${agentMemoryEnabled ? `\n- Record one self-contained, grounded fact per memory_remember call; never record speculation, secrets, credentials, or ${dailyEnabled ? 'ongoing work progress (use memory_daily_write)' : 'transient task state'}.` : ''}`,
   ]
   if (dailyEnabled) {
     sections.push(`Daily notes:
@@ -191,7 +190,7 @@ export async function apply(ctx: Context, config: StrataGateConfig): Promise<() 
   ctx.systemPrompt.section({
     name: 'tool:stratagate-memory',
     order: 113,
-    text: () => memoryProtocol(runtime.dailyNotesEnabled, runtime.dailyNotes.injectionDays, runtime.graphEnabled, runtime.sessionMemoryEnabled),
+    text: () => memoryProtocol(runtime.dailyNotesEnabled, runtime.dailyNotes.injectionDays, runtime.graphEnabled, runtime.sessionMemoryEnabled, runtime.agentMemoryEnabled),
   })
   // The agent loop claims Inbox messages before system-prompt assembly and
   // appends them to the session only afterwards. Bridge the current user input

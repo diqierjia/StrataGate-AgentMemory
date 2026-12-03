@@ -1801,4 +1801,40 @@ describe('read-only daily-note admin routes', () => {
       }
     } finally { await runtime.close() }
   })
+
+  it('persists agentMemoryEnabled through PATCH /api/stratagate/settings and restores across restarts', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'stratagate-agent-memory-setting-'))
+    const database = join(directory, 'memory.db')
+    const models = { isReady: () => false, onAdaptersUpdated: () => () => {} } as unknown as DshModelBridge
+    const runtime = new StrataGateRuntime(resolveConfig({ database }), models)
+    try {
+      await runtime.syncConfiguredSettings()
+      expect(runtime.agentMemoryEnabled).toBe(true)
+      const before = await request('/api/stratagate/overview', 'GET', runtime)
+      expect(before.status).toBe(200)
+      expect(before.body.agentMemoryEnabled).toBe(true)
+
+      const disabled = await request('/api/stratagate/settings?agentMemoryEnabled=false', 'PATCH', runtime)
+      expect(disabled).toMatchObject({ status: 200, body: { agentMemoryEnabled: false } })
+      expect(runtime.agentMemoryEnabled).toBe(false)
+      expect((await request('/api/stratagate/overview', 'GET', runtime)).body.agentMemoryEnabled).toBe(false)
+
+      const invalid = await request('/api/stratagate/settings?agentMemoryEnabled=maybe', 'PATCH', runtime)
+      expect(invalid.status).toBe(400)
+    } finally {
+      await runtime.close()
+    }
+
+    const restarted = new StrataGateRuntime(resolveConfig({ database }), models)
+    try {
+      await restarted.syncConfiguredSettings()
+      expect(restarted.agentMemoryEnabled).toBe(false)
+      const reenabled = await request('/api/stratagate/settings', 'PATCH', restarted, { agentMemoryEnabled: true })
+      expect(reenabled).toMatchObject({ status: 200, body: { agentMemoryEnabled: true } })
+      expect(restarted.agentMemoryEnabled).toBe(true)
+    } finally {
+      await restarted.close()
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
 })
