@@ -120,9 +120,12 @@ describe('StrataGate Web client contract', () => {
     expect(rendered).toContain('sg-stp')
     expect(rendered).toContain('提 Issue')
     expect(rendered).not.toContain('引擎参数')
+    expect(rendered).toContain('开启后会按轮封块并压缩较早对话')
     expect(rendered).not.toContain('项未保存')
     const switchProps = deepElementProps(tree).filter((value) => value.role === 'switch')
     expect(switchProps).toHaveLength(6)
+    expect(switchProps[3]['aria-label']).toBe('会话记忆')
+    expect(switchProps.some((value) => value['aria-label'] === '压缩较早对话')).toBe(false)
     await switchProps[0].onClick()
     expect(props.setSidebarEntry).toHaveBeenCalledWith(false)
     await switchProps[3].onClick()
@@ -131,10 +134,9 @@ describe('StrataGate Web client contract', () => {
     expect(props.updateSettings).toHaveBeenCalledWith({ agentMemoryEnabled: false })
   })
 
-  it('splits SettingsPage into independent session-memory and long-term-memory cards with agent memory toggle', async () => {
+  it('organizes SettingsPage into three focused tabs without duplicating More controls', () => {
     const { SettingsPage } = loadSupportHelpers([], { document: { hidden: true } })
-    const updateSettings = vi.fn(async () => null)
-    const tree = SettingsPage({
+    const baseProps = {
       selected: { blockTurnSize: 6, blockDecayLambda: 0.3, eventDecayLambda: 0.015, agentMemoryEnabled: true, agentMemoryRetrievalWeight: 1, currentTurn: 12, schemaVersion: 14 },
       workspaceTitles: {},
       graphSettings: { enabled: false, paused: false, noticeSeen: true },
@@ -146,24 +148,33 @@ describe('StrataGate Web client contract', () => {
       dataDirectory: '/tmp/stratagate',
       onBack: vi.fn(),
       setView: vi.fn(),
-      updateSettings,
-      savingSettings: false,
       usePluginSettings: (select: any) => select({ writable: true, value: { sessionMemoryEnabled: true, dailyNotesEnabled: true, dailyNotesInjectionDays: 3 } }),
-      setSessionMemoryEnabled: vi.fn(async () => true),
       setMemoryModel: vi.fn(async () => true),
       setEffort: vi.fn(async () => true),
       resetEffort: vi.fn(async () => true),
       setDailyEnabled: vi.fn(async () => true),
       setDailyTimeZone: vi.fn(async () => true),
       setDailyInjectionDays: vi.fn(async () => true),
-    })
-    const propsList = deepElementProps(tree)
-    expect(propsList.some((p) => p['data-testid'] === 'stratagate-session-memory-panel')).toBe(true)
-    expect(propsList.some((p) => p['data-testid'] === 'stratagate-long-term-memory-panel')).toBe(true)
-    const agentSwitch = propsList.find((p) => p.role === 'switch' && p['aria-label'] === 'AI 主动记忆')
-    expect(agentSwitch?.['aria-checked']).toBe(true)
-    await agentSwitch?.onClick()
-    expect(updateSettings).toHaveBeenCalledWith({ agentMemoryEnabled: false })
+    }
+    const modelsTree = SettingsPage({ ...baseProps, initialTab: 'models' })
+    const modelsRendered = JSON.stringify(modelsTree)
+    expect(modelsRendered).toContain('模型与检索')
+    expect(modelsRendered).toContain('整理与扩展')
+    expect(modelsRendered).toContain('诊断与数据')
+    expect(modelsRendered).toContain('记忆处理模型')
+    expect(modelsRendered).toContain('语义检索与精排')
+    expect(modelsRendered).not.toContain('Event 衰减系数')
+
+    const organizeTree = SettingsPage({ ...baseProps, initialTab: 'organize' })
+    const organizeRendered = JSON.stringify(organizeTree)
+    expect(organizeRendered).toContain('记忆扩展与上限')
+    expect(organizeRendered).not.toContain('每个 Block 的对话轮数')
+
+    const diagnosticsTree = SettingsPage({ ...baseProps, initialTab: 'diagnostics' })
+    const diagnosticsRendered = JSON.stringify(diagnosticsTree)
+    expect(diagnosticsRendered).toContain('工作区信息')
+    expect(diagnosticsRendered).toContain('数据与存储')
+    expect(diagnosticsRendered).toContain('运行与诊断')
   })
 
   it.each([[{}, true], [{ showSidebarEntry: true }, true], [{ showSidebarEntry: false }, false]])('reflects sidebar preference in both display switches', (value, expected) => {
@@ -1747,17 +1758,19 @@ describe('StrataGate Web client contract', () => {
     expect(displaySource).toContain("title: '记忆检索状态'")
     expect(displaySource).toContain('disabled: !showStrataGateStatus')
     const settingsSource = source.slice(source.indexOf('function SettingsPage'), source.indexOf('function MemoryPage'))
-    expect(settingsSource).toContain("['system', '✓', '系统状态'")
+    expect(settingsSource).toContain("['models', '模型与检索']")
+    expect(settingsSource).toContain("['organize', '整理与扩展']")
+    expect(settingsSource).toContain("['diagnostics', '诊断与数据']")
     expect(settingsSource).toContain("['audit', '↗', '使用记录'")
     expect(settingsSource).toContain("['raw', '{}', '查看原始数据'")
-    expect(settingsSource).toContain("'安装级设置'")
+    expect(settingsSource).toContain("'记忆处理模型'")
+    expect(settingsSource).toContain("'语义检索与精排'")
+    expect(settingsSource).toContain("'记忆扩展与上限'")
     expect(settingsSource).toContain("'数据与存储'")
     expect(settingsSource).toContain("'运行与诊断'")
     expect(settingsSource).toContain("className: 'sg-settings-columns'")
     expect(settingsSource).not.toContain("className: 'sg-pg-tag'")
-    expect(settingsSource).toContain("'宿主配置'")
     expect(settingsSource).toContain("'工作区信息'")
-    expect(settingsSource).toContain("savingSettings ? '保存中…' : '保存'")
     expect(settingsSource).not.toContain("'已保存配置'")
     expect(settingsSource).not.toContain("'有未保存修改'")
     expect(source).toContain('.sg-save-state:after{content:"✓"')
@@ -1795,7 +1808,7 @@ describe('StrataGate Web client contract', () => {
       selected: { schemaVersion: 11, blockTurnSize: 6, blockDecayLambda: 0.3, currentTurn: 8, workspaceName: 'StrataGate' },
       namespace: 'dsh:project:test', dataDirectory, onBack: () => {}, setView: () => {},
       updateSettings: () => Promise.resolve(), savingSettings: false, usePluginSettings: null,
-      setEffort: null, resetEffort: null,
+      setEffort: null, resetEffort: null, initialTab: 'diagnostics',
     })
     const storageButtons = elementProps(tree).filter((props) => props.className === 'sg-storage-button')
     expect(storageButtons).toHaveLength(2)
@@ -2592,15 +2605,10 @@ describe('StrataGate Web client contract', () => {
     expect(source).toContain("goRow('system', '系统状态'")
     expect(source).not.toContain("['responses', '模型响应']")
     expect(source).toContain("type: 'number'")
-    expect(source).toContain("step: 1, label: '每个 Block 的对话轮数'")
-    expect(source).toContain("step: 0.05, label: 'Block 衰减系数 λ'")
-    expect(source).toContain("step: 0.005, label: 'Event 衰减系数 λ'")
+    expect(source).toContain("['blockTurnSize', '每块轮数', '', 1, 30, 1]")
+    expect(source).toContain("['blockDecayLambda', 'Block 衰减系数', '', 0, 0.4, 0.05]")
     expect(source).toContain("['eventDecayLambda', 'Event 衰减系数', '', 0, 0.2, 0.005]")
-    expect(source).toContain('每个 Block 的对话轮数')
-    expect(source).toContain('只影响后续未封存内容。')
-    expect(source).toContain('建议 λ 调整为')
-    expect(source).toContain('采用建议值')
-    expect(source).toContain('越小遗忘越慢，token 消耗越多。')
+    expect(source).toContain("['agentMemoryRetrievalWeight', '主动检索占比', '', 0, 5, 0.05]")
     expect(source).toContain("method: 'PATCH'")
     expect(source).toContain('当前工作区')
     expect(source).toContain("goRow('support', '生成反馈报告'")

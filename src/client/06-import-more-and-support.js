@@ -286,7 +286,12 @@
         h('button', { type: 'button', className: 'sg-more-go', onClick: () => setView({ name: view }) },
           h('div', null, h('span', { className: 'sg-k2' }, title), description ? h('span', { className: 'sg-s2' }, description) : null),
           h('span', { className: 'sg-row-go', 'aria-hidden': 'true' }, '\u203a')))
-      const group = (title, rows, extra = '') => h('section', { key: title, className: 'sg-profile-group', 'aria-label': title }, h('h4', null, title), h('ul', null, rows, extra))
+      const group = (title, rows, extra = '', header = null) => h('section', { key: title, className: 'sg-profile-group', 'aria-label': title },
+        header ? h('div', { className: 'sg-more-group-head', ...(header.testId ? { 'data-testid': header.testId } : {}) },
+          h('h4', null, title),
+          header.control || null)
+          : h('h4', null, title),
+        h('ul', null, rows, extra))
       const duplicates = Number(selected?.duplicateRepair?.needsReview || 0)
       const failed = Number(selected?.failedJobs || 0)
       const processing = Number(selected?.processingJobs || 0)
@@ -334,9 +339,23 @@
           h('span', { className: 'sg-engine-value' + (dirty ? ' dirty' : '') }, SettingStepper({ value: pending[key] ?? saved(key), unit, min, max, step, disabled: savingSettings || inactive, label: title, onChange: (next) => setPending((current) => ({ ...current, [key]: String(next) })) })))
       })
       const sessionRows = [
-        switchRow({ key: 'sessionMemory', title: '压缩较早对话', description: '关闭后由宿主原生管理上下文；长期记忆仍按轮数自动提取', checked: sessionMemoryEnabled, setter: setSessionMemoryEnabled }),
+        h('li', { key: 'sessionNote', className: 'sg-more-note' },
+          h('p', null, '开启后会按轮封块并压缩较早对话；关闭后由宿主原生管理上下文，长期记忆仍按轮数自动提取。'),
+          rowError('sessionMemory', () => setSessionMemoryEnabled?.(!sessionMemoryEnabled))),
         ...renderParamRows(sessionParams, sessionChangedKeys),
       ]
+      const sessionHeader = {
+        control: h('button', {
+          type: 'button',
+          className: 'sg-setting-switch',
+          role: 'switch',
+          'data-testid': 'stratagate-session-memory-setting',
+          'aria-label': '会话记忆',
+          'aria-checked': sessionMemoryEnabled,
+          disabled: !settingsWritable || savingKey === 'sessionMemory' || !setSessionMemoryEnabled,
+          onClick: () => void toggle('sessionMemory', setSessionMemoryEnabled, !sessionMemoryEnabled),
+        }),
+      }
       const dailyRows = [
         switchRow({ key: 'daily', title: '写每日笔记', description: '关闭后不再写入，已有笔记保留', checked: pluginSettings?.value?.dailyNotesEnabled !== false, setter: setDailyEnabled }),
         h('li', { key: 'days', className: 'sg-more-row' }, h('div', null, h('span', { className: 'sg-k2' }, '带入天数'), h('span', { className: 'sg-s2' }, '取最近有笔记的日期')),
@@ -373,7 +392,7 @@
               sessionChangedKeys.length ? h('li', { className: 'sg-dirty' },
                 h('span', null, sessionChangedKeys.length + ' 项未保存'),
                 h('button', { type: 'button', className: 'sg-quiet-button', disabled: savingSettings, onClick: discardSessionParams }, '放弃'),
-                h('button', { type: 'button', className: 'sg-save-button', disabled: savingSettings || !validSessionParams, onClick: () => void saveSessionParams() }, savingSettings ? '保存中…' : '保存')) : null)),
+                h('button', { type: 'button', className: 'sg-save-button', disabled: savingSettings || !validSessionParams, onClick: () => void saveSessionParams() }, savingSettings ? '保存中…' : '保存')) : null), sessionHeader),
             group('短期记忆', dailyRows),
             group('长期记忆', longTermRows, h(React.Fragment, null,
               rowError('longTermParams', () => updateSettings({ eventDecayLambda: Number(pending.eventDecayLambda), agentMemoryRetrievalWeight: Number(pending.agentMemoryRetrievalWeight) })),

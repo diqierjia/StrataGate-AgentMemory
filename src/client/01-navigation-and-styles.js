@@ -1362,6 +1362,11 @@ window.__ModuleLoader__.load({
       .sg-more{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:20px 26px;align-items:start;min-width:0}
       .sg-more-col{display:grid;gap:20px;align-content:start;min-width:0}
       .sg-more .sg-profile-group{min-width:0}
+      .sg-more-group-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:0 0 7px;padding:0 12px 0 2px}
+      .sg-more-group-head h4{margin:0;font-size:12px;font-weight:500;color:var(--sg-muted)}
+      .sg-more-group-head>.sg-setting-switch{flex:0 0 auto}
+      .sg-more .sg-profile-group li.sg-more-note{padding:8px 14px;background:var(--sg-sheet);color:var(--sg-muted);font-size:11.5px;line-height:1.5;list-style:none}
+      .sg-more .sg-profile-group li.sg-more-note p{margin:0}
       .sg-more .sg-more-path{min-width:0}
       .sg-more .sg-profile-group li{padding:10px 12px 10px 14px;border-top:1px solid var(--sg-hair)}
       .sg-more .sg-profile-group li:first-child{border-top:0}
