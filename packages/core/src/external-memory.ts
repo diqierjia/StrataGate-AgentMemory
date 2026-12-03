@@ -281,6 +281,7 @@ category = identity
 - 无长期价值的闲聊
 - 临时上下文
 - 助手自己的推测
+- 同一项例行检查、定时盯盘或无实质变化的多次重复状态汇报（请合并成一条结论，不要按时间点刷屏输出多条近似记录）
 
 不要把助手说“我记得……”本身作为用户事实。
 
@@ -562,19 +563,8 @@ exportedAt：
       "criticality": "routine",
       "confidence": 0.95
     }
-  ],
-  "coverage": "full",
-  "coverageNote": "必要时简短说明覆盖范围",
-  "uncertainItems": [
-    "没有导出的内容以及具体原因"
   ]
 }
-
-coverage 只能是：
-
-- full
-- partial
-- limited
 
 请按照以下顺序输出 candidates：
 
@@ -592,10 +582,7 @@ instruction
   "schemaVersion": "stratagate.external-memory.v2",
   "sourceType": "external_ai_memory_export",
   "sourceSystem": "unknown",
-  "candidates": [],
-  "coverage": "limited",
-  "coverageNote": "没有找到足够明确且适合长期保存的记忆",
-  "uncertainItems": []
+  "candidates": []
 }
 `.trim();
 
