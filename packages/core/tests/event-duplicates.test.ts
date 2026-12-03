@@ -2,7 +2,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { StrataGate, eventDuplicateCompatible, eventDuplicateFingerprint, isExactEventDuplicate, scanEventDuplicates,
+import { StrataGate, eventDuplicateCompatible, eventDuplicateFingerprint, eventDuplicateSimilarity, eventDuplicateText, isExactEventDuplicate, scanEventDuplicates, searchTokens,
   type EventCard, type EventCardInput, type EventDuplicateDecider } from '../src/index.js';
 
 const fact = { title: 'Project storage preference', summary: 'The project uses SQLite for local durable storage.',
@@ -147,5 +147,97 @@ describe('automatic Event duplicate gate and full-pool scan', () => {
     expect(await memory.archiveDuplicateEvent(pair!, a.id)).toBe(false);
     expect(eventDuplicateFingerprint(b)).not.toBe(pair!.rightFingerprint);
     expect(eventDuplicateCompatible(a, { ...b, temporal: { happenedStart: '2026-10-18' } })).toBe(false);
+  });
+
+  const makeScanCard = (id: string, title: string, summary: string, status: EventCard['status'] = 'active'): EventCard => ({
+    id,
+    title,
+    summary,
+    quotes: [],
+    scope: 'project',
+    status,
+    criticality: 'routine',
+    sourceBlockIds: ['blk_1'],
+    sourceMessageIds: ['msg_1'],
+    formedTurn: 1,
+    tags: [],
+    temporal: { mentionedAt: '2026-11-29T00:00:00.000Z' },
+    supersededBy: null,
+    createdAt: '2026-11-29T00:00:00.000Z',
+    updatedAt: '2026-11-29T00:00:00.000Z',
+    weight: { mentionCount: 1, lastAdoptedTurn: 1, lastRetrievedAt: null, pinned: false, floorWeight: 0, forcedCap: null },
+  });
+
+  it('scales across thousands of events sharing high-frequency tokens without missing exact or 0.8-boundary duplicates', async () => {
+    const cards = Array.from({ length: 3000 }, (_, i) =>
+      makeScanCard(`ev_${i}`, `StrataGate memory architecture note`, `project sqlite storage milestone alpha_${i} beta_${i}`),
+    );
+    // 4-of-5 token subset duplicate (Jaccard = 0.8 exactly) + exact short-text duplicate
+    cards.push(makeScanCard('ev_near_a', 'rareone raretwo rarethree', 'rarefour rarefive'));
+    cards.push(makeScanCard('ev_near_b', 'rareone raretwo rarethree', 'rarefour'));
+    cards.push(makeScanCard('ev_short_a', 'ok', 'hi'));
+    cards.push(makeScanCard('ev_short_b', 'ok', 'hi'));
+    const started = Date.now();
+    const pairs = await scanEventDuplicates(cards);
+    const elapsedMs = Date.now() - started;
+    expect(pairs.map(({ leftId, rightId }) => `${leftId}:${rightId}`)).toEqual(['ev_near_a:ev_near_b', 'ev_short_a:ev_short_b']);
+    expect(elapsedMs).toBeLessThan(8000);
+  }, 15_000);
+
+  it('matches brute-force scanEventDuplicates exactly across empty, short, Han, and randomized corpora', async () => {
+    const corpus: EventCard[] = [
+      makeScanCard('empty_1', '', ''),
+      makeScanCard('empty_2', '   ', '\n'),
+      makeScanCard('short_1', 'ok', 'hi'),
+      makeScanCard('short_2', 'ok', 'hi'),
+      makeScanCard('short_diff', 'ok', 'bye'),
+      makeScanCard('b8_a', 'w1 w2 w3 w4 w5', 'w6 w7 w8 w9 w10'),
+      makeScanCard('b8_b', 'w1 w2 w3 w4 w5', 'w6 w7 w8'),
+      makeScanCard('b7_miss', 'w1 w2 w3 w4 w5', 'w6 w7'),
+      makeScanCard('han_a', '项目长期记忆架构', '事件去重扫描前缀过滤'),
+      makeScanCard('han_b', '项目长期记忆架构', '事件去重扫描前缀', 'superseded'),
+      makeScanCard('forgotten_copy', '项目长期记忆架构', '事件去重扫描前缀过滤', 'forgotten'),
+    ];
+
+    let state = 0x12345678;
+    const nextInt = (limit: number) => {
+      state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+      return state % limit;
+    };
+    const vocab = ['project', 'stratagate', 'memory', 'sqlite', 'alpha', 'beta', 'gamma', 'delta', 'epsilon', 'zeta', 'eta', 'theta', '记忆', '扫描'];
+    for (let i = 0; i < 120; i++) {
+      const len = nextInt(10);
+      const words = Array.from({ length: len }, (_, idx) => (idx < 2 && nextInt(4) > 0 ? vocab[idx]! : vocab[nextInt(vocab.length)]!));
+      const split = Math.floor(words.length / 2);
+      corpus.push(makeScanCard(`rand_${i}`, words.slice(0, split).join(' '), words.slice(split).join(' '), i % 7 === 0 ? 'superseded' : 'active'));
+    }
+
+    const actual = await scanEventDuplicates(corpus);
+    const live = corpus.filter(({ status }) => status === 'active' || status === 'superseded');
+    const oracleKeys = new Set<string>();
+    for (let left = 0; left < live.length; left++) {
+      for (let right = left + 1; right < live.length; right++) {
+        const a = live[left]!;
+        const b = live[right]!;
+        const exactText = eventDuplicateText(a) === eventDuplicateText(b);
+        const aTokens = new Set(searchTokens(`${a.title} ${a.summary}`));
+        const bTokens = new Set(searchTokens(`${b.title} ${b.summary}`));
+        let shared = 0;
+        for (const token of aTokens) if (bTokens.has(token)) shared++;
+        const union = aTokens.size + bTokens.size - shared;
+        const similarity = union ? shared / union : 0;
+        if (!exactText && (shared < 3 || similarity < .8)) continue;
+        expect(similarity).toBeCloseTo(shared >= 3 ? eventDuplicateSimilarity(a, b) : similarity, 12);
+        oracleKeys.add(`${a.id}|${b.id}|${isExactEventDuplicate(a, b)}|${similarity.toFixed(12)}`);
+      }
+    }
+
+    const actualKeys = new Set(actual.map((p) => `${p.leftId}|${p.rightId}|${p.exact}|${p.similarity.toFixed(12)}`));
+    expect(actualKeys.size).toBe(actual.length);
+    expect(actualKeys).toEqual(oracleKeys);
+    expect(actualKeys.has('empty_1|empty_2|false|0.000000000000')).toBe(true);
+    expect(actualKeys.has('short_1|short_2|true|1.000000000000')).toBe(true);
+    expect(actualKeys.has('b8_a|b8_b|false|0.800000000000')).toBe(true);
+    expect([...actualKeys].some((k) => k.includes('short_diff') || k.includes('forgotten_copy') || k.startsWith('b8_a|b7_miss'))).toBe(false);
   });
 });
