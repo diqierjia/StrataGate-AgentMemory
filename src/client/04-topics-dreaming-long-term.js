@@ -863,7 +863,8 @@
       const unassignedTotal = pendingTotal
       const firstSection = topics.flatMap((topic) => topicSections(topic).map((part) => ({ topic, part })))[0]
       const openSection = selectedSection
-      React.useEffect(() => {
+      const useReaderLayoutEffect = (typeof window !== 'undefined' && React.useLayoutEffect) || React.useEffect
+      useReaderLayoutEffect(() => {
         if (typeof window === 'undefined' || typeof ResizeObserver !== 'function') return undefined
         const leaf = leafRef.current
         const track = readerTrackRef.current
