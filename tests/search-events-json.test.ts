@@ -422,4 +422,54 @@ describe('search scope status through the real DSH output boundary', () => {
       failed.mockRestore()
     } finally { await host.close() }
   })
+
+  it('adopts >8 whitespace-padded evidence_refs through DSH memory_assess and memory_record_use', async () => {
+    const host = await harness('ordinary')
+    try {
+      const block = host.memory.listBlocks()[0]!
+      for (let i = 1; i <= 11; i++) {
+        await host.memory.addEvent({
+          id: `extra-sqlite-${i}`,
+          title: `SQLite decision ${i}`,
+          summary: `SQLite multi-hop evidence ${i}.`,
+          sourceBlockId: block.id,
+          sourceMessageIds: [block.l5Raw[0]!.id],
+        })
+      }
+      const outcome = await host.call('memory_search_events', { query: 'SQLite', limit: 20 })
+      expect(outcome.isError).toBe(false)
+      if (outcome.isError) throw outcome.error
+      const batch = outcome.value as unknown as Batch
+      expect(batch.evidenceRefs.length).toBe(12)
+      const paddedRefs = batch.evidenceRefs.map((ref) => `  ${ref}  `)
+      expect(await host.call('memory_assess', {
+        batch_id: batch.batchId,
+        verdict: 'sufficient',
+        evidence_refs: paddedRefs,
+        fit: 'Twelve SQLite events synthesized across turns.',
+        missing: '',
+        next_strategy: 'answer',
+      })).toMatchObject({
+        isError: false,
+        value: {
+          batchId: batch.batchId,
+          verdict: 'sufficient',
+          evidenceRefs: batch.evidenceRefs,
+          rejectedEvidenceRefs: [],
+        },
+      })
+      expect(await host.call('memory_record_use', {
+        batch_id: batch.batchId,
+        evidence_refs: paddedRefs,
+      })).toMatchObject({
+        isError: false,
+        value: {
+          batchId: batch.batchId,
+          incremented: 12,
+          evidenceRefs: batch.evidenceRefs,
+        },
+      })
+      expect(host.runtime.pendingBatchIds(host.session)).toEqual([])
+    } finally { await host.close() }
+  })
 })

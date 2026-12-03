@@ -1,3 +1,4 @@
+import { MAX_ASSESSMENT_EVIDENCE_REFS } from '@diqier/stratagate'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod'
@@ -169,7 +170,7 @@ server.registerTool('memory_assess', {
   inputSchema: {
     batch_id: z.string().startsWith('batch_'),
     verdict: z.enum(['sufficient', 'partial', 'wrong']),
-    evidence_refs: z.array(z.string()).max(8).nullable()
+    evidence_refs: z.array(z.string()).max(MAX_ASSESSMENT_EVIDENCE_REFS).nullable()
       .describe('Evidence refs adopted from this batch. Use [] when none are adopted; null is also accepted as [].'),
     fit: z.string().max(160),
     missing: z.string().max(160),
