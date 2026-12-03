@@ -193,7 +193,7 @@
         h('button', { type: 'button', 'aria-label': '增加' + label, disabled: disabled || !Number.isFinite(current) || current >= max, onClick: () => bump(1) }, '+'))
     }
 
-    function MoreHome({ setView, selected, workspaceTitles, overview = {}, namespace, dataDirectory, updateSettings, savingSettings, usePluginSettings, setSessionMemoryEnabled, setStrataGateStatus, setShortTermStatus, setRetrievalStatus, setSidebarEntry, setDailyEnabled, setDailyInjectionDays }) {
+    function MoreHome({ setView, selected, workspaceTitles, overview = {}, graphSettings, refresh, namespace, dataDirectory, updateSettings, savingSettings, usePluginSettings, setSessionMemoryEnabled, setStrataGateStatus, setShortTermStatus, setRetrievalStatus, setSidebarEntry, setDailyEnabled, setDailyTimeZone, setDailyInjectionDays }) {
       const pluginSettings = usePluginSettings ? usePluginSettings((state) => state) : null
       const settingsWritable = pluginSettings?.writable === true
       const sessionMemoryEnabled = pluginSettings?.value?.sessionMemoryEnabled !== undefined
@@ -266,6 +266,13 @@
         catch (reason) { setSettingError({ key: 'dailyDays', text: '天数保存失败：' + String(reason?.message || reason) }) }
         finally { setSavingKey('') }
       }
+      const changeTimeZone = async (next) => {
+        if (!setDailyTimeZone) return
+        setSavingKey('dailyTimeZone'); setSettingError({ key: '', text: '' })
+        try { if (!await setDailyTimeZone(next)) setSettingError({ key: 'dailyTimeZone', text: '时区未保存，请重试。' }) }
+        catch (reason) { setSettingError({ key: 'dailyTimeZone', text: '时区保存失败：' + String(reason?.message || reason) }) }
+        finally { setSavingKey('') }
+      }
       const copyWorkspace = async () => {
         if (!navigator?.clipboard?.writeText) return
         try { await navigator.clipboard.writeText(namespace || ''); setCopyState('已复制'); setSettingError({ key: '', text: '' }) }
@@ -303,7 +310,7 @@
       ]
       const dataRows = [
         goRow('import', '导入其他 AI 的记忆', '把别的 AI 的历史记忆带进来', 'import'),
-        goRow('settings', '高级设置', '向量检索、精排与记忆配置', 'settings'),
+        goRow('settings', '高级设置', '模型、向量检索、精排与诊断', 'settings'),
         h('li', { key: 'directory', className: 'sg-more-row sg-more-row-path' }, h('div', { className: 'sg-more-path' }, h('span', { className: 'sg-k2' }, '数据目录'), h('span', { className: 'sg-s2 sg-mono sg-path', title: dataDirectory || undefined }, dataDirectory || '当前使用内存存储')),
         h('button', { type: 'button', className: 'sg-quiet-button', disabled: !dataDirectory, onClick: () => void api('storage/open-directory', {}, { method: 'POST' }).catch((reason) => setSettingError({ key: 'directory', text: '打开失败：' + String(reason?.message || reason) })) }, '打开')),
         h('li', { key: 'workspace', className: 'sg-more-row' }, h('div', null, h('span', { className: 'sg-k2' }, '当前工作区'), h('span', { className: 'sg-s2 sg-mono' }, projectName(selected || namespace, workspaceTitles))),
@@ -356,10 +363,21 @@
           onClick: () => void toggle('sessionMemory', setSessionMemoryEnabled, !sessionMemoryEnabled),
         }),
       }
+      const localTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone
+      const dailyTimeZone = pluginSettings?.value?.dailyNotesTimeZone || ''
+      const dailyZones = [...new Set(['Asia/Shanghai', 'Asia/Hong_Kong', 'Asia/Tokyo', 'Asia/Singapore', 'Asia/Kolkata', 'Europe/London', 'Europe/Berlin', 'America/New_York', 'America/Los_Angeles', 'Australia/Sydney', 'UTC', dailyTimeZone].filter(Boolean))]
+      const profileRows = [
+        h('li', { key: 'profileLimit', className: 'sg-more-embed' }, h(ProfileLimitSettings)),
+      ]
       const dailyRows = [
         switchRow({ key: 'daily', title: '写每日笔记', description: '关闭后不再写入，已有笔记保留', checked: pluginSettings?.value?.dailyNotesEnabled !== false, setter: setDailyEnabled }),
         h('li', { key: 'days', className: 'sg-more-row' }, h('div', null, h('span', { className: 'sg-k2' }, '带入天数'), h('span', { className: 'sg-s2' }, '取最近有笔记的日期')),
           SettingStepper({ value: pluginSettings?.value?.dailyNotesInjectionDays ?? 3, unit: ' 天', min: 1, max: 30, disabled: !settingsWritable || savingKey === 'dailyDays', label: '带入新会话的天数', onChange: (next) => void stepDays(next) })),
+        h('li', { key: 'timezone', className: 'sg-more-row' },
+          h('div', null, h('span', { className: 'sg-k2' }, '笔记时区'), rowError('dailyTimeZone', () => setDailyTimeZone?.(dailyTimeZone))),
+          h('select', { className: 'sg-effort-select', style: { maxWidth: '100%', minWidth: 0 }, 'aria-label': '笔记时区', value: dailyTimeZone, disabled: !settingsWritable || savingKey === 'dailyTimeZone' || !setDailyTimeZone, onChange: (event) => void changeTimeZone(event.target.value) },
+            h('option', { value: '' }, '跟随本机（' + localTimeZone + '）'),
+            dailyZones.map((zone) => h('option', { key: zone, value: zone }, zone)))),
       ]
       const longTermRows = [
         h('li', { key: 'agentMemory', className: 'sg-more-row sg-more-switch' },
@@ -376,17 +394,20 @@
             disabled: overview?.settingsWritable === false || savingKey === 'agentMemory' || savingSettings || !updateSettings,
             onClick: () => void toggleAgentMemory(!agentMemoryEnabled),
           })),
+        h('li', { key: 'graph', className: 'sg-more-embed' }, h(GraphSettingsPanel, { state: graphSettings, refresh })),
         ...renderParamRows(longTermParams, longTermChangedKeys),
+        goRow('dreaming', 'Dreaming 记忆整理', '自动整理开关、每日来信与 Token 上限', 'dreaming'),
       ]
       return h(React.Fragment, null,
         h('div', { className: 'sg-pg-head' }, h('h2', null, '更多')),
         h('div', { className: 'sg-more' },
           h('div', { className: 'sg-more-col' },
             group('运行状态', statusRows),
+            group('显示', displayRows),
             group('数据', dataRows),
             group('反馈', feedbackRows)),
           h('div', { className: 'sg-more-col' },
-            group('显示', displayRows),
+            group('常驻画像', profileRows),
             group('会话记忆', sessionRows, h(React.Fragment, null,
               rowError('sessionParams', () => updateSettings({ blockTurnSize: Number(pending.blockTurnSize), blockDecayLambda: Number(pending.blockDecayLambda) })),
               sessionChangedKeys.length ? h('li', { className: 'sg-dirty' },

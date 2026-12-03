@@ -369,19 +369,21 @@ try {
     return { sharedTitleTested: sharedIndices.length >= 2, checkedIndices: sharedIndices, readerScroll }
   })()
   await inspectAndCapture('06-more', '更多')
+  const dreamingEntryBtn = page.locator('button.sg-more-go', { hasText: 'Dreaming 记忆整理' }).first()
+  if (await dreamingEntryBtn.count() > 0) {
+    await dreamingEntryBtn.click()
+    await page.locator('.sg-dreaming-setting').waitFor({ timeout: 10000 })
+    await page.waitForTimeout(300)
+    await inspectAndCapture('06e-dreaming-settings', null)
+    await page.locator('.sg-back').click()
+    await page.locator('.sg-more').waitFor({ timeout: 10000 })
+  }
   const advancedSettingsBtn = page.locator('button.sg-more-go', { hasText: '高级设置' }).first()
   if (await advancedSettingsBtn.count() > 0) {
     await advancedSettingsBtn.click()
     await page.locator('.sg-settings-shell').waitFor({ timeout: 10000 })
     await page.waitForTimeout(300)
     await inspectAndCapture('06b-advanced-settings', null)
-    const organizeTab = page.getByRole('tab', { name: '整理与扩展', exact: true })
-    if (await organizeTab.count() > 0) {
-      await organizeTab.click()
-      await page.locator('.sg-dreaming-setting').waitFor({ timeout: 10000 })
-      await page.waitForTimeout(250)
-      await inspectAndCapture('06c-advanced-organize', null)
-    }
     const diagnosticsTab = page.getByRole('tab', { name: '诊断与数据', exact: true })
     if (await diagnosticsTab.count() > 0) {
       await diagnosticsTab.click()

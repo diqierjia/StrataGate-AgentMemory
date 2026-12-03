@@ -1367,6 +1367,14 @@ window.__ModuleLoader__.load({
       .sg-more-group-head>.sg-setting-switch{flex:0 0 auto}
       .sg-more .sg-profile-group li.sg-more-note{padding:8px 14px;background:var(--sg-sheet);color:var(--sg-muted);font-size:11.5px;line-height:1.5;list-style:none}
       .sg-more .sg-profile-group li.sg-more-note p{margin:0}
+      .sg-more .sg-profile-group li.sg-more-embed .sg-storage-card{border:0;border-radius:0;padding:0;background:transparent}
+      .sg-more .sg-profile-group li.sg-more-embed .sg-stage{padding:0;border:0}
+      .sg-more .sg-profile-group li.sg-more-embed .sg-graph-copy b{font-size:13.5px;font-weight:400}
+      .sg-more .sg-profile-group li.sg-more-embed .sg-storage-button{margin-top:8px}
+      .sg-more .sg-profile-group li.sg-more-embed .sg-profile-limit{border:0;border-radius:0;padding:0;background:transparent}
+      .sg-more .sg-profile-group li.sg-more-embed .sg-profile-limit .sg-display-setting{border:0;padding:0}
+      .sg-more .sg-profile-group li.sg-more-embed .sg-profile-limit .sg-display-setting-title{font-size:13.5px;font-weight:400}
+      .sg-more .sg-profile-group li.sg-more-embed .sg-profile-limit .sg-display-setting-description{font-size:11.5px}
       .sg-more .sg-more-path{min-width:0}
       .sg-more .sg-profile-group li{padding:10px 12px 10px 14px;border-top:1px solid var(--sg-hair)}
       .sg-more .sg-profile-group li:first-child{border-top:0}

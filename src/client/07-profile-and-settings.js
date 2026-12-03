@@ -638,7 +638,6 @@
         workspaceRows.map(([label, value]) => h('div', { key: label, className: 'sg-stage' }, h('span', null, label), h('span', { className: label === '内部空间 ID' ? 'sg-stage-value sg-code' : 'sg-stage-value' }, String(value)))))
       const settingsTabs = [
         ['models', '模型与检索'],
-        ['organize', '整理与扩展'],
         ['diagnostics', '诊断与数据'],
       ]
       return h('div', { className: 'sg-settings-shell' },
@@ -668,16 +667,6 @@
                 h(RetrievalModelSettings, { kind: 'embedding', settings: vectorSettings, writable: retrievalSettingsWritable, onSaved: onRetrievalSettingsSaved })),
               h('div', { className: 'sg-settings-column' },
                 h(RetrievalModelSettings, { kind: 'rerank', settings: vectorSettings, writable: retrievalSettingsWritable, onSaved: onRetrievalSettingsSaved }))))) : null,
-        activeTab === 'organize' ? h(React.Fragment, null,
-          namespace ? h(DreamingPanel, { key: namespace, namespace, active: true, available: true, settings: true, onDirectoryChanged, onOpenDreamingSession }) : null,
-          h('section', { className: 'sg-settings-group sg-settings-install', 'aria-labelledby': 'sg-memory-extensions-title' },
-            h('h3', { id: 'sg-memory-extensions-title', className: 'sg-settings-group-title' }, '记忆扩展与上限'),
-            h('div', { className: 'sg-settings-columns' },
-              h('div', { className: 'sg-settings-column' },
-                h(ProfileLimitSettings),
-                h(DailyNotesSettings, { usePluginSettings, setDailyEnabled, setDailyTimeZone, setDailyInjectionDays, timeZoneOnly: true })),
-              h('div', { className: 'sg-settings-column' },
-                h(GraphSettingsPanel, { state: graphSettings, refresh }))))) : null,
         activeTab === 'diagnostics' ? h(React.Fragment, null,
           h('section', { className: 'sg-settings-group', 'aria-labelledby': 'sg-workspace-settings-title' },
             h('h3', { id: 'sg-workspace-settings-title', className: 'sg-settings-group-title' }, '工作区信息'),
