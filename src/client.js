@@ -1659,7 +1659,15 @@ window.__ModuleLoader__.load({
       .sg-memory .sg-topic-directory .sg-topic-overview-toggle>.sg-directory-number,.sg-memory .sg-topic-directory .sg-topic-overview-toggle>span:nth-child(2){font-size:0}
       .sg-memory .sg-topic-directory .sg-topic-overview-toggle>.sg-directory-number{min-width:0}
       .sg-memory .sg-topic-directory .sg-topic-overview-toggle>.sg-directory-number:before{content:'概要';font:11px var(--sg-sans);color:var(--sg-muted)}
-      .sg-memory .sg-topic-directory .sg-topic-overview-text{margin:4px 0 8px;padding:0;font-size:13px;line-height:1.75;color:var(--sg-subtle)}
+      .sg-memory .sg-topic-directory .sg-topic-overview-text{margin:4px 0 10px;padding:0;font-size:13px;line-height:1.75;color:var(--sg-subtle);white-space:normal}
+      .sg-memory .sg-topic-directory .sg-topic-overview-text+.sg-topic-overview-text{margin-top:10px}
+      .sg-memory .sg-topic-directory .sg-topic-overview-text p{margin:0 0 8px}
+      .sg-memory .sg-topic-directory .sg-topic-overview-text p:last-child{margin-bottom:0}
+      .sg-memory .sg-topic-directory .sg-topic-overview-text strong{color:var(--sg-text);font-weight:650}
+      .sg-memory .sg-topic-directory .sg-topic-overview-text code{padding:1px 4.5px;border-radius:4px;background:color-mix(in srgb,var(--sg-text) 6%,transparent);font:12px/1.4 var(--sg-mono);color:var(--sg-text)}
+      .sg-memory .sg-topic-directory .sg-topic-overview-text .sg-topic-md-subhead{margin:10px 0 4px;color:var(--sg-text);font-weight:650}
+      .sg-memory .sg-topic-directory .sg-topic-overview-text .sg-topic-md-list{margin:4px 0 8px;padding-left:18px;display:grid;gap:3px}
+      .sg-memory .sg-topic-directory .sg-topic-overview-text .sg-topic-md-list:last-child{margin-bottom:0}
       .sg-memory .sg-topic-directory .sg-topic-event-list{border-top:1px solid var(--sg-border)}
       .sg-memory .sg-topic-directory .sg-topic-event{display:grid;grid-template-columns:minmax(3.2em,auto) minmax(0,1fr) auto auto;align-items:baseline;gap:10px;padding:8px 4px;border:0;border-bottom:1px solid var(--sg-hair);border-radius:0;transition:background-color .14s ease}
       .sg-memory .sg-topic-directory .sg-topic-event:hover{background:var(--sg-moss-soft)}
@@ -3941,6 +3949,68 @@ window.__ModuleLoader__.load({
       return title || '未命名主题'
     }
 
+    function renderTopicInline(text) {
+      const parts = []
+      let key = 0
+      for (const segment of String(text || '').split(/(`[^`\n]+`)/g)) {
+        if (/^`[^`\n]+`$/.test(segment)) {
+          parts.push(h('code', { key: key++ }, segment.slice(1, -1)))
+        } else if (segment) {
+          for (const piece of segment.split(/(\*\*[^*\n]+\*\*)/g)) {
+            if (/^\*\*[^*\n]+\*\*$/.test(piece)) {
+              const inner = piece.slice(2, -2).trim()
+              if (inner) parts.push(h('strong', { key: key++ }, inner))
+            } else if (piece) parts.push(piece)
+          }
+        }
+      }
+      return parts
+    }
+
+    function renderTopicProse(text) {
+      const source = String(text || '')
+      if (!source.trim()) return null
+      const blocks = []
+      let list = []
+      let para = []
+      const flushList = () => {
+        if (!list.length) return
+        blocks.push(h('ul', { key: 'ul-' + blocks.length, className: 'sg-topic-md-list' }, list))
+        list = []
+      }
+      const flushPara = () => {
+        if (!para.length) return
+        const children = []
+        para.forEach((line, idx) => {
+          if (idx > 0) children.push(h('br', { key: 'br-' + idx }))
+          children.push(...renderTopicInline(line))
+        })
+        blocks.push(h('p', { key: 'p-' + blocks.length }, children))
+        para = []
+      }
+      for (const raw of source.split(/\r?\n/)) {
+        const trimmed = raw.trim()
+        if (!trimmed) { flushList(); flushPara(); continue }
+        const bullet = trimmed.match(/^(?:[-*•])\s+(.*)$/)
+        if (bullet) {
+          flushPara()
+          list.push(h('li', { key: list.length }, renderTopicInline(bullet[1])))
+          continue
+        }
+        const heading = trimmed.match(/^#{1,4}\s+(.*)$/)
+        if (heading) {
+          flushList(); flushPara()
+          blocks.push(h('p', { key: 'h-' + blocks.length, className: 'sg-topic-md-subhead' }, renderTopicInline(heading[1])))
+          continue
+        }
+        flushList()
+        para.push(trimmed)
+      }
+      flushList()
+      flushPara()
+      return blocks
+    }
+
     function directoryScrollAction(saved, section, namespace, viewName) {
       if (!saved) return 'none'
       if (section !== 'long' || namespace !== saved.namespace) return 'clear'
@@ -4056,7 +4126,7 @@ window.__ModuleLoader__.load({
           // Keep the .0 control for focus, overview state and pagination; CSS
           // hides the "总览" label so the right page reads as prose + dated rows.
           (part.paragraphs || []).length ? h('div', { className: 'sg-topic-overview' }, h('h4', { className: 'sg-topic-overview-heading' }, h('button', { type: 'button', className: 'sg-topic-overview-toggle', 'aria-expanded': overviewOpen, 'aria-controls': regionId + '-overview', onClick: () => setOverviewOpen((current) => !current) }, h('span', { className: 'sg-directory-number' }, sectionNumber + '.0'), h('span', null, '总览'), h('span', { className: 'sg-directory-chevron', 'aria-hidden': 'true' }, '›'))),
-            h(DirectoryFold, { open: overviewOpen, id: regionId + '-overview' }, (part.paragraphs || []).map((paragraph, paragraphIndex) => h('p', { key: paragraphIndex, className: 'sg-topic-overview-text', 'data-overview-paragraph-index': String(paragraphIndex) }, paragraph.text || '暂无总览')))) : null,
+            h(DirectoryFold, { open: overviewOpen, id: regionId + '-overview' }, (part.paragraphs || []).map((paragraph, paragraphIndex) => h('div', { key: paragraphIndex, className: 'sg-topic-overview-text', 'data-overview-paragraph-index': String(paragraphIndex) }, renderTopicProse(paragraph.text || '暂无总览'))))) : null,
           h(TopicEventList, { namespace, revision, topicId, sectionKey: part.uiKey, total: sourceCount, active: active && open, openEvent, numberPrefix: sectionNumber, onDirectoryChanged }),
           h('div', { className: 'sg-leaf-folio', 'aria-hidden': 'true' }, '— 第' + chapterOrdinal(chapter) + '章 · ' + sectionNumber + ' —'))))
     }
@@ -4808,7 +4878,10 @@ window.__ModuleLoader__.load({
                 h('div', { className: 'sg-leaf-head' },
                   h('span', { className: 'sg-leaf-k' }, '1.1 · ' + Number(firstSection.part.sourceEventCount || 0) + ' 条事件'),
                   h('h3', null, firstSection.part.uiTitle)),
-                h('p', { className: 'sg-leaf-sum' }, (firstSection.part.paragraphs || []).map((paragraph) => paragraph.text || '').filter(Boolean).join('\n\n') || '这一节暂时没有概要，点下方按钮或左侧任意小节可翻看原事件。'),
+                h('div', { className: 'sg-leaf-sum' },
+                  (firstSection.part.paragraphs || []).some((paragraph) => paragraph.text && paragraph.text.trim())
+                    ? (firstSection.part.paragraphs || []).map((paragraph, paragraphIndex) => paragraph.text && paragraph.text.trim() ? h('div', { key: paragraphIndex, className: 'sg-topic-overview-text' }, renderTopicProse(paragraph.text)) : null)
+                    : h('p', null, '这一节暂时没有概要，点下方按钮或左侧任意小节可翻看原事件。')),
                 h('div', { className: 'sg-reader-cta-row' },
                   h('button', { type: 'button', className: 'sg-reader-open-btn', onClick: () => setSelectedSection(firstSection.topic.id + ':' + firstSection.part.uiKey) },
                     Number(firstSection.part.sourceEventCount || 0) > 0 ? '翻看本节 ' + Number(firstSection.part.sourceEventCount) + ' 条事件 →' : '打开本节 →')),

@@ -1659,7 +1659,15 @@ window.__ModuleLoader__.load({
       .sg-memory .sg-topic-directory .sg-topic-overview-toggle>.sg-directory-number,.sg-memory .sg-topic-directory .sg-topic-overview-toggle>span:nth-child(2){font-size:0}
       .sg-memory .sg-topic-directory .sg-topic-overview-toggle>.sg-directory-number{min-width:0}
       .sg-memory .sg-topic-directory .sg-topic-overview-toggle>.sg-directory-number:before{content:'概要';font:11px var(--sg-sans);color:var(--sg-muted)}
-      .sg-memory .sg-topic-directory .sg-topic-overview-text{margin:4px 0 8px;padding:0;font-size:13px;line-height:1.75;color:var(--sg-subtle)}
+      .sg-memory .sg-topic-directory .sg-topic-overview-text{margin:4px 0 10px;padding:0;font-size:13px;line-height:1.75;color:var(--sg-subtle);white-space:normal}
+      .sg-memory .sg-topic-directory .sg-topic-overview-text+.sg-topic-overview-text{margin-top:10px}
+      .sg-memory .sg-topic-directory .sg-topic-overview-text p{margin:0 0 8px}
+      .sg-memory .sg-topic-directory .sg-topic-overview-text p:last-child{margin-bottom:0}
+      .sg-memory .sg-topic-directory .sg-topic-overview-text strong{color:var(--sg-text);font-weight:650}
+      .sg-memory .sg-topic-directory .sg-topic-overview-text code{padding:1px 4.5px;border-radius:4px;background:color-mix(in srgb,var(--sg-text) 6%,transparent);font:12px/1.4 var(--sg-mono);color:var(--sg-text)}
+      .sg-memory .sg-topic-directory .sg-topic-overview-text .sg-topic-md-subhead{margin:10px 0 4px;color:var(--sg-text);font-weight:650}
+      .sg-memory .sg-topic-directory .sg-topic-overview-text .sg-topic-md-list{margin:4px 0 8px;padding-left:18px;display:grid;gap:3px}
+      .sg-memory .sg-topic-directory .sg-topic-overview-text .sg-topic-md-list:last-child{margin-bottom:0}
       .sg-memory .sg-topic-directory .sg-topic-event-list{border-top:1px solid var(--sg-border)}
       .sg-memory .sg-topic-directory .sg-topic-event{display:grid;grid-template-columns:minmax(3.2em,auto) minmax(0,1fr) auto auto;align-items:baseline;gap:10px;padding:8px 4px;border:0;border-bottom:1px solid var(--sg-hair);border-radius:0;transition:background-color .14s ease}
       .sg-memory .sg-topic-directory .sg-topic-event:hover{background:var(--sg-moss-soft)}
