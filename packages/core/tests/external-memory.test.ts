@@ -197,4 +197,45 @@ describe('external AI memory import', () => {
     });
     expect(result.addedEvents[0]!.tags).toContain('preference');
   });
+
+  it('stores one isolated source message per imported candidate (preserving narrative) while keeping batch undo intact', async () => {
+    const memory = StrataGate.inMemory({ blockTurnSize: 1 });
+    const payload = JSON.stringify({
+      schemaVersion: 'stratagate.external-memory.v2',
+      sourceType: 'external_ai_memory_export',
+      candidates: [
+        { title: '规则一', summary: '先给结论。', narrative: '详细背景一：讨论方案时先说结论再补细节。' },
+        { title: '规则二', summary: '保留原文。', narrative: '详细背景二：导入记忆的详细说明应保留在各自来源中。' },
+      ],
+    });
+    const job = await memory.createExternalMemoryImportJob(payload);
+    const committed = await memory.commitExternalMemoryImport({
+      text: job.text,
+      importedAt: job.importedAt,
+      baseRevision: memory.storageRevision,
+      candidates: job.candidates,
+      decisions: job.decisions,
+    });
+
+    expect(committed.addedEvents).toHaveLength(2);
+    const sourceBlock = memory.listBlocks().find(({ id }) => id === committed.sourceBlockId)!;
+    expect(sourceBlock.l5Raw).toHaveLength(2);
+
+    const [firstEvent, secondEvent] = committed.addedEvents;
+    expect(firstEvent!.sourceMessageIds).toHaveLength(1);
+    expect(secondEvent!.sourceMessageIds).toHaveLength(1);
+    expect(firstEvent!.sourceMessageIds[0]).not.toBe(secondEvent!.sourceMessageIds[0]);
+
+    const firstMsg = sourceBlock.l5Raw.find(({ id }) => id === firstEvent!.sourceMessageIds[0])!;
+    const secondMsg = sourceBlock.l5Raw.find(({ id }) => id === secondEvent!.sourceMessageIds[0])!;
+    expect(firstMsg.content).toContain('详细背景一：讨论方案时先说结论再补细节。');
+    expect(firstMsg.content).not.toContain('详细背景二');
+    expect(secondMsg.content).toContain('详细背景二：导入记忆的详细说明应保留在各自来源中。');
+    expect(secondMsg.content).not.toContain('详细背景一');
+
+    const undone = await memory.undoExternalMemoryImport(committed.sourceBlockId);
+    expect(undone.removedEventIds).toHaveLength(2);
+    expect(memory.listEvents()).toHaveLength(0);
+    expect(memory.listBlocks().some(({ id }) => id === committed.sourceBlockId)).toBe(false);
+  });
 });

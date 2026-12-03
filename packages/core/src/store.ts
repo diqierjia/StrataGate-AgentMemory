@@ -2417,31 +2417,43 @@ export class StrataGate {
         throw new Error(`External memory preview is stale: expected revision ${options.baseRevision}, found ${this.revision}`);
       }
       const importedAt = toUtc8Iso(options.importedAt);
-      const source = this.createExternalSourceBlock(text, importedAt);
-      const addedEvents: EventCard[] = [];
-      const changedEventIds = new Set<string>();
-      const decisions: ExternalMemoryImportDecision[] = [];
-      for (const [index, item] of options.decisions.entries()) {
+      const planned = options.decisions.map((item, index) => {
         const action = this.normalizeExternalAction(item.action);
         const allowed = new Set(item.matches.map(({ event }) => event.id));
         const targets = [...new Set(item.existingEventIds.filter((id) => allowed.has(id)))];
         const reason = typeof item.reason === 'string' ? item.reason.trim().slice(0, 500) : undefined;
-        let createdEvent: EventCard | undefined;
         const proposed = item.mergedCandidate;
         const original = options.candidates[index]!;
         const candidate = proposed && typeof proposed.title === 'string' && typeof proposed.summary === 'string'
           ? proposed : original;
-        if ((action === 'ADD' || action === 'MERGE' || action === 'SUPERSEDE' || action === 'CONFLICT')
-          && (action === 'ADD' || targets.length > 0)) {
+        const willCreate = (action === 'ADD' || action === 'MERGE' || action === 'SUPERSEDE' || action === 'CONFLICT')
+          && (action === 'ADD' || targets.length > 0);
+        return { index, item, action, targets, reason, original, candidate, willCreate };
+      });
+      const candidateSources = planned
+        .filter(({ willCreate }) => willCreate)
+        .map(({ index, original, candidate }) => ({
+          index,
+          title: candidate.title,
+          content: this.formatExternalCandidateSource(original, candidate),
+        }));
+      const { block: source, messageIdByIndex } = this.createExternalSourceBlock(text, importedAt, candidateSources);
+      const addedEvents: EventCard[] = [];
+      const changedEventIds = new Set<string>();
+      const decisions: ExternalMemoryImportDecision[] = [];
+      for (const { index, item, action, targets, reason, original, candidate, willCreate } of planned) {
+        let createdEvent: EventCard | undefined;
+        if (willCreate) {
           const temporal = {
             ...(candidate.temporal ?? {}),
             ...(action === 'MERGE' || action === 'SUPERSEDE' ? { supersedesEventIds: targets } : {}),
             ...(action === 'CONFLICT' ? { conflictsWithEventIds: targets } : {}),
           };
+          const sourceMessageId = messageIdByIndex.get(index) ?? source.l5Raw[0]!.id;
           createdEvent = this.addEventInMemory({
             ...candidate,
             sourceBlockId: source.id,
-            sourceMessageIds: [source.l5Raw[0]!.id],
+            sourceMessageIds: [sourceMessageId],
             temporal,
           });
           addedEvents.push(createdEvent);
@@ -3654,17 +3666,75 @@ export class StrataGate {
     return job;
   }
 
-  private createExternalSourceBlock(text: string, importedAt: string): MemoryBlock {
+  private formatExternalCandidateSource(
+    original: ExternalMemoryCandidate,
+    candidate: ExternalMemoryCandidate,
+  ): string {
+    const lines = [
+      `标题：${original.title}`,
+      `摘要：${original.summary}`,
+    ];
+    const narrative = (original.narrative ?? candidate.narrative)?.trim();
+    if (narrative && narrative !== original.summary.trim()) {
+      lines.push(`详细上下文：${narrative}`);
+    }
+    const quotes = original.quotes?.length ? original.quotes : candidate.quotes;
+    if (quotes?.length) {
+      lines.push(`原话引用：\n${quotes.map((quote) => `- ${quote}`).join('\n')}`);
+    }
+    const temporal = original.temporal ?? candidate.temporal;
+    if (temporal) {
+      const timeParts = [
+        temporal.happenedStart
+          ? `发生时间：${temporal.happenedStart}${temporal.happenedEnd ? ` ~ ${temporal.happenedEnd}` : ''}`
+          : '',
+        temporal.originalText ? `原始时间表达：${temporal.originalText}` : '',
+        temporal.mentionedAt ? `提及时间：${temporal.mentionedAt}` : '',
+      ].filter(Boolean);
+      if (timeParts.length > 0) lines.push(timeParts.join('；'));
+    }
+    return lines.join('\n');
+  }
+
+  private createExternalSourceBlock(
+    text: string,
+    importedAt: string,
+    candidateSources: ReadonlyArray<{ index: number; title: string; content: string }> = [],
+  ): { block: MemoryBlock; messageIdByIndex: Map<number, string> } {
     const blockId = this.idFactory('blk');
     const threadId = `external-import:${blockId}`;
-    const message: RawMessage = {
-      id: this.idFactory('msg'),
-      role: 'user',
-      content: text,
-      createdAt: importedAt,
-      threadId,
-    };
+    const messageIdByIndex = new Map<number, string>();
+    const messages: RawMessage[] = candidateSources.length > 0
+      ? candidateSources.map((item) => {
+          const message: RawMessage = {
+            id: this.idFactory('msg'),
+            role: 'user',
+            content: item.content,
+            createdAt: importedAt,
+            threadId,
+          };
+          messageIdByIndex.set(item.index, message.id);
+          return message;
+        })
+      : [{
+          id: this.idFactory('msg'),
+          role: 'user',
+          content: text,
+          createdAt: importedAt,
+          threadId,
+        }];
     const firstLine = text.split(/\r?\n/u).map((line) => line.trim()).find(Boolean) ?? 'External AI memory import';
+    const title = candidateSources.length === 1
+      ? candidateSources[0]!.title
+      : candidateSources.length > 1
+        ? `外部记忆导入（${candidateSources.length} 条）：${candidateSources[0]!.title}`
+        : firstLine;
+    const summaryText = candidateSources.length > 0
+      ? candidateSources.map((item) => item.title).join('；')
+      : text.replace(/\s+/gu, ' ').trim();
+    const keypoints = candidateSources.length > 0
+      ? candidateSources.slice(0, 8).map((item) => item.title)
+      : text.split(/\r?\n/u).map((line) => line.trim()).filter(Boolean).slice(0, 8);
     const block: MemoryBlock = {
       id: blockId,
       threadId,
@@ -3672,13 +3742,13 @@ export class StrataGate {
       startTurn: 1,
       endTurn: 1,
       createdAt: importedAt,
-      l0Title: firstLine.slice(0, 80),
+      l0Title: title.slice(0, 80),
       l0Tags: ['external-memory-import'],
-      l1Summary: text.replace(/\s+/gu, ' ').trim().slice(0, 500),
-      l2Keypoints: text.split(/\r?\n/u).map((line) => line.trim()).filter(Boolean).slice(0, 8),
+      l1Summary: summaryText.slice(0, 500),
+      l2Keypoints: keypoints,
       shouldExtract: false,
       processingStatus: 'ready',
-      ...deterministicBlockLayers([message]),
+      ...deterministicBlockLayers(messages),
       pointerCurrentLevel: 5,
       surfaceCurrentLevel: 5,
       pointerAnchorLevel: 5,
@@ -3689,7 +3759,7 @@ export class StrataGate {
     this.blocks.push(block);
     this.indexRawBlock(block);
     this.markRawMessagesForUpsert(block.l5Raw);
-    return block;
+    return { block, messageIdByIndex };
   }
 
   /** Synthetic provenance block for one agent-recorded fact (see recordAgentEvent). */
