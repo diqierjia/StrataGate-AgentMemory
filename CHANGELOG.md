@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.87
+
+- 清理 `README.md` 顶部关于 GitHub 与 Gitee 同步仓库的说明句，使中英文 README 头部排版保持一致。
+
 ## 0.3.86
 
 - 优化长期记忆重复扫描在大库量下的性能（`packages/core/src/event-duplicates.ts`）：在 `scanEventDuplicates` 中引入基于全局词频升序的精确前缀过滤（Prefix Filtering）、长度比剪枝与无临时数组交集计数，在数学上零漏报等价于原 Jaccard ≥ 0.8 规则的同时，避免长期数据积累后因高频项目词退化为近似平方级扫描，并补充 3,000 条高频共词压测及空文本/短文本/汉字二元词/随机语料对照暴力基准的严格等价单测。
