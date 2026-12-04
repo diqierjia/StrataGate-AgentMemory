@@ -538,7 +538,9 @@ export class StrataGateRuntime {
   private blockTurnSize: number
   private blockDecayLambda: number
   private eventDecayLambda: number
+  private agentMemoryEnabledState: boolean
   private agentMemoryRetrievalWeight: number
+  private readonly agentMemoryListeners = new Set<() => void>()
   /** Host-side embedding bridge: every embedding HTTP call lives behind it. */
   private readonly embedding: EmbeddingBridge
   /** Event IDs currently being embedded, so one Event is never billed twice. */
@@ -633,6 +635,7 @@ export class StrataGateRuntime {
     this.blockTurnSize = config.blockTurnSize
     this.blockDecayLambda = config.blockDecayLambda
     this.eventDecayLambda = config.eventDecayLambda ?? DEFAULT_EVENT_DECAY_LAMBDA
+    this.agentMemoryEnabledState = config.agentMemoryEnabled !== false
     this.agentMemoryRetrievalWeight = config.agentMemoryRetrievalWeight ?? 1
     this.embedding = new EmbeddingBridge(config)
     this.disposeAdaptersUpdated = this.models.onAdaptersUpdated(() => this.wakeModelWorkers())
@@ -645,7 +648,12 @@ export class StrataGateRuntime {
   }
 
   get agentMemoryEnabled(): boolean {
-    return this.config.agentMemoryEnabled !== false
+    return this.agentMemoryEnabledState
+  }
+
+  onAgentMemoryAvailabilityChanged(listener: () => void): () => void {
+    this.agentMemoryListeners.add(listener)
+    return () => this.agentMemoryListeners.delete(listener)
   }
 
   /** Keep durable model jobs moving even when no host session emits events. */
@@ -3060,6 +3068,7 @@ export class StrataGateRuntime {
       this.blockTurnSize = metadata.blockTurnSize() ?? this.config.blockTurnSize
       this.blockDecayLambda = metadata.blockDecayLambda() ?? this.config.blockDecayLambda
       this.eventDecayLambda = metadata.eventDecayLambda() ?? this.config.eventDecayLambda ?? DEFAULT_EVENT_DECAY_LAMBDA
+      this.agentMemoryEnabledState = metadata.agentMemoryEnabled() ?? (this.config.agentMemoryEnabled !== false)
       this.agentMemoryRetrievalWeight = metadata.agentMemoryRetrievalWeight() ?? this.config.agentMemoryRetrievalWeight ?? 1
       const savedProfileLimit = Number(this.readRuntimeSetting(PROFILE_LIMIT_SETTING_KEY))
       if (Number.isSafeInteger(savedProfileLimit) && savedProfileLimit >= PROFILE_TOTAL_MAX_LENGTH_MIN && savedProfileLimit <= PROFILE_TOTAL_MAX_LENGTH_MAX) {
@@ -4357,6 +4366,28 @@ export class StrataGateRuntime {
     const update = this.settingsTail.catch(() => {}).then(() => this.applyEventDecayLambda(value))
     this.settingsTail = update.then(() => {}, () => {})
     await update
+    return value
+  }
+
+  /** Runtime-tunable agent-memory toggle; persisted next to the Block/Event knobs. */
+  adminAgentMemoryEnabled(): boolean {
+    return this.agentMemoryEnabledState
+  }
+
+  adminSetAgentMemoryEnabled(value: boolean): boolean {
+    if (typeof value !== 'boolean') {
+      throw new TypeError('agentMemoryEnabled must be a boolean')
+    }
+    this.agentMemoryEnabledState = value
+    try {
+      if (this.config.database !== ':memory:') {
+        const metadata = new DshMetadataStore(this.config.database)
+        try { metadata.setAgentMemoryEnabled(value) } finally { metadata.close() }
+      }
+    } catch (error) {
+      this.onIngestError(error)
+    }
+    for (const listener of this.agentMemoryListeners) listener()
     return value
   }
 

@@ -313,29 +313,38 @@ export function registerMemoryTools(ctx: Context, runtime: StrataGateRuntime): v
     }))
   }
 
-  if (runtime.agentMemoryEnabled) {
-    ctx.tools.register(defineTool({
-      name: 'memory_remember',
-      description: `This tool is provided by the StrataGate plugin. 主动保存一条适合在相关情境中召回的长期记忆（项目事实、决定、经历、纠正或特定情境偏好）。常驻画像字段请用 memory_profile_update；${runtime.dailyNotesEnabled ? '正在推进的工作进展请写入每日笔记（memory_daily_write）。' : '仅当前轮次有效的临时状态不要写入。'}
+  const rememberToolDefinition = defineTool({
+    name: 'memory_remember',
+    description: `This tool is provided by the StrataGate plugin. 主动保存一条适合在相关情境中召回的长期记忆（项目事实、决定、经历、纠正或特定情境偏好）。常驻画像字段请用 memory_profile_update；${runtime.dailyNotesEnabled ? '正在推进的工作进展请写入每日笔记（memory_daily_write）。' : '仅当前轮次有效的临时状态不要写入。'}
 
 每次用一句完整、可独立理解的话记录一个事实（保留必要的项目、时间与范围），不记推测、秘密或凭据。若本条记忆直接更正或替代既有记忆，传入 supersedesEventIds 并在获得用户明确授权后设置 user_authorized=true；同一信息默认只写一处。`,
-      parameters: {
-        content: { type: 'string', required: true, description: 'The fact to remember, stated as one self-contained sentence.' },
-        title: { type: 'string', description: '简短标题（1–200 字符）。写清主体和主要变化或结论，细节放在 content。' },
-        category: { type: 'string', enum: ['preference', 'decision', 'correction', 'fact'] as const },
-        supersedesEventIds: { type: 'array', items: { type: 'string' }, description: 'Optional active Event IDs explicitly replaced by this memory. Requires user_authorized=true.' },
-        user_authorized: { type: 'boolean', description: 'Must be true when supersedesEventIds is provided, confirming explicit user authorization.' },
-        reason: { type: 'string', description: 'Optional brief explanation when replacing existing Events.' },
-      },
-      output: jsonOutput,
-      execute: async (args, exec) => runtime.recordAgentMemory(sessionOf(exec), args.content, args.category, {
-        ...(args.title !== undefined ? { title: args.title } : {}),
-        ...(args.supersedesEventIds !== undefined ? { supersedesEventIds: args.supersedesEventIds } : {}),
-        ...(args.user_authorized !== undefined ? { userAuthorized: args.user_authorized } : {}),
-        ...(args.reason !== undefined ? { reason: args.reason } : {}),
-      }) as never,
-    }))
+    parameters: {
+      content: { type: 'string', required: true, description: 'The fact to remember, stated as one self-contained sentence.' },
+      title: { type: 'string', description: '简短标题（1–200 字符）。写清主体和主要变化或结论，细节放在 content。' },
+      category: { type: 'string', enum: ['preference', 'decision', 'correction', 'fact'] as const },
+      supersedesEventIds: { type: 'array', items: { type: 'string' }, description: 'Optional active Event IDs explicitly replaced by this memory. Requires user_authorized=true.' },
+      user_authorized: { type: 'boolean', description: 'Must be true when supersedesEventIds is provided, confirming explicit user authorization.' },
+      reason: { type: 'string', description: 'Optional brief explanation when replacing existing Events.' },
+    },
+    output: jsonOutput,
+    execute: async (args, exec) => runtime.recordAgentMemory(sessionOf(exec), args.content, args.category, {
+      ...(args.title !== undefined ? { title: args.title } : {}),
+      ...(args.supersedesEventIds !== undefined ? { supersedesEventIds: args.supersedesEventIds } : {}),
+      ...(args.user_authorized !== undefined ? { userAuthorized: args.user_authorized } : {}),
+      ...(args.reason !== undefined ? { reason: args.reason } : {}),
+    }) as never,
+  })
+  let rememberDisposer: (() => void) | undefined
+  const syncAgentMemoryTool = (): void => {
+    if (!runtime.agentMemoryEnabled) {
+      rememberDisposer?.()
+      rememberDisposer = undefined
+    } else if (!rememberDisposer) {
+      rememberDisposer = ctx.tools.register(rememberToolDefinition) ?? (() => {})
+    }
   }
+  syncAgentMemoryTool()
+  runtime.onAgentMemoryAvailabilityChanged?.(syncAgentMemoryTool)
 
   ctx.tools.register(defineTool({
     name: 'memory_update_event',

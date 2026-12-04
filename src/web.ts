@@ -963,6 +963,7 @@ async function overview(runtime: StrataGateRuntime, cachedEntries?: readonly Adm
       blockTurnSize: snapshot.blockTurnSize,
       blockDecayLambda: snapshot.blockDecayLambda,
       eventDecayLambda: snapshot.eventDecayLambda ?? DEFAULT_EVENT_DECAY_LAMBDA,
+      agentMemoryEnabled: runtime.adminAgentMemoryEnabled?.() ?? runtime.agentMemoryEnabled !== false,
       agentMemoryRetrievalWeight: runtime.adminAgentMemoryRetrievalWeight?.() ?? 1,
       blocks: compressedBlockCount,
       openTailMessages: snapshot.openTail.length,
@@ -1007,6 +1008,7 @@ async function overview(runtime: StrataGateRuntime, cachedEntries?: readonly Adm
     readonly: true,
     settingsWritable: true,
     sessionMemoryEnabled: runtime.sessionMemoryEnabled !== false,
+    agentMemoryEnabled: runtime.adminAgentMemoryEnabled?.() ?? runtime.agentMemoryEnabled !== false,
     graphSettings: runtime.adminGraphSettings?.() ?? { enabled: false, paused: false, legacy: false, noticeSeen: true, everEnabled: false },
     // Semantic-recall settings are read back through the same PATCH endpoint
     // that writes them, so the panel never has to guess the effective values.
@@ -1046,6 +1048,7 @@ async function updateSettings(runtime: StrataGateRuntime, url: URL, req: WebRequ
   const rawTurnSize = url.searchParams.get('blockTurnSize')?.trim()
   const rawLambda = url.searchParams.get('blockDecayLambda')?.trim()
   const rawEventLambda = url.searchParams.get('eventDecayLambda')?.trim()
+  const rawAgentEnabled = url.searchParams.get('agentMemoryEnabled')?.trim()
   const rawAgentWeight = url.searchParams.get('agentMemoryRetrievalWeight')?.trim()
   const vectorParams = ['embeddingUrl', 'embeddingKey', 'embeddingModel', 'vectorWeight', 'embeddingMinScore',
     'rerankUrl', 'rerankKey', 'rerankModel'] as const
@@ -1057,12 +1060,14 @@ async function updateSettings(runtime: StrataGateRuntime, url: URL, req: WebRequ
   const body = hasBody ? await jsonBody(req, 'Embedding settings') : {}
   const suppliedVectorParams = vectorParams.filter((name) => Object.hasOwn(body, name))
   const suppliedProfileLimit = Object.hasOwn(body, 'profileMaxLength')
-  if (rawTurnSize === undefined && rawLambda === undefined && rawEventLambda === undefined && rawAgentWeight === undefined && suppliedVectorParams.length === 0 && !suppliedProfileLimit) {
-    throw new AdminHttpError(400, 'blockTurnSize, blockDecayLambda, eventDecayLambda, agentMemoryRetrievalWeight, profileMaxLength, or an embedding setting is required')
+  const suppliedBodyAgentEnabled = Object.hasOwn(body, 'agentMemoryEnabled')
+  if (rawTurnSize === undefined && rawLambda === undefined && rawEventLambda === undefined && rawAgentEnabled === undefined && !suppliedBodyAgentEnabled && rawAgentWeight === undefined && suppliedVectorParams.length === 0 && !suppliedProfileLimit) {
+    throw new AdminHttpError(400, 'blockTurnSize, blockDecayLambda, eventDecayLambda, agentMemoryEnabled, agentMemoryRetrievalWeight, profileMaxLength, or an embedding setting is required')
   }
   let turnSize: number | undefined
   let lambda: number | undefined
   let eventLambda: number | undefined
+  let agentEnabled: boolean | undefined
   let agentWeight: number | undefined
   if (rawTurnSize !== undefined) {
     const value = Number(rawTurnSize)
@@ -1085,6 +1090,16 @@ async function updateSettings(runtime: StrataGateRuntime, url: URL, req: WebRequ
     }
     eventLambda = value
   }
+  if (rawAgentEnabled !== undefined) {
+    if (rawAgentEnabled === 'true' || rawAgentEnabled === '1') agentEnabled = true
+    else if (rawAgentEnabled === 'false' || rawAgentEnabled === '0') agentEnabled = false
+    else throw new AdminHttpError(400, 'agentMemoryEnabled must be a boolean')
+  } else if (suppliedBodyAgentEnabled) {
+    if (typeof body.agentMemoryEnabled !== 'boolean') {
+      throw new AdminHttpError(400, 'agentMemoryEnabled must be a boolean')
+    }
+    agentEnabled = body.agentMemoryEnabled
+  }
   if (rawAgentWeight !== undefined) {
     const value = Number(rawAgentWeight)
     if (rawAgentWeight === '' || !Number.isFinite(value) || value < 0 || value > 5) {
@@ -1092,10 +1107,11 @@ async function updateSettings(runtime: StrataGateRuntime, url: URL, req: WebRequ
     }
     agentWeight = value
   }
-  const result: { blockTurnSize?: number; blockDecayLambda?: number; eventDecayLambda?: number; agentMemoryRetrievalWeight?: number; profileMaxLength?: number; vectorSettings?: Record<string, unknown> } = {}
+  const result: { blockTurnSize?: number; blockDecayLambda?: number; eventDecayLambda?: number; agentMemoryEnabled?: boolean; agentMemoryRetrievalWeight?: number; profileMaxLength?: number; vectorSettings?: Record<string, unknown> } = {}
   if (turnSize !== undefined) result.blockTurnSize = await runtime.adminSetBlockTurnSize(turnSize)
   if (lambda !== undefined) result.blockDecayLambda = await runtime.adminSetBlockDecayLambda(lambda)
   if (eventLambda !== undefined) result.eventDecayLambda = await runtime.adminSetEventDecayLambda(eventLambda)
+  if (agentEnabled !== undefined) result.agentMemoryEnabled = runtime.adminSetAgentMemoryEnabled(agentEnabled)
   if (agentWeight !== undefined) result.agentMemoryRetrievalWeight = runtime.adminSetAgentMemoryRetrievalWeight(agentWeight)
   if (suppliedProfileLimit) {
     const value = body.profileMaxLength

@@ -257,6 +257,21 @@ export class DshMetadataStore {
     this.setSetting('agentMemoryRetrievalWeight', value)
   }
 
+  agentMemoryEnabled(): boolean | null {
+    const row = this.database.prepare("SELECT value FROM stratagate_dsh_settings WHERE key = 'agentMemoryEnabled'")
+      .get() as { value: string } | undefined
+    if (row?.value === 'true' || row?.value === '1') return true
+    if (row?.value === 'false' || row?.value === '0') return false
+    return null
+  }
+
+  setAgentMemoryEnabled(value: boolean): void {
+    if (typeof value !== 'boolean') {
+      throw new TypeError('agentMemoryEnabled must be a boolean')
+    }
+    this.setSettingValue('agentMemoryEnabled', value ? 'true' : 'false')
+  }
+
   lastFeedbackPromptAt(): string | null {
     const row = this.database.prepare("SELECT value FROM stratagate_dsh_settings WHERE key = 'lastFeedbackPromptAt'")
       .get() as { value: string } | undefined

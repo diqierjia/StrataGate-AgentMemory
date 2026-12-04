@@ -1362,6 +1362,19 @@ window.__ModuleLoader__.load({
       .sg-more{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:20px 26px;align-items:start;min-width:0}
       .sg-more-col{display:grid;gap:20px;align-content:start;min-width:0}
       .sg-more .sg-profile-group{min-width:0}
+      .sg-more-group-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:0 0 7px;padding:0 12px 0 2px}
+      .sg-more-group-head h4{margin:0;font-size:12px;font-weight:500;color:var(--sg-muted)}
+      .sg-more-group-head>.sg-setting-switch{flex:0 0 auto}
+      .sg-more .sg-profile-group li.sg-more-note{padding:8px 14px;background:var(--sg-sheet);color:var(--sg-muted);font-size:11.5px;line-height:1.5;list-style:none}
+      .sg-more .sg-profile-group li.sg-more-note p{margin:0}
+      .sg-more .sg-profile-group li.sg-more-embed .sg-storage-card{border:0;border-radius:0;padding:0;background:transparent}
+      .sg-more .sg-profile-group li.sg-more-embed .sg-stage{padding:0;border:0}
+      .sg-more .sg-profile-group li.sg-more-embed .sg-graph-copy b{font-size:13.5px;font-weight:400}
+      .sg-more .sg-profile-group li.sg-more-embed .sg-storage-button{margin-top:8px}
+      .sg-more .sg-profile-group li.sg-more-embed .sg-profile-limit{border:0;border-radius:0;padding:0;background:transparent}
+      .sg-more .sg-profile-group li.sg-more-embed .sg-profile-limit .sg-display-setting{border:0;padding:0}
+      .sg-more .sg-profile-group li.sg-more-embed .sg-profile-limit .sg-display-setting-title{font-size:13.5px;font-weight:400}
+      .sg-more .sg-profile-group li.sg-more-embed .sg-profile-limit .sg-display-setting-description{font-size:11.5px}
       .sg-more .sg-more-path{min-width:0}
       .sg-more .sg-profile-group li{padding:10px 12px 10px 14px;border-top:1px solid var(--sg-hair)}
       .sg-more .sg-profile-group li:first-child{border-top:0}
@@ -1411,7 +1424,10 @@ window.__ModuleLoader__.load({
       .sg-memory .sg-settings-panel .sg-dirty{margin:0 -14px -13px;border-radius:0 0 9px 9px}
       .sg-memory .sg-settings-panel .sg-dirty~*{display:none}
       .sg-memory .sg-storage-card{border-radius:10px;background:var(--sg-page)}
-      .sg-memory .sg-settings-panel .sg-storage-card{border:0;border-radius:0;padding:0 0 12px}
+      .sg-memory .sg-settings-panel .sg-storage-card{border:0;border-radius:0;padding:11px 0;border-top:1px solid var(--sg-hair);background:transparent}
+      .sg-memory .sg-settings-panel .sg-storage-card .sg-stage{padding:0;border:0}
+      .sg-memory .sg-settings-panel .sg-storage-card .sg-graph-copy b{font-size:13px;font-weight:500}
+      .sg-memory .sg-settings-panel .sg-storage-card>.sg-storage-button{margin-top:8px}
       .sg-settings-columns{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;align-items:start;min-width:0}
       .sg-settings-column{display:grid;gap:14px;align-content:start;min-width:0}
       .sg-settings-column>.sg-model-settings,.sg-settings-column>.sg-settings-panel,.sg-settings-column>.sg-storage-card{margin-bottom:0;min-width:0}

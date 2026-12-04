@@ -87,39 +87,94 @@ describe('StrataGate Web client contract', () => {
       ? '事件标题和摘要会发送给向量服务商' : '检索问题和候选事件内容会发送给精排服务商')
   })
 
-  it('renders the six More groups on one page with immediate switches and an engine dirty bar', async () => {
+  it('renders the More groups by memory layer with immediate switches and independent dirty bars', async () => {
     const source = readFileSync(new URL('../src/client.js', import.meta.url), 'utf8')
     expect(source).toContain("group('运行状态'")
     expect(source).toContain("group('数据'")
     expect(source).toContain("group('反馈'")
     expect(source).toContain("group('显示'")
+    expect(source).toContain("group('常驻画像'")
+    expect(source).toContain("group('会话记忆'")
     expect(source).toContain("group('短期记忆'")
-    expect(source).toContain("group('引擎参数'")
+    expect(source).toContain("group('长期记忆'")
+    expect(source).not.toContain("group('引擎参数'")
     const { MoreHome } = loadSupportHelpers([], { document: { hidden: true } })
     const props = {
-      setView: vi.fn(), selected: { blockTurnSize: 6, blockDecayLambda: 0.3, agentMemoryRetrievalWeight: 1, blocks: 12, events: 5, graphNodes: 2, failedJobs: 0, processingJobs: 0 },
+      setView: vi.fn(), selected: { blockTurnSize: 6, blockDecayLambda: 0.3, eventDecayLambda: 0.015, agentMemoryEnabled: true, agentMemoryRetrievalWeight: 1, blocks: 12, events: 5, graphNodes: 2, failedJobs: 0, processingJobs: 0 },
+      graphSettings: { enabled: false, paused: false, noticeSeen: true }, refresh: vi.fn(),
       namespace: 'dsh:project:test', dataDirectory: '/tmp/stratagate', updateSettings: vi.fn(async () => null), savingSettings: false,
       usePluginSettings: (select: any) => select({ writable: true, value: { sessionMemoryEnabled: true, dailyNotesEnabled: true, dailyNotesInjectionDays: 3, showSidebarEntry: true } }),
       setSidebarEntry: vi.fn(async () => true), setStrataGateStatus: vi.fn(async () => true), setShortTermStatus: vi.fn(async () => true),
-      setRetrievalStatus: vi.fn(async () => true), setSessionMemoryEnabled: vi.fn(async () => true), setDailyEnabled: vi.fn(async () => true), setDailyInjectionDays: vi.fn(async () => true),
+      setRetrievalStatus: vi.fn(async () => true), setSessionMemoryEnabled: vi.fn(async () => true), setDailyEnabled: vi.fn(async () => true), setDailyTimeZone: vi.fn(async () => true), setDailyInjectionDays: vi.fn(async () => true),
     }
     const tree = MoreHome(props)
     const rendered = JSON.stringify(tree)
     expect(rendered).toContain('运行状态')
+    expect(rendered).toContain('常驻画像')
     expect(rendered).toContain('会话记忆')
-    expect(rendered).toContain('引擎参数')
+    expect(rendered).toContain('短期记忆')
+    expect(rendered).toContain('长期记忆')
+    expect(rendered).toContain('AI 主动记忆')
+    expect(rendered).toContain('笔记时区')
+    expect(rendered).toContain('Dreaming 记忆整理')
+    expect(rendered).toContain('Event 衰减系数')
+    expect(rendered).toContain('主动检索占比')
     expect(rendered).toContain('带入天数')
     expect(rendered).toContain('高级设置')
-    expect(rendered).toContain('向量检索、精排与记忆配置')
+    expect(rendered).toContain('模型、向量检索、精排与诊断')
     expect(rendered).toContain('sg-stp')
     expect(rendered).toContain('提 Issue')
+    expect(rendered).not.toContain('引擎参数')
+    expect(rendered).toContain('开启后会按轮封块并压缩较早对话')
     expect(rendered).not.toContain('项未保存')
     const switchProps = deepElementProps(tree).filter((value) => value.role === 'switch')
-    expect(switchProps).toHaveLength(5)
+    expect(switchProps).toHaveLength(6)
+    expect(switchProps[3]['aria-label']).toBe('会话记忆')
+    expect(switchProps.some((value) => value['aria-label'] === '压缩较早对话')).toBe(false)
     await switchProps[0].onClick()
     expect(props.setSidebarEntry).toHaveBeenCalledWith(false)
     await switchProps[3].onClick()
     expect(props.setSessionMemoryEnabled).toHaveBeenCalledWith(false)
+    await switchProps[5].onClick()
+    expect(props.updateSettings).toHaveBeenCalledWith({ agentMemoryEnabled: false })
+  })
+
+  it('organizes SettingsPage into two focused technical tabs without duplicating More controls', () => {
+    const { SettingsPage } = loadSupportHelpers([], { document: { hidden: true } })
+    const baseProps = {
+      selected: { blockTurnSize: 6, blockDecayLambda: 0.3, eventDecayLambda: 0.015, agentMemoryEnabled: true, agentMemoryRetrievalWeight: 1, currentTurn: 12, schemaVersion: 14 },
+      workspaceTitles: {},
+      graphSettings: { enabled: false, paused: false, noticeSeen: true },
+      vectorSettings: { embeddingReady: false, rerankReady: false },
+      retrievalSettingsWritable: true,
+      onRetrievalSettingsSaved: vi.fn(),
+      refresh: vi.fn(),
+      namespace: 'dsh:project:test',
+      dataDirectory: '/tmp/stratagate',
+      onBack: vi.fn(),
+      setView: vi.fn(),
+      usePluginSettings: (select: any) => select({ writable: true, value: { sessionMemoryEnabled: true, dailyNotesEnabled: true, dailyNotesInjectionDays: 3 } }),
+      setMemoryModel: vi.fn(async () => true),
+      setEffort: vi.fn(async () => true),
+      resetEffort: vi.fn(async () => true),
+      setDailyEnabled: vi.fn(async () => true),
+      setDailyTimeZone: vi.fn(async () => true),
+      setDailyInjectionDays: vi.fn(async () => true),
+    }
+    const modelsTree = SettingsPage({ ...baseProps, initialTab: 'models' })
+    const modelsRendered = JSON.stringify(modelsTree)
+    expect(modelsRendered).toContain('模型与检索')
+    expect(modelsRendered).toContain('诊断与数据')
+    expect(modelsRendered).not.toContain('整理与扩展')
+    expect(modelsRendered).toContain('记忆处理模型')
+    expect(modelsRendered).toContain('语义检索与精排')
+    expect(modelsRendered).not.toContain('Event 衰减系数')
+
+    const diagnosticsTree = SettingsPage({ ...baseProps, initialTab: 'diagnostics' })
+    const diagnosticsRendered = JSON.stringify(diagnosticsTree)
+    expect(diagnosticsRendered).toContain('工作区信息')
+    expect(diagnosticsRendered).toContain('数据与存储')
+    expect(diagnosticsRendered).toContain('运行与诊断')
   })
 
   it.each([[{}, true], [{ showSidebarEntry: true }, true], [{ showSidebarEntry: false }, false]])('reflects sidebar preference in both display switches', (value, expected) => {
@@ -1681,17 +1736,21 @@ describe('StrataGate Web client contract', () => {
     expect(source).not.toContain('封存时为 L5')
   })
 
-  it('puts the six requested groups on one More page and keeps the older detail views reachable', () => {
+  it('puts the memory-layer groups on one More page and keeps the older detail views reachable', () => {
     const source = readFileSync(new URL('../src/client.js', import.meta.url), 'utf8')
     const moreSource = source.slice(source.indexOf('function MoreHome'), source.indexOf('function DisplayPage'))
-    for (const title of ['运行状态', '数据', '反馈', '显示', '短期记忆', '引擎参数']) expect(moreSource).toContain("group('" + title + "'")
+    for (const title of ['运行状态', '数据', '反馈', '显示', '常驻画像', '会话记忆', '短期记忆', '长期记忆']) expect(moreSource).toContain("group('" + title + "'")
     expect(moreSource).toContain("goRow('import', '导入其他 AI 的记忆'")
-    expect(moreSource).toContain("goRow('settings', '高级设置', '向量检索、精排与记忆配置', 'settings'")
+    expect(moreSource).toContain("goRow('settings', '高级设置', '模型、向量检索、精排与诊断', 'settings'")
+    expect(moreSource).toContain("goRow('dreaming', 'Dreaming 记忆整理'")
     expect(moreSource).toContain("goRow('support', '生成反馈报告'")
     expect(moreSource).toContain("SettingStepper({ value: pluginSettings?.value?.dailyNotesInjectionDays")
-    expect(moreSource).toContain('changedKeys.length + \' 项未保存\'')
-    expect(moreSource).toContain("h('button', { type: 'button', className: 'sg-quiet-button', disabled: savingSettings, onClick: discardEngine }, '放弃')")
-    expect(moreSource).toContain("onClick: () => void saveEngine()")
+    expect(moreSource).toContain('sessionChangedKeys.length + \' 项未保存\'')
+    expect(moreSource).toContain('longTermChangedKeys.length + \' 项未保存\'')
+    expect(moreSource).toContain("h('button', { type: 'button', className: 'sg-quiet-button', disabled: savingSettings, onClick: discardSessionParams }, '放弃')")
+    expect(moreSource).toContain("onClick: () => void saveSessionParams()")
+    expect(moreSource).toContain("h('button', { type: 'button', className: 'sg-quiet-button', disabled: savingSettings, onClick: discardLongTermParams }, '放弃')")
+    expect(moreSource).toContain("onClick: () => void saveLongTermParams()")
     expect(source).toContain('GITHUB_FEEDBACK_ENABLED = true')
     const displaySource = source.slice(source.indexOf('function DisplayPage'), source.indexOf('function redactedJson'))
     expect(displaySource).toContain('控制侧栏入口和聊天界面中的显示信息。设置对所有工作区生效。')
@@ -1700,17 +1759,18 @@ describe('StrataGate Web client contract', () => {
     expect(displaySource).toContain("title: '记忆检索状态'")
     expect(displaySource).toContain('disabled: !showStrataGateStatus')
     const settingsSource = source.slice(source.indexOf('function SettingsPage'), source.indexOf('function MemoryPage'))
-    expect(settingsSource).toContain("['system', '✓', '系统状态'")
+    expect(settingsSource).toContain("['models', '模型与检索']")
+    expect(settingsSource).toContain("['diagnostics', '诊断与数据']")
+    expect(settingsSource).not.toContain("['organize', '整理与扩展']")
     expect(settingsSource).toContain("['audit', '↗', '使用记录'")
     expect(settingsSource).toContain("['raw', '{}', '查看原始数据'")
-    expect(settingsSource).toContain("'安装级设置'")
+    expect(settingsSource).toContain("'记忆处理模型'")
+    expect(settingsSource).toContain("'语义检索与精排'")
     expect(settingsSource).toContain("'数据与存储'")
     expect(settingsSource).toContain("'运行与诊断'")
     expect(settingsSource).toContain("className: 'sg-settings-columns'")
     expect(settingsSource).not.toContain("className: 'sg-pg-tag'")
-    expect(settingsSource).toContain("'宿主配置'")
     expect(settingsSource).toContain("'工作区信息'")
-    expect(settingsSource).toContain("savingSettings ? '保存中…' : '保存'")
     expect(settingsSource).not.toContain("'已保存配置'")
     expect(settingsSource).not.toContain("'有未保存修改'")
     expect(source).toContain('.sg-save-state:after{content:"✓"')
@@ -1748,7 +1808,7 @@ describe('StrataGate Web client contract', () => {
       selected: { schemaVersion: 11, blockTurnSize: 6, blockDecayLambda: 0.3, currentTurn: 8, workspaceName: 'StrataGate' },
       namespace: 'dsh:project:test', dataDirectory, onBack: () => {}, setView: () => {},
       updateSettings: () => Promise.resolve(), savingSettings: false, usePluginSettings: null,
-      setEffort: null, resetEffort: null,
+      setEffort: null, resetEffort: null, initialTab: 'diagnostics',
     })
     const storageButtons = elementProps(tree).filter((props) => props.className === 'sg-storage-button')
     expect(storageButtons).toHaveLength(2)
@@ -2545,15 +2605,10 @@ describe('StrataGate Web client contract', () => {
     expect(source).toContain("goRow('system', '系统状态'")
     expect(source).not.toContain("['responses', '模型响应']")
     expect(source).toContain("type: 'number'")
-    expect(source).toContain("step: 1, label: '每个 Block 的对话轮数'")
-    expect(source).toContain("step: 0.05, label: 'Block 衰减系数 λ'")
-    expect(source).toContain("step: 0.005, label: 'Event 衰减系数 λ'")
+    expect(source).toContain("['blockTurnSize', '每块轮数', '', 1, 30, 1]")
+    expect(source).toContain("['blockDecayLambda', 'Block 衰减系数', '', 0, 0.4, 0.05]")
     expect(source).toContain("['eventDecayLambda', 'Event 衰减系数', '', 0, 0.2, 0.005]")
-    expect(source).toContain('每个 Block 的对话轮数')
-    expect(source).toContain('只影响后续未封存内容。')
-    expect(source).toContain('建议 λ 调整为')
-    expect(source).toContain('采用建议值')
-    expect(source).toContain('越小遗忘越慢，token 消耗越多。')
+    expect(source).toContain("['agentMemoryRetrievalWeight', '主动检索占比', '', 0, 5, 0.05]")
     expect(source).toContain("method: 'PATCH'")
     expect(source).toContain('当前工作区')
     expect(source).toContain("goRow('support', '生成反馈报告'")
