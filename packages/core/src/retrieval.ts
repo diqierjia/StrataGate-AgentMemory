@@ -1,4 +1,5 @@
 export const RETRIEVAL_CONTRACT_VERSION = 7;
+export const MAX_ASSESSMENT_EVIDENCE_REFS = 24;
 
 export const RETRIEVAL_STRATEGIES = [
   'answer',
@@ -46,7 +47,7 @@ export const RETRIEVAL_ASSESSMENT_SCHEMA = {
   additionalProperties: false,
   properties: {
     verdict: { type: 'string', enum: ['sufficient', 'partial', 'wrong'] },
-    evidence_refs: { oneOf: [{ type: 'array', maxItems: 8, items: { type: 'string' } }, { type: 'null' }] },
+    evidence_refs: { oneOf: [{ type: 'array', maxItems: MAX_ASSESSMENT_EVIDENCE_REFS, items: { type: 'string' } }, { type: 'null' }] },
     fit: { type: 'string', maxLength: 160 },
     missing: { type: 'string', maxLength: 160 },
     next_strategy: { type: 'string', enum: RETRIEVAL_STRATEGIES },
@@ -80,7 +81,8 @@ export function normalizeRetrievalAssessment(
   const seen = new Set<string>();
   const requestedRefs = Array.isArray(input.evidence_refs) ? input.evidence_refs : [];
   for (const [inputIndex, value] of requestedRefs.entries()) {
-    if (typeof value !== 'string' || value.length === 0) {
+    const trimmed = typeof value === 'string' ? value.trim() : '';
+    if (typeof value !== 'string' || trimmed.length === 0) {
       rejectedEvidenceRefs.push({
         inputIndex,
         ref: typeof value === 'string' ? value : String(value),
@@ -89,35 +91,35 @@ export function normalizeRetrievalAssessment(
       });
       continue;
     }
-    if (seen.has(value)) {
+    if (seen.has(trimmed)) {
       rejectedEvidenceRefs.push({
         inputIndex,
-        ref: value,
+        ref: trimmed,
         reason: 'duplicate',
         detail: 'This ref was already included earlier in the same assessment.',
       });
       continue;
     }
-    seen.add(value);
-    if (!batchEvidenceRefs.has(value)) {
+    seen.add(trimmed);
+    if (!batchEvidenceRefs.has(trimmed)) {
       rejectedEvidenceRefs.push({
         inputIndex,
-        ref: value,
+        ref: trimmed,
         reason: 'not_in_batch',
         detail: 'This ref was not returned by the selected retrieval batch.',
       });
       continue;
     }
-    if (evidenceRefs.length >= 8) {
+    if (evidenceRefs.length >= MAX_ASSESSMENT_EVIDENCE_REFS) {
       rejectedEvidenceRefs.push({
         inputIndex,
-        ref: value,
+        ref: trimmed,
         reason: 'limit_exceeded',
-        detail: 'At most 8 unique evidence refs can be adopted by one assessment.',
+        detail: `At most ${MAX_ASSESSMENT_EVIDENCE_REFS} unique evidence refs can be adopted by one assessment.`,
       });
       continue;
     }
-    evidenceRefs.push(value);
+    evidenceRefs.push(trimmed);
   }
   const requestedStrategy = normalizeStrategy(input.next_strategy);
   const sufficient = requestedVerdict === 'sufficient' && evidenceRefs.length > 0 && requestedStrategy === 'answer';

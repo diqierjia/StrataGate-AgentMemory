@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { normalizeRetrievalAssessment } from '../src/index.js';
+import { MAX_ASSESSMENT_EVIDENCE_REFS, normalizeRetrievalAssessment } from '../src/index.js';
 
 describe('evidence gate', () => {
   it.each(['wrong', 'partial', 'sufficient'] as const)('normalizes null refs like an empty array for %s without granting sufficiency', (verdict) => {
@@ -53,5 +53,40 @@ describe('evidence gate', () => {
         { inputIndex: 3, ref: '', reason: 'invalid_ref' },
       ],
     });
+  });
+
+  it('trims surrounding whitespace on evidence_refs before batch lookup and deduplication', () => {
+    expect(normalizeRetrievalAssessment({
+      verdict: 'sufficient',
+      evidence_refs: ['  fresh  ', 'fresh', '   '],
+      fit: 'direct evidence',
+      missing: '',
+      next_strategy: 'answer',
+    }, new Set(['fresh']))).toMatchObject({
+      verdict: 'sufficient',
+      evidenceRefs: ['fresh'],
+      rejectedEvidenceRefs: [
+        { inputIndex: 1, ref: 'fresh', reason: 'duplicate' },
+        { inputIndex: 2, ref: '   ', reason: 'invalid_ref' },
+      ],
+    });
+  });
+
+  it('accepts up to MAX_ASSESSMENT_EVIDENCE_REFS (24) valid refs for multi-hop synthesis and rejects overflow', () => {
+    expect(MAX_ASSESSMENT_EVIDENCE_REFS).toBe(24);
+    const refs = Array.from({ length: MAX_ASSESSMENT_EVIDENCE_REFS + 2 }, (_, i) => `event:ev_${i}`);
+    const assessment = normalizeRetrievalAssessment({
+      verdict: 'sufficient',
+      evidence_refs: refs,
+      fit: 'cross-session synthesis',
+      missing: '',
+      next_strategy: 'answer',
+    }, new Set(refs));
+    expect(assessment.verdict).toBe('sufficient');
+    expect(assessment.evidenceRefs).toEqual(refs.slice(0, MAX_ASSESSMENT_EVIDENCE_REFS));
+    expect(assessment.rejectedEvidenceRefs).toMatchObject([
+      { inputIndex: MAX_ASSESSMENT_EVIDENCE_REFS, ref: `event:ev_${MAX_ASSESSMENT_EVIDENCE_REFS}`, reason: 'limit_exceeded' },
+      { inputIndex: MAX_ASSESSMENT_EVIDENCE_REFS + 1, ref: `event:ev_${MAX_ASSESSMENT_EVIDENCE_REFS + 1}`, reason: 'limit_exceeded' },
+    ]);
   });
 });
