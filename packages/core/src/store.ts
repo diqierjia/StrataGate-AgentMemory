@@ -1045,11 +1045,11 @@ export class StrataGate {
   }
 
   async startMemoryDreaming(owner: string, trigger: 'manual' | 'automatic', notes: Record<string, string>,
-    includeAgentEvents = true): Promise<DreamingRun | null> {
+    includeAgentEvents = true, options?: { bypassAutoInterval?: boolean }): Promise<DreamingRun | null> {
     const current = this.topicDirectory.snapshot();
     const now = this.now();
     if (trigger === 'automatic' && (current.dreaming && ['running', 'pausing', 'paused'].includes(current.dreaming.status)
-      || Date.parse(current.lastAutoDreamingAt ?? '') + DREAMING_AUTO_INTERVAL > now.getTime())) return null;
+      || (!options?.bypassAutoInterval && Date.parse(current.lastAutoDreamingAt ?? '') + DREAMING_AUTO_INTERVAL > now.getTime()))) return null;
     const messages = new Set(this.dreamingMessages().map(message => message.id));
     const blocks = this.blocks.filter(block => block.l5Raw.some(message => messages.has(message.id)));
     const events = (includeAgentEvents ? this.listAllEvents() : this.events).filter(event => event.status !== 'forgotten' && event.status !== 'archived');
@@ -2143,6 +2143,50 @@ export class StrataGate {
     return job ? structuredClone(job) : null;
   }
 
+  private buildDeterministicExternalImportDecisions(
+    candidates: readonly ExternalMemoryCandidate[],
+    forceConfirmation: boolean,
+  ): ExternalMemoryPreviewDecision[] {
+    const existingByFingerprint = new Map<string, EventCard>();
+    for (const event of this.listAllEvents()) {
+      if (event.status === 'forgotten' || event.status === 'archived') continue;
+      const fp = externalMemoryFingerprint(event);
+      if (!existingByFingerprint.has(fp)) existingByFingerprint.set(fp, event);
+    }
+    const seenFingerprints = new Set<string>();
+    const decisions: ExternalMemoryPreviewDecision[] = [];
+    for (const candidate of candidates) {
+      const fingerprint = externalMemoryFingerprint(candidate);
+      const exact = existingByFingerprint.get(fingerprint);
+      const duplicateInImport = seenFingerprints.has(fingerprint);
+      seenFingerprints.add(fingerprint);
+      if (exact || duplicateInImport) {
+        decisions.push({
+          candidate: structuredClone(candidate),
+          action: 'IGNORE',
+          existingEventIds: exact ? [exact.id] : [],
+          matches: [],
+          confidence: 1,
+          requiresConfirmation: false,
+          reason: exact ? '与现有记忆完全重复' : '与本批次中的候选完全重复',
+        });
+      } else {
+        decisions.push({
+          candidate: structuredClone(candidate),
+          action: 'ADD',
+          existingEventIds: [],
+          matches: [],
+          confidence: 1,
+          requiresConfirmation: forceConfirmation,
+          reason: forceConfirmation
+            ? '由兜底模型恢复，请确认是否导入'
+            : '将直接导入，语义相似去重与归类将由 Dreaming 完成',
+        });
+      }
+    }
+    return decisions;
+  }
+
   async createExternalMemoryImportJob(text: string): Promise<ExternalMemoryImportJob> {
     const normalized = text.trim();
     if (!normalized) throw new TypeError('External memory text must not be empty');
@@ -2154,14 +2198,15 @@ export class StrataGate {
     } catch (error) {
       parseError = errorMessage(error).slice(0, 2_000);
     }
+    const decisions = parseError ? [] : this.buildDeterministicExternalImportDecisions(candidates, false);
     const job: ExternalMemoryImportJob = {
       id: `import_${crypto.randomUUID()}`,
       text: normalized,
       importedAt: now,
-      status: parseError ? 'extracting' : candidates.length > 0 ? 'processing' : 'ready',
+      status: parseError ? 'extracting' : 'ready',
       candidates: structuredClone(candidates),
-      decisions: [],
-      processedCount: 0,
+      decisions: structuredClone(decisions),
+      processedCount: parseError ? 0 : decisions.length,
       totalCount: candidates.length,
       recoveredFromInvalidJson: false,
       parseError,
@@ -2185,12 +2230,17 @@ export class StrataGate {
     return this.commitMutation(() => {
       const job = this.requireExternalMemoryImportJob(jobId);
       if (job.status !== 'extracting') return structuredClone(job);
+      const decisions = this.buildDeterministicExternalImportDecisions(candidates, true);
       job.candidates = structuredClone(candidates);
-      job.decisions = [];
-      job.processedCount = 0;
+      job.decisions = structuredClone(decisions);
+      job.processedCount = decisions.length;
       job.totalCount = candidates.length;
       job.recoveredFromInvalidJson = true;
-      job.status = candidates.length > 0 ? 'processing' : 'failed';
+      job.status = candidates.length === 0
+        ? 'failed'
+        : decisions.some(({ requiresConfirmation }) => requiresConfirmation)
+          ? 'awaiting_confirmation'
+          : 'ready';
       job.lastError = candidates.length > 0 ? null : '模型未能从不合格内容中恢复出任何候选记忆';
       job.updatedAt = toUtc8Iso(this.now());
       return structuredClone(job);
@@ -2223,7 +2273,7 @@ export class StrataGate {
 
   async prepareNextExternalMemoryImport(
     jobId: string,
-    topK = 5,
+    _topK = 5,
   ): Promise<ExternalMemoryImportWorkItem | null> {
     const current = this.requireExternalMemoryImportJob(jobId);
     if (current.status !== 'processing') return null;
@@ -2237,26 +2287,28 @@ export class StrataGate {
       && event.status !== 'archived'
       && externalMemoryFingerprint(event) === fingerprint);
     const duplicateInImport = priorFingerprints.has(fingerprint);
-    const query = `${candidate.title} ${candidate.summary} ${(candidate.tags ?? []).join(' ')}`.trim();
-    const matches = await this.searchEvents(query, {
-      limit: Math.max(1, Math.min(20, Math.floor(topK))),
-      trackRetrieval: false,
-    });
-    const deterministicDecision: ExternalMemoryDecision | undefined = exact || duplicateInImport
+    const deterministicDecision: ExternalMemoryDecision = exact || duplicateInImport
       ? {
           action: 'IGNORE',
           existingEventIds: exact ? [exact.id] : [],
           reason: exact ? '与现有记忆完全重复' : '与本批次中的候选完全重复',
           confidence: 1,
         }
-      : undefined;
+      : {
+          action: 'ADD',
+          existingEventIds: [],
+          reason: current.recoveredFromInvalidJson
+            ? '由兜底模型恢复，请确认是否导入'
+            : '将直接导入，语义相似去重与归类将由 Dreaming 完成',
+          confidence: 1,
+        };
     return {
       jobId: current.id,
       index,
       candidate: structuredClone(candidate),
-      matches: structuredClone(matches),
-      forceConfirmation: current.recoveredFromInvalidJson,
-      ...(deterministicDecision ? { deterministicDecision } : {}),
+      matches: [],
+      forceConfirmation: current.recoveredFromInvalidJson && !(exact || duplicateInImport),
+      deterministicDecision,
     };
   }
 
@@ -2303,7 +2355,15 @@ export class StrataGate {
     return this.commitMutation(() => {
       const job = this.requireExternalMemoryImportJob(jobId);
       if (job.status !== 'failed') return structuredClone(job);
-      job.status = job.candidates.length === 0 && job.parseError ? 'extracting' : 'processing';
+      if (job.candidates.length === 0 && job.parseError) {
+        job.status = 'extracting';
+      } else if (job.processedCount >= job.totalCount && job.decisions.length === job.candidates.length) {
+        job.status = job.decisions.some(({ requiresConfirmation }) => requiresConfirmation)
+          ? 'awaiting_confirmation'
+          : 'ready';
+      } else {
+        job.status = 'processing';
+      }
       job.lastError = null;
       job.updatedAt = toUtc8Iso(this.now());
       return structuredClone(job);
@@ -2357,31 +2417,43 @@ export class StrataGate {
         throw new Error(`External memory preview is stale: expected revision ${options.baseRevision}, found ${this.revision}`);
       }
       const importedAt = toUtc8Iso(options.importedAt);
-      const source = this.createExternalSourceBlock(text, importedAt);
-      const addedEvents: EventCard[] = [];
-      const changedEventIds = new Set<string>();
-      const decisions: ExternalMemoryImportDecision[] = [];
-      for (const [index, item] of options.decisions.entries()) {
+      const planned = options.decisions.map((item, index) => {
         const action = this.normalizeExternalAction(item.action);
         const allowed = new Set(item.matches.map(({ event }) => event.id));
         const targets = [...new Set(item.existingEventIds.filter((id) => allowed.has(id)))];
         const reason = typeof item.reason === 'string' ? item.reason.trim().slice(0, 500) : undefined;
-        let createdEvent: EventCard | undefined;
         const proposed = item.mergedCandidate;
         const original = options.candidates[index]!;
         const candidate = proposed && typeof proposed.title === 'string' && typeof proposed.summary === 'string'
           ? proposed : original;
-        if ((action === 'ADD' || action === 'MERGE' || action === 'SUPERSEDE' || action === 'CONFLICT')
-          && (action === 'ADD' || targets.length > 0)) {
+        const willCreate = (action === 'ADD' || action === 'MERGE' || action === 'SUPERSEDE' || action === 'CONFLICT')
+          && (action === 'ADD' || targets.length > 0);
+        return { index, item, action, targets, reason, original, candidate, willCreate };
+      });
+      const candidateSources = planned
+        .filter(({ willCreate }) => willCreate)
+        .map(({ index, original, candidate }) => ({
+          index,
+          title: candidate.title,
+          content: this.formatExternalCandidateSource(original, candidate),
+        }));
+      const { block: source, messageIdByIndex } = this.createExternalSourceBlock(text, importedAt, candidateSources);
+      const addedEvents: EventCard[] = [];
+      const changedEventIds = new Set<string>();
+      const decisions: ExternalMemoryImportDecision[] = [];
+      for (const { index, item, action, targets, reason, original, candidate, willCreate } of planned) {
+        let createdEvent: EventCard | undefined;
+        if (willCreate) {
           const temporal = {
             ...(candidate.temporal ?? {}),
             ...(action === 'MERGE' || action === 'SUPERSEDE' ? { supersedesEventIds: targets } : {}),
             ...(action === 'CONFLICT' ? { conflictsWithEventIds: targets } : {}),
           };
+          const sourceMessageId = messageIdByIndex.get(index) ?? source.l5Raw[0]!.id;
           createdEvent = this.addEventInMemory({
             ...candidate,
             sourceBlockId: source.id,
-            sourceMessageIds: [source.l5Raw[0]!.id],
+            sourceMessageIds: [sourceMessageId],
             temporal,
           });
           addedEvents.push(createdEvent);
@@ -3594,17 +3666,75 @@ export class StrataGate {
     return job;
   }
 
-  private createExternalSourceBlock(text: string, importedAt: string): MemoryBlock {
+  private formatExternalCandidateSource(
+    original: ExternalMemoryCandidate,
+    candidate: ExternalMemoryCandidate,
+  ): string {
+    const lines = [
+      `标题：${original.title}`,
+      `摘要：${original.summary}`,
+    ];
+    const narrative = (original.narrative ?? candidate.narrative)?.trim();
+    if (narrative && narrative !== original.summary.trim()) {
+      lines.push(`详细上下文：${narrative}`);
+    }
+    const quotes = original.quotes?.length ? original.quotes : candidate.quotes;
+    if (quotes?.length) {
+      lines.push(`原话引用：\n${quotes.map((quote) => `- ${quote}`).join('\n')}`);
+    }
+    const temporal = original.temporal ?? candidate.temporal;
+    if (temporal) {
+      const timeParts = [
+        temporal.happenedStart
+          ? `发生时间：${temporal.happenedStart}${temporal.happenedEnd ? ` ~ ${temporal.happenedEnd}` : ''}`
+          : '',
+        temporal.originalText ? `原始时间表达：${temporal.originalText}` : '',
+        temporal.mentionedAt ? `提及时间：${temporal.mentionedAt}` : '',
+      ].filter(Boolean);
+      if (timeParts.length > 0) lines.push(timeParts.join('；'));
+    }
+    return lines.join('\n');
+  }
+
+  private createExternalSourceBlock(
+    text: string,
+    importedAt: string,
+    candidateSources: ReadonlyArray<{ index: number; title: string; content: string }> = [],
+  ): { block: MemoryBlock; messageIdByIndex: Map<number, string> } {
     const blockId = this.idFactory('blk');
     const threadId = `external-import:${blockId}`;
-    const message: RawMessage = {
-      id: this.idFactory('msg'),
-      role: 'user',
-      content: text,
-      createdAt: importedAt,
-      threadId,
-    };
+    const messageIdByIndex = new Map<number, string>();
+    const messages: RawMessage[] = candidateSources.length > 0
+      ? candidateSources.map((item) => {
+          const message: RawMessage = {
+            id: this.idFactory('msg'),
+            role: 'user',
+            content: item.content,
+            createdAt: importedAt,
+            threadId,
+          };
+          messageIdByIndex.set(item.index, message.id);
+          return message;
+        })
+      : [{
+          id: this.idFactory('msg'),
+          role: 'user',
+          content: text,
+          createdAt: importedAt,
+          threadId,
+        }];
     const firstLine = text.split(/\r?\n/u).map((line) => line.trim()).find(Boolean) ?? 'External AI memory import';
+    const title = candidateSources.length === 1
+      ? candidateSources[0]!.title
+      : candidateSources.length > 1
+        ? `外部记忆导入（${candidateSources.length} 条）：${candidateSources[0]!.title}`
+        : firstLine;
+    const summaryText = candidateSources.length > 0
+      ? candidateSources.map((item) => item.title).join('；')
+      : text.replace(/\s+/gu, ' ').trim();
+    const keypoints = candidateSources.length > 0
+      ? candidateSources.slice(0, 8).map((item) => item.title)
+      : text.split(/\r?\n/u).map((line) => line.trim()).filter(Boolean).slice(0, 8);
     const block: MemoryBlock = {
       id: blockId,
       threadId,
@@ -3612,13 +3742,13 @@ export class StrataGate {
       startTurn: 1,
       endTurn: 1,
       createdAt: importedAt,
-      l0Title: firstLine.slice(0, 80),
+      l0Title: title.slice(0, 80),
       l0Tags: ['external-memory-import'],
-      l1Summary: text.replace(/\s+/gu, ' ').trim().slice(0, 500),
-      l2Keypoints: text.split(/\r?\n/u).map((line) => line.trim()).filter(Boolean).slice(0, 8),
+      l1Summary: summaryText.slice(0, 500),
+      l2Keypoints: keypoints,
       shouldExtract: false,
       processingStatus: 'ready',
-      ...deterministicBlockLayers([message]),
+      ...deterministicBlockLayers(messages),
       pointerCurrentLevel: 5,
       surfaceCurrentLevel: 5,
       pointerAnchorLevel: 5,
@@ -3629,7 +3759,7 @@ export class StrataGate {
     this.blocks.push(block);
     this.indexRawBlock(block);
     this.markRawMessagesForUpsert(block.l5Raw);
-    return block;
+    return { block, messageIdByIndex };
   }
 
   /** Synthetic provenance block for one agent-recorded fact (see recordAgentEvent). */

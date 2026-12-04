@@ -23,6 +23,9 @@
       const [error, setError] = React.useState('')
       const [connectionError, setConnectionError] = React.useState('')
       const [restoring, setRestoring] = React.useState(true)
+      const [dreamingBusy, setDreamingBusy] = React.useState(false)
+      const [dreamingStarted, setDreamingStarted] = React.useState(false)
+      const [dreamingError, setDreamingError] = React.useState('')
       const lifecycle = React.useRef(null)
       React.useEffect(() => {
         let active = true; let restoreTimer
@@ -106,7 +109,7 @@
       }
       const analyze = () => {
         if (!text.trim() || busy || restoring || (job && job.status !== 'failed')) return
-        setResult(null); setJob(null); setChoices({})
+        setResult(null); setJob(null); setChoices({}); setDreamingStarted(false); setDreamingError('')
         return mutate({ operation: 'preview', text }, setJob, draft)
       }
       const commit = () => {
@@ -115,7 +118,19 @@
           ? [{ index, action: choices[index] || decision.action || 'IGNORE' }]
           : [])
         if (draft.text.trim() === job.text) draft.jobId = job.jobId
+        setDreamingStarted(false); setDreamingError('')
         return mutate({ operation: 'commit', jobId: job.jobId, choices: requestedChoices }, (next) => { clearCommittedDraft(next); setResult(next); setJob(next); return refresh() })
+      }
+      const startDreamingNow = () => {
+        if (dreamingBusy || busy || !namespace) return
+        setDreamingBusy(true); setDreamingError('')
+        return api('dreaming', {}, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ namespace, action: 'start' }),
+        }).then(() => { setDreamingStarted(true); return refresh() })
+          .catch((reason) => setDreamingError(String(reason?.message || reason)))
+          .finally(() => setDreamingBusy(false))
       }
       const retry = () => {
         if (!job?.jobId || busy) return
@@ -127,13 +142,15 @@
       }
       const undo = () => {
         if (!result?.sourceBlockId || busy) return
-        return mutate({ operation: 'undo', sourceBlockId: result.sourceBlockId }, () => { setResult(null); setJob(null); return refresh() })
+        return mutate({ operation: 'undo', sourceBlockId: result.sourceBlockId }, () => { setResult(null); setJob(null); setDreamingStarted(false); setDreamingError(''); return refresh() })
       }
-      const reset = () => { setResult(null); setJob(null); setChoices({}); setError('') }
-      const actionLabel = { ADD: '新增', MERGE: '合并', SUPERSEDE: '取代旧记忆', CONFLICT: '保留并标记冲突', IGNORE: '忽略' }
+      const reset = () => { setResult(null); setJob(null); setChoices({}); setError(''); setDreamingStarted(false); setDreamingError('') }
+      const actionLabel = { ADD: '新增', MERGE: '合并', SUPERSEDE: '取代旧记忆', CONFLICT: '保留并标记冲突', IGNORE: '跳过' }
       const running = job && ['extracting', 'processing'].includes(job.status)
       const reviewable = job && ['ready', 'awaiting_confirmation'].includes(job.status)
       const emptyJob = reviewable && Number(job.totalCount || 0) === 0
+      const addCount = (job?.decisions || []).filter((decision) => decision.action !== 'IGNORE').length
+      const skipCount = (job?.decisions || []).filter((decision) => decision.action === 'IGNORE').length
       const percent = !job ? 0 : job.status === 'extracting' ? 5 : job.totalCount ? Math.round(job.processedCount / job.totalCount * 100) : 100
       return h('div', { className: 'sg-import-overlay', role: 'presentation', onMouseDown: (event) => { if (event.target === event.currentTarget) onBack() } },
         h('section', { className: 'sg-import-dialog', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'sg-import-title' },
@@ -151,13 +168,13 @@
             h('div', { className: 'sg-import-hint', style: { marginTop: '8px' } }, job.status === 'extracting' ? '原 JSON 不合格，正在使用模型兜底。可以关闭页面，任务会继续。' : '已完成 ' + job.processedCount + '/' + job.totalCount + '，正在判断第 ' + Math.min(job.processedCount + 1, job.totalCount) + ' 条；可以关闭页面，稍后重新打开查看。')) : null,
           reviewable ? h('div', { className: 'sg-import-step' },
             h('div', { className: 'sg-import-step-head' }, h('span', { className: 'sg-import-step-num' }, '3'), h('span', { className: 'sg-import-step-title' }, '导入预览')),
-            h('div', { className: 'sg-import-hint' }, emptyJob ? '没有发现可导入的长期记忆。' : job.recoveredFromInvalidJson ? '这些候选由兜底模型恢复，全部需要人工确认。' : '高置信度结果自动采用；低置信度结果请人工选择处理方式。'),
+            h('div', { className: 'sg-import-hint' }, emptyJob ? '没有发现可导入的长期记忆。' : job.recoveredFromInvalidJson ? '这些候选由兜底模型恢复，请逐条确认是否导入；完全重复项已自动跳过。' : '共 ' + job.totalCount + ' 条候选：将新增 ' + addCount + ' 条，自动跳过 ' + skipCount + ' 条完全重复；语义相似去重与目录归类将在导入后交给 Dreaming 完成。'),
             h('div', { className: 'sg-import-preview' }, (job.decisions || []).map((decision, index) => h('div', { key: index, className: 'sg-import-preview-item' },
               h('div', { className: 'sg-import-preview-title' }, decision.candidate?.title || '未命名记忆'),
               h('div', { className: 'sg-import-preview-content' }, h('strong', null, '新记忆：'), h('span', null, decision.candidate?.summary || '无内容'), decision.candidate?.narrative ? h('div', null, decision.candidate.narrative) : null),
               decision.mergedCandidate ? h('div', { className: 'sg-import-preview-content' }, h('strong', null, '合并后：'), h('span', null, decision.mergedCandidate.title + '：' + decision.mergedCandidate.summary)) : null,
               decision.existingEventIds?.length && decision.matches?.length ? h('div', { className: 'sg-import-preview-content' }, h('strong', null, '受影响的旧记忆：'), decision.matches.filter((match) => decision.existingEventIds.includes(match.event.id)).map((match) => h('div', { key: match.event.id }, match.event.title + '：' + match.event.summary))) : null,
-              h('div', { className: 'sg-import-preview-meta' }, h('span', null, actionLabel[decision.action] || decision.action), h('span', null, '置信度 ' + Math.round(Number(decision.confidence || 0) * 100) + '%'), decision.existingEventIds?.length ? h('span', null, '关联 ' + decision.existingEventIds.length + ' 条') : null),
+              h('div', { className: 'sg-import-preview-meta' }, h('span', null, actionLabel[decision.action] || decision.action), decision.existingEventIds?.length ? h('span', null, '关联 ' + decision.existingEventIds.length + ' 条') : null),
               decision.reason ? h('div', { className: 'sg-import-preview-reason' }, decision.reason) : null,
               decision.requiresConfirmation ? h('label', { className: 'sg-import-review' }, h('span', null, '人工选择'), h('select', { value: choices[index] || decision.action, onChange: (event) => setChoices((current) => ({ ...current, [index]: event.target.value })) },
                 (decision.existingEventIds?.length ? ['ADD', 'MERGE', 'SUPERSEDE', 'CONFLICT', 'IGNORE'] : ['ADD', 'IGNORE']).map((action) => h('option', { key: action, value: action }, actionLabel[action])))) : null,
@@ -165,7 +182,17 @@
           job?.status === 'failed' ? h('div', { className: 'sg-import-error' }, '任务失败：' + (job.lastError || '未知错误')) : null,
           connectionError ? h('div', { className: 'sg-import-hint' }, connectionError) : null,
           error ? h('div', { className: 'sg-import-error' }, error) : null,
-          result ? h('div', { className: 'sg-import-result' }, '导入完成：新增 ' + Number(result.importedCount || 0) + ' 条记忆。可立即撤销本批次。') : null,
+          result ? h('div', { className: 'sg-import-result' },
+            h('div', null, '导入完成：新增 ' + Number(result.importedCount || 0) + ' 条记忆。' + (Number(result.importedCount || 0) > 0
+              ? (result.dreaming?.started || dreamingStarted
+                ? '已自动启动 Dreaming 在后台整理去重与归类。'
+                : (result.dreaming?.reason ? result.dreaming.reason + '，' : '') + '记忆已安全入库并立即可搜。')
+              : '可立即撤销本批次。')),
+            Number(result.importedCount || 0) > 0 && !(result.dreaming?.started || dreamingStarted)
+              ? h('div', { style: { marginTop: '8px', display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' } },
+                h('button', { type: 'button', className: 'sg-import-cancel', disabled: dreamingBusy || busy, onClick: startDreamingNow }, dreamingBusy ? '正在启动 Dreaming…' : '用 Dreaming 整理去重'),
+                dreamingError ? h('span', { className: 'sg-import-error', style: { margin: 0 } }, dreamingError) : null)
+              : null) : null,
           h('footer', { className: 'sg-import-dialog-foot' },
             result ? h('button', { type: 'button', className: 'sg-import-cancel', disabled: busy, onClick: undo }, busy ? '正在撤销…' : '撤销本次导入') : h('button', { type: 'button', className: 'sg-import-cancel', onClick: onBack }, running ? '关闭，后台继续' : '关闭'),
             !job && !result && text ? h('button', { type: 'button', className: 'sg-import-cancel', disabled: restoring || busy, onClick: () => { setText(''); setError('') } }, '放弃草稿') : null,
@@ -299,14 +326,12 @@
           header.control || null)
           : h('h4', null, title),
         h('ul', null, rows, extra))
-      const duplicates = Number(selected?.duplicateRepair?.needsReview || 0)
       const failed = Number(selected?.failedJobs || 0)
       const processing = Number(selected?.processingJobs || 0)
       const statusRows = [
         h('li', { key: 'kpi', className: 'sg-more-kpi' }, h('div', null,
           ['blocks', 'events', 'graphNodes'].map((key, index) => h('div', { key }, h('b', null, String(Number(selected?.[key] || 0))), h('span', null, ['记忆块', '事件', '图谱节点'][index]))))),
         goRow('system', '系统状态', failed ? failed + ' 个任务需要重试' : processing ? processing + ' 个任务进行中' : '运行正常', 'system'),
-        goRow('duplicates', '重复记忆', duplicates ? duplicates + ' 组等你确认' : '没有需要确认的分组', 'duplicates'),
       ]
       const dataRows = [
         goRow('import', '导入其他 AI 的记忆', '把别的 AI 的历史记忆带进来', 'import'),

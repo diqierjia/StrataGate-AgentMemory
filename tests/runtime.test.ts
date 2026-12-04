@@ -650,25 +650,30 @@ describe('DSH runtime ingestion', () => {
     }
   })
 
-  it('commits an external-memory decision after revisions change during the model call without rerunning it', async () => {
+  it('completes malformed external-memory recovery after revisions change during the model call without rerunning it', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'stratagate-import-conflict-'))
     const database = join(directory, 'memory.db')
-    let releaseDecision!: (decision: { action: 'ADD'; confidence: number }) => void
-    let markDeciderStarted!: () => void
-    const decisionPending = new Promise<{ action: 'ADD'; confidence: number }>((resolve) => {
-      releaseDecision = resolve
+    let releaseExtraction!: (result: { candidates: Array<{ title: string; summary: string }> }) => void
+    let markExtractorStarted!: () => void
+    const extractionPending = new Promise<{ candidates: Array<{ title: string; summary: string }> }>((resolve) => {
+      releaseExtraction = resolve
     })
-    const deciderStarted = new Promise<void>((resolve) => {
-      markDeciderStarted = resolve
+    const extractorStarted = new Promise<void>((resolve) => {
+      markExtractorStarted = resolve
     })
+    let extractorCalls = 0
     let deciderCalls = 0
     const models = {
       ...fakeModels,
       runDetached: async <T>(_sessionId: string, operation: () => Promise<T>): Promise<T> => operation(),
+      externalMemoryExtractor: async () => {
+        extractorCalls += 1
+        markExtractorStarted()
+        return extractionPending
+      },
       externalMemoryDecider: async () => {
         deciderCalls += 1
-        markDeciderStarted()
-        return decisionPending
+        return { action: 'ADD' as const, confidence: 0.99 }
       },
     } as unknown as DshModelBridge
     const runtime = new StrataGateRuntime({
@@ -678,13 +683,10 @@ describe('DSH runtime ingestion', () => {
     try {
       const memory = await (runtime as unknown as { space: (value: Session) => Promise<StrataGate> }).space(session)
       const namespace = runtime.namespaceFor(session)
-      const job = await memory.createExternalMemoryImportJob(JSON.stringify({
-        schemaVersion: 'stratagate.external-memory.v2', sourceType: 'external_ai_memory_export',
-        candidates: [{ title: '模型等待期间发生写入', summary: '后台任务应复用已经得到的判断。' }],
-      }))
+      const job = await memory.createExternalMemoryImportJob('{broken json')
       ;(runtime as unknown as { scheduleExternalMemoryImport: (key: string, id: string) => void })
         .scheduleExternalMemoryImport(namespace, job.id)
-      await deciderStarted
+      await extractorStarted
 
       const storage = new SqliteStorage({ filename: database })
       try {
@@ -696,13 +698,14 @@ describe('DSH runtime ingestion', () => {
       } finally {
         await storage.close()
       }
-      releaseDecision({ action: 'ADD', confidence: 0.99 })
+      releaseExtraction({ candidates: [{ title: '模型等待期间发生写入', summary: '后台任务应复用已经得到的恢复结果。' }] })
 
       await vi.waitFor(async () => {
         const status = await runtime.adminExternalMemoryStatus(namespace, job.id) as { status: string }
-        expect(status.status).toBe('ready')
+        expect(status.status).toBe('awaiting_confirmation')
       })
-      expect(deciderCalls).toBe(1)
+      expect(extractorCalls).toBe(1)
+      expect(deciderCalls).toBe(0)
     } finally {
       await runtime.close()
       await rm(directory, { recursive: true, force: true })
@@ -715,7 +718,7 @@ describe('DSH runtime ingestion', () => {
     const models = {
       ...fakeModels,
       runDetached: async <T>(_sessionId: string, operation: () => Promise<T>): Promise<T> => operation(),
-      externalMemoryDecider: async () => ({ action: 'ADD' as const, confidence: 0.99 }),
+      externalMemoryExtractor: async () => ({ candidates: [{ title: '重试恢复', summary: '使用最新数据库 revision。' }] }),
     } as unknown as DshModelBridge
     const runtime = new StrataGateRuntime({
       database, namespaceMode: 'project', namespacePrefix: 'dsh', globalNamespace: 'global',
@@ -724,10 +727,7 @@ describe('DSH runtime ingestion', () => {
     try {
       const memory = await (runtime as unknown as { space: (value: Session) => Promise<StrataGate> }).space(session)
       const namespace = runtime.namespaceFor(session)
-      const job = await memory.createExternalMemoryImportJob(JSON.stringify({
-        schemaVersion: 'stratagate.external-memory.v2', sourceType: 'external_ai_memory_export',
-        candidates: [{ title: '重试恢复', summary: '使用最新数据库 revision。' }],
-      }))
+      const job = await memory.createExternalMemoryImportJob('{broken json')
       await memory.failExternalMemoryImportJob(job.id, new Error('temporary failure'))
       const storage = new SqliteStorage({ filename: database })
       try {
@@ -737,11 +737,83 @@ describe('DSH runtime ingestion', () => {
         await storage.close()
       }
       const retried = await runtime.adminRetryExternalMemory(namespace, job.id) as { status: string }
-      expect(retried.status).toBe('processing')
+      expect(retried.status).toBe('extracting')
       await vi.waitFor(async () => {
         const status = await runtime.adminExternalMemoryStatus(namespace, job.id) as { status: string }
-        expect(status.status).toBe('ready')
+        expect(status.status).toBe('awaiting_confirmation')
       })
+    } finally {
+      await runtime.close()
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+
+  it('imports valid JSON immediately without calling externalMemoryDecider and triggers Dreaming according to autoEnabled', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'stratagate-import-dreaming-'))
+    const database = join(directory, 'memory.db')
+    let deciderCalls = 0
+    const hostRuns: string[] = []
+    const models = {
+      ...fakeModels,
+      isReady: () => true,
+      runDetached: async <T>(_sessionId: string, operation: () => Promise<T>): Promise<T> => operation(),
+      externalMemoryDecider: async () => {
+        deciderCalls += 1
+        return { action: 'ADD' as const, confidence: 0.99 }
+      },
+    } as unknown as DshModelBridge
+    const runtime = new StrataGateRuntime({
+      database, namespaceMode: 'project', namespacePrefix: 'dsh', globalNamespace: 'global',
+      blockTurnSize: 6, blockDecayLambda: 0.3, ingestSubagents: false, maxOutputTokens: 2048,
+    }, models)
+    runtime.setDreamingHost({
+      open: async () => 'dreaming-session',
+      run: async (_ns, run) => { hostRuns.push(run.id) },
+      close: async () => {},
+    }, 'memory')
+    try {
+      const namespace = runtime.namespaceFor(session)
+      const payload = JSON.stringify({
+        schemaVersion: 'stratagate.external-memory.v2',
+        sourceType: 'external_ai_memory_export',
+        candidates: [
+          { title: '偏好简洁回答', summary: '回答保持简洁直接。' },
+          { title: '偏好简洁回答', summary: '回答保持简洁直接。' },
+          { title: '常用 Windows', summary: '主力开发环境为 Windows 11。' },
+        ],
+      })
+      const preview = await runtime.adminPreviewExternalMemory(namespace, payload) as { jobId: string; status: string; decisions: Array<{ action: string }> }
+      expect(preview.status).toBe('ready')
+      expect(preview.decisions.map(d => d.action)).toEqual(['ADD', 'IGNORE', 'ADD'])
+      expect(deciderCalls).toBe(0)
+
+      // When autoEnabled is false, commit does NOT auto-start Dreaming.
+      await runtime.adminUpdateDreamingSettings(namespace, { autoEnabled: false })
+      const committedOff = await runtime.adminCommitExternalMemory(namespace, preview.jobId, []) as {
+        importedCount: number
+        dreaming: { autoEnabled: boolean; started: boolean; reason?: string }
+      }
+      expect(committedOff.importedCount).toBe(2)
+      expect(committedOff.dreaming).toMatchObject({ autoEnabled: false, started: false })
+      expect(hostRuns).toHaveLength(0)
+
+      // When autoEnabled is true, commit auto-starts Dreaming immediately (bypassing idle/24h cooldown).
+      await runtime.adminUpdateDreamingSettings(namespace, { autoEnabled: true })
+      const preview2 = await runtime.adminPreviewExternalMemory(namespace, JSON.stringify({
+        schemaVersion: 'stratagate.external-memory.v2',
+        sourceType: 'external_ai_memory_export',
+        candidates: [{ title: '使用 TypeScript', summary: '后端主要使用 TypeScript。' }],
+      })) as { jobId: string; status: string }
+      expect(preview2.status).toBe('ready')
+      const committedOn = await runtime.adminCommitExternalMemory(namespace, preview2.jobId, []) as {
+        importedCount: number
+        dreaming: { autoEnabled: boolean; started: boolean; runId?: string }
+      }
+      expect(committedOn.importedCount).toBe(1)
+      expect(committedOn.dreaming).toMatchObject({ autoEnabled: true, started: true })
+      expect(committedOn.dreaming.runId).toBeTruthy()
+      await vi.waitFor(() => expect(hostRuns).toContain(committedOn.dreaming.runId!))
+      expect(deciderCalls).toBe(0)
     } finally {
       await runtime.close()
       await rm(directory, { recursive: true, force: true })

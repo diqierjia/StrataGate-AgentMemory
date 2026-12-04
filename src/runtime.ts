@@ -745,41 +745,29 @@ export class StrataGateRuntime {
   private duplicateMaintenance?: EventDuplicateMaintenance
   private duplicateMaintenanceRun: Promise<boolean> | undefined
 
-  /** Upgrade repair: one durable scan per namespace; bounded independent background work. */
+  /**
+   * Checkpoint recovery only: finish any interrupted manual undo/resolution
+   * left by older versions. Semantic deduplication is now handled by Dreaming,
+   * so the background worker no longer runs automatic full-pool duplicate scans.
+   */
   async runEventDuplicateMaintenance(): Promise<boolean> {
     if (this.duplicateMaintenanceRun) return this.duplicateMaintenanceRun
     if (this.closed || this.config.database === ':memory:' || !existsSync(this.config.database)) return false
-    const canDecide = this.models.isReady() && typeof this.models.eventDuplicateDecider === 'function'
     const run = (async () => {
-      for (const namespace of canDecide ? await this.adminNamespaces() : EventDuplicateMaintenance.pendingManualNamespaces(this.config.database)) {
+      for (const namespace of EventDuplicateMaintenance.pendingManualNamespaces(this.config.database)) {
         if (this.closed) break
         const details = this.duplicateMaintenance?.details(namespace) ?? EventDuplicateMaintenance.readDetails(this.config.database, namespace)
         const pendingUndo = details.find(pair => pair.undo?.pending)
         const needsCheckpoint = details.some(pair => pair.manualResolution) || Boolean(pendingUndo)
-        if (!canDecide && !needsCheckpoint) continue
+        if (!needsCheckpoint) continue
         this.duplicateMaintenance ??= new EventDuplicateMaintenance(this.config.database)
         if (pendingUndo?.undo) {
           const { memory, owned } = await this.openAdminMemory(namespace)
           try { return await this.duplicateMaintenance.undo(namespace, pendingUndo, pendingUndo.undo.id, data => memory.undoDuplicateReview(data)) }
           finally { if (owned) await memory.close() }
         }
-        if (needsCheckpoint) {
-          const snapshot = await this.adminSnapshot(namespace)
-          if (snapshot && this.duplicateMaintenance.recoverManualChoices(namespace, snapshot)) return true
-        }
-        if (!canDecide) continue
-        const changed = await this.duplicateMaintenance.tick(namespace, {
-          snapshot: () => this.adminSnapshot(namespace),
-          decide: (context) => this.models.runDetached(`stratagate-event-dedup:${namespace}`,
-            () => this.models.eventDuplicateDecider(context), AbortSignal.timeout(30_000), namespace),
-          archive: async (pair, keepId, draft, prepareUndo) => {
-            if (!draft || !prepareUndo) return false
-            const { memory, owned } = await this.openAdminMemory(namespace)
-            try { return await memory.reviewDuplicateEvents(pair, keepId, 'merge', prepareUndo, draft) }
-            finally { if (owned) await memory.close() }
-          },
-        })
-        if (changed) return true
+        const snapshot = await this.adminSnapshot(namespace)
+        if (snapshot && this.duplicateMaintenance.recoverManualChoices(namespace, snapshot)) return true
       }
       return false
     })()
@@ -4067,12 +4055,60 @@ export class StrataGateRuntime {
     return this.externalImportView(job)
   }
 
+  private async triggerPostImportDreaming(namespace: string): Promise<{
+    autoEnabled: boolean
+    started: boolean
+    runId?: string
+    reason?: string
+  }> {
+    const settings = this.dreamingSettings()
+    if (!settings.autoEnabled) {
+      return { autoEnabled: false, started: false, reason: '自动 Dreaming 已关闭' }
+    }
+    if (this.closed || this.dreamingScope !== 'memory' || !this.models.isReady()) {
+      return { autoEnabled: true, started: false, reason: '当前模型或 Dreaming 服务暂不可用' }
+    }
+    if (this.dreamingDailyUsage().budgetExceeded) {
+      return { autoEnabled: true, started: false, reason: '今日 Dreaming Token 已达上限' }
+    }
+    if (this.dreamingRuns.has(namespace)) {
+      return { autoEnabled: true, started: false, reason: '当前已有 Dreaming 整理正在进行' }
+    }
+    try {
+      const dates = this.dailyNotesEnabled ? await this.dailyNotes.versions(namespace) : {}
+      const run = await this.retryExternalImportWrite(
+        namespace,
+        memory => memory.startMemoryDreaming(
+          this.dreamingOwner,
+          'automatic',
+          dates,
+          this.agentMemoryRetrievalWeight > 0,
+          { bypassAutoInterval: true },
+        ),
+      )
+      if (!run) {
+        return { autoEnabled: true, started: false, reason: '当前已有暂停中的整理任务或无需新增整理' }
+      }
+      if (!this.dreamingSettings().autoEnabled) {
+        await this.dreamingMutate(namespace, run, { kind: 'suspend', reason: DREAMING_AUTO_DISABLED_REASON }).catch(() => {})
+        return { autoEnabled: false, started: false, reason: '自动 Dreaming 已关闭' }
+      }
+      this.startDreaming(namespace, run)
+      return { autoEnabled: true, started: true, runId: run.id }
+    } catch (error) {
+      this.onIngestError(error)
+      return { autoEnabled: true, started: false, reason: '自动启动 Dreaming 失败，请稍后手动触发' }
+    }
+  }
+
   async adminCommitExternalMemory(
     namespace: string,
     jobId: string,
     choices: Array<{ index: number; action: ExternalMemoryAction }>,
   ): Promise<unknown> {
     const key = namespace.trim()
+    let completed: ExternalMemoryImportJob
+    let result: Awaited<ReturnType<StrataGate['commitExternalMemoryImport']>>
     const { memory, owned } = await this.openAdminMemory(key)
     try {
       await this.refreshExternalImportMemory(key, memory)
@@ -4098,23 +4134,27 @@ export class StrataGateRuntime {
           reason: `用户确认：${action}`,
         }
       })
-      const result = await memory.commitExternalMemoryImport({
+      result = await memory.commitExternalMemoryImport({
         text: job.text,
         importedAt: job.importedAt,
         baseRevision: memory.storageRevision,
         candidates: job.candidates,
         decisions,
       })
-      const completed = await memory.completeExternalMemoryImportJob(job.id, result)
-      return {
-        ...this.externalImportView(completed),
-        sourceBlockId: result.sourceBlockId,
-        decisions: result.decisions,
-        importedCount: result.addedEvents.length,
-        changedEventIds: result.changedEventIds,
-      }
+      completed = await memory.completeExternalMemoryImportJob(job.id, result)
     } finally {
       if (owned) await memory.close()
+    }
+    const dreaming = result.addedEvents.length > 0
+      ? await this.triggerPostImportDreaming(key)
+      : { autoEnabled: this.dreamingSettings().autoEnabled, started: false }
+    return {
+      ...this.externalImportView(completed),
+      sourceBlockId: result.sourceBlockId,
+      decisions: result.decisions,
+      importedCount: result.addedEvents.length,
+      changedEventIds: result.changedEventIds,
+      dreaming,
     }
   }
 

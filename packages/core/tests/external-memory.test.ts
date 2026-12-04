@@ -21,37 +21,35 @@ describe('external memory export parser', () => {
 });
 
 describe('external AI memory import', () => {
-  it('persists per-candidate analysis progress and forces recovered candidates through review', async () => {
+  it('marks valid JSON import jobs ready immediately with exact-duplicate skipping, while forcing recovered candidates through review', async () => {
     const memory = StrataGate.inMemory({ blockTurnSize: 1 });
     const job = await memory.createExternalMemoryImportJob(JSON.stringify({
       schemaVersion: 'stratagate.external-memory.v2',
       sourceType: 'external_ai_memory_export',
       candidates: [
         { title: '记忆一', summary: '第一条长期记忆。' },
+        { title: '记忆一', summary: '第一条长期记忆。' },
         { title: '记忆二', summary: '第二条长期记忆。' },
       ],
     }));
-    expect(job).toMatchObject({ status: 'processing', processedCount: 0, totalCount: 2 });
-    const first = await memory.processNextExternalMemoryImport(job.id, async () => ({ action: 'ADD', confidence: 0.95 }));
-    expect(first).toMatchObject({ status: 'processing', processedCount: 1, totalCount: 2 });
-    const completed = await memory.processNextExternalMemoryImport(job.id, async () => ({ action: 'ADD', confidence: 0.95 }));
-    expect(completed).toMatchObject({ status: 'ready', processedCount: 2 });
+    expect(job).toMatchObject({ status: 'ready', processedCount: 3, totalCount: 3 });
+    expect(job.decisions.map(({ action }) => action)).toEqual(['ADD', 'IGNORE', 'ADD']);
+    expect(job.decisions.every(({ requiresConfirmation }) => !requiresConfirmation)).toBe(true);
 
     const malformed = await memory.createExternalMemoryImportJob('{not valid json');
     expect(malformed).toMatchObject({ status: 'extracting', recoveredFromInvalidJson: false });
-    await memory.completeExternalMemoryFallback(malformed.id, {
+    const recovered = await memory.completeExternalMemoryFallback(malformed.id, {
       candidates: [{ title: '恢复候选', summary: '由不合格输入恢复。' }],
     });
-    const recovered = await memory.processNextExternalMemoryImport(
-      malformed.id,
-      async () => ({ action: 'ADD', confidence: 0.99 }),
-    );
     expect(recovered).toMatchObject({
       status: 'awaiting_confirmation',
       recoveredFromInvalidJson: true,
       processedCount: 1,
     });
-    expect(recovered.decisions[0]?.requiresConfirmation).toBe(true);
+    expect(recovered.decisions[0]).toMatchObject({
+      action: 'ADD',
+      requiresConfirmation: true,
+    });
   });
 
   it('previews without writes, skips exact duplicates deterministically, and can undo a committed batch', async () => {
@@ -198,5 +196,46 @@ describe('external AI memory import', () => {
       decider: async () => ({ action: 'ADD' }),
     });
     expect(result.addedEvents[0]!.tags).toContain('preference');
+  });
+
+  it('stores one isolated source message per imported candidate (preserving narrative) while keeping batch undo intact', async () => {
+    const memory = StrataGate.inMemory({ blockTurnSize: 1 });
+    const payload = JSON.stringify({
+      schemaVersion: 'stratagate.external-memory.v2',
+      sourceType: 'external_ai_memory_export',
+      candidates: [
+        { title: '规则一', summary: '先给结论。', narrative: '详细背景一：讨论方案时先说结论再补细节。' },
+        { title: '规则二', summary: '保留原文。', narrative: '详细背景二：导入记忆的详细说明应保留在各自来源中。' },
+      ],
+    });
+    const job = await memory.createExternalMemoryImportJob(payload);
+    const committed = await memory.commitExternalMemoryImport({
+      text: job.text,
+      importedAt: job.importedAt,
+      baseRevision: memory.storageRevision,
+      candidates: job.candidates,
+      decisions: job.decisions,
+    });
+
+    expect(committed.addedEvents).toHaveLength(2);
+    const sourceBlock = memory.listBlocks().find(({ id }) => id === committed.sourceBlockId)!;
+    expect(sourceBlock.l5Raw).toHaveLength(2);
+
+    const [firstEvent, secondEvent] = committed.addedEvents;
+    expect(firstEvent!.sourceMessageIds).toHaveLength(1);
+    expect(secondEvent!.sourceMessageIds).toHaveLength(1);
+    expect(firstEvent!.sourceMessageIds[0]).not.toBe(secondEvent!.sourceMessageIds[0]);
+
+    const firstMsg = sourceBlock.l5Raw.find(({ id }) => id === firstEvent!.sourceMessageIds[0])!;
+    const secondMsg = sourceBlock.l5Raw.find(({ id }) => id === secondEvent!.sourceMessageIds[0])!;
+    expect(firstMsg.content).toContain('详细背景一：讨论方案时先说结论再补细节。');
+    expect(firstMsg.content).not.toContain('详细背景二');
+    expect(secondMsg.content).toContain('详细背景二：导入记忆的详细说明应保留在各自来源中。');
+    expect(secondMsg.content).not.toContain('详细背景一');
+
+    const undone = await memory.undoExternalMemoryImport(committed.sourceBlockId);
+    expect(undone.removedEventIds).toHaveLength(2);
+    expect(memory.listEvents()).toHaveLength(0);
+    expect(memory.listBlocks().some(({ id }) => id === committed.sourceBlockId)).toBe(false);
   });
 });

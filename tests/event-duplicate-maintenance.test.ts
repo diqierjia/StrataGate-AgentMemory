@@ -118,10 +118,10 @@ describe('durable one-time Event duplicate repair', () => {
       expect(await journal.tick('incremental',ops)).toBe(false);
     }finally{journal.close();await memory.close();await rm(directory,{recursive:true,force:true})}
   });
-  it('discovers every stored namespace through the runtime without requiring a new conversation', async () => {
+  it('does not auto-scan stored namespaces in background duplicate maintenance (delegated to Dreaming)', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'stratagate-duplicate-runtime-'))
     const database = join(directory, 'memory.db')
-    const ready = vi.fn(() => false)
+    const ready = vi.fn(() => true)
     const models = { isReady: ready, onAdaptersUpdated: () => () => {},
       runDetached: async <T>(_id: string, operation: () => Promise<T>) => operation(),
       eventDuplicateDecider: vi.fn(async () => ({ action: 'KEEP_LEFT', confidence: 1, reason: 'Same fact', draft:{title:fact.title,summary:fact.summary} })),
@@ -135,13 +135,12 @@ describe('durable one-time Event duplicate repair', () => {
         for (let i = 0; i < 2; i++) await seed.addEvent({ ...fact, sourceBlockId: block.id, sourceMessageIds: [block.l5Raw[0]!.id] })
         await seed.close()
       }
-      ready.mockReturnValue(true)
-      for (let i = 0; i < 3; i++) await runtime.runEventDuplicateMaintenance()
+      expect(await runtime.runEventDuplicateMaintenance()).toBe(false)
       for (const namespace of ['historical-one', 'historical-two']) {
-        expect(runtime.adminDuplicateRepairStatus(namespace)).toMatchObject({ status: 'completed', merged: 1, scannedEvents: 2 })
-        expect((await runtime.adminSnapshot(namespace))!.events.filter(({ status }) => status === 'active')).toHaveLength(1)
+        expect(runtime.adminDuplicateRepairStatus(namespace)).toBeNull()
+        expect((await runtime.adminSnapshot(namespace))!.events.filter(({ status }) => status === 'active')).toHaveLength(2)
       }
-      expect(models.eventDuplicateDecider).toHaveBeenCalledTimes(2)
+      expect(models.eventDuplicateDecider).not.toHaveBeenCalled()
     } finally { await runtime.close(); await rm(directory, { recursive: true, force: true }) }
   })
 
