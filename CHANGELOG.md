@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.92
+
+- 修复多条记忆共享原始消息时，遗忘其中一条会错误隐藏其他存活记忆原话的问题；仅在没有存活引用时隐藏原话。
+
 ## 0.3.91
 
 - 优化 Evidence Gate 模型侧约束（`packages/core/src/retrieval.ts`、`integrations/workbuddy/src/server.ts`）：在 `normalizeRetrievalAssessment` 中先对 `evidence_refs` 做首尾去空格（`.trim()`）归一化再执行空串、去重、当前批次归属与上限校验，避免模型输出首尾空白导致误拒；同时导出 `MAX_ASSESSMENT_EVIDENCE_REFS = 24`（从 8 条放宽至 24 条），同步更新 `RETRIEVAL_ASSESSMENT_SCHEMA` 与 WorkBuddy MCP `memory_assess` schema 上限，并补充 core 与 DSH 工具边界单测。

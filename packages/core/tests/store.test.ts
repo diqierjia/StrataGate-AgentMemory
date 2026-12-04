@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { StrataGate, memoryWeightAt, type BlockSummarizer, type EventExtractor } from '../src/index.js';
 import { toUtc8Iso } from '../src/time.js';
 
@@ -279,5 +279,70 @@ describe('StrataGate lifecycle', () => {
     await memory.forgetEvent(event.id);
     const afterForget = memory.getRawMessagesByIds([block.l5Raw[0]!.id, sealedSecondUser.id, openUser.id]);
     expect(afterForget.map((message) => message.id)).toEqual([sealedSecondUser.id, openUser.id]);
+  });
+
+  it('keeps a shared raw source message visible while another live event still references it, and hides it once all live references are forgotten', async () => {
+    const memory = StrataGate.inMemory({
+      blockTurnSize: 1,
+      summarizer: async () => ({
+        shouldExtract: true,
+        l0Title: 'Shared source turn',
+        l0Tags: ['shared'],
+        l1Summary: 'One message produced two distinct events.',
+        l2Keypoints: ['Trip plan', 'SQLite decision'],
+        l3Condensed: 'User mentioned a trip and switching the database to SQLite.',
+        l4Readable: 'User: Going to Beijing Tuesday; also switching DB to SQLite.',
+      }),
+      extractor: async ({ target }) => ({
+        shouldExtract: true,
+        reason: 'two distinct facts from one message',
+        events: [
+          {
+            title: 'Beijing business trip',
+            summary: 'User plans a business trip to Beijing.',
+            facts: ['Trip to Beijing on Tuesday'],
+            keywords: ['Beijing', 'trip'],
+            quotes: ['Going to Beijing Tuesday'],
+            sourceBlockId: target.id,
+            sourceMessageIds: [target.l5Raw[0]!.id],
+          },
+          {
+            title: 'Switch database to SQLite',
+            summary: 'Project database will switch from MySQL to SQLite.',
+            facts: ['Use SQLite instead of MySQL'],
+            keywords: ['SQLite', 'database'],
+            quotes: ['switching DB to SQLite'],
+            sourceBlockId: target.id,
+            sourceMessageIds: [target.l5Raw[0]!.id],
+          },
+        ],
+      }),
+      idFactory: ids(),
+    });
+    const sealed = await memory.appendTurn({
+      user: 'Going to Beijing Tuesday; also switching DB to SQLite.',
+      assistant: 'Noted both.',
+      threadId: 'session-shared',
+    });
+    const sharedMessageId = sealed.sealedBlock!.l5Raw[0]!.id;
+    const [tripEvent, sqliteEvent] = memory.listEvents();
+    expect(tripEvent).toBeDefined();
+    expect(sqliteEvent).toBeDefined();
+
+    await memory.forgetEvent(tripEvent!.id);
+    expect(memory.getRawMessagesByIds([sharedMessageId]).map((m) => m.id)).toEqual([sharedMessageId]);
+
+    const events = memory.listAllEvents();
+    const listEvents = vi.spyOn(memory, 'listAllEvents');
+    listEvents.mockReturnValue(events.map((event) => event.id === sqliteEvent!.id
+      ? { ...event, status: 'superseded' as const } : event));
+    expect(memory.getRawMessagesByIds([sharedMessageId]).map((m) => m.id)).toEqual([sharedMessageId]);
+    listEvents.mockReturnValue(events.map((event) => event.id === sqliteEvent!.id
+      ? { ...event, status: 'archived' as const } : event));
+    expect(memory.getRawMessagesByIds([sharedMessageId])).toEqual([]);
+    listEvents.mockRestore();
+
+    await memory.forgetEvent(sqliteEvent!.id);
+    expect(memory.getRawMessagesByIds([sharedMessageId])).toEqual([]);
   });
 });
