@@ -3120,11 +3120,17 @@ export class StrataGate {
   }
 
   private forgottenSourceMessageIds(): Set<string> {
-    return new Set(
-      this.listAllEvents()
-        .filter((event) => event.status === 'forgotten')
-        .flatMap((event) => event.sourceMessageIds),
-    );
+    const liveSourceIds = new Set<string>();
+    const forgottenSourceIds = new Set<string>();
+    for (const event of this.listAllEvents()) {
+      if (event.status === 'forgotten') {
+        for (const id of event.sourceMessageIds) forgottenSourceIds.add(id);
+      } else if (event.status === 'active' || event.status === 'superseded') {
+        for (const id of event.sourceMessageIds) liveSourceIds.add(id);
+      }
+    }
+    for (const id of liveSourceIds) forgottenSourceIds.delete(id);
+    return forgottenSourceIds;
   }
 
   /** Resolve stored source messages across sealed blocks and open tails, omitting forgotten provenance. */
