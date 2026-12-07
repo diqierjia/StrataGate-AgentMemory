@@ -77,7 +77,7 @@ describe('Dreaming failed job recovery', () => {
       await memory.addEvent({ title: 'Topic event', summary: 'Retained', sourceBlockId: block.id, sourceMessageIds: [block.l5Raw[0]!.id] })
       const job = (await memory.claimNextTopicProjection())!
       await memory.failTopicProjection(job.jobId, new Error('original failure'))
-      expect(memory.exportSnapshot().memoryTopicState!.jobs.find(item => item.id === job.jobId)?.lastError).toBe('original failure')
+      expect(memory.exportSnapshot().memoryTopicState!.jobs.find(item => item.id === job.jobId)?.lastError).toBe('worker-failed')
       await memory.close()
       const db = new DatabaseSync(database)
       const row = db.prepare('SELECT state_json FROM memory_topic_state WHERE namespace = ?').get(namespace) as { state_json: string }
@@ -107,7 +107,7 @@ describe('Dreaming failed job recovery', () => {
         let response = ''; const res = { statusCode: 0, setHeader: () => {}, end: (body: string) => { response = body } }
         await handleAdminRequest(runtime, { method: 'GET', url: '/api/stratagate/overview' }, res)
         const detail = JSON.parse(response).namespaces.find((item: any) => item.namespace === namespace).failedJobDetails.find((item: any) => item.kind === 'topic-projection')
-        expect(detail.lastError).toBe('topic model failed')
+        expect(detail.lastError).toBe('worker-failed: topic worker failed')
       }
     } finally { await runtime?.close(); await rm(directory, { recursive: true, force: true }) }
   })

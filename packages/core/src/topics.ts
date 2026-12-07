@@ -1135,8 +1135,7 @@ export class MemoryTopicDirectory {
       eventCount: job.sourceEventIds.length, candidateTopicCount: diagnostic?.candidateTopicCount ?? job.context?.existingTopics.length,
       attempt: job.attempts, splitDepth: job.splitDepth ?? 0 });
     job.status = 'failed'; job.context = null; job.leaseUntil = null;
-    job.lastError = diagnostic ? (category === 'validation-failed' ? `${category}: ${job.diagnostics!.reason}` : category)
-      : message.slice(0, 2_000);
+    job.lastError = category === 'validation-failed' ? `${category}: ${job.diagnostics!.reason}` : category;
     job.nextRetryAt = !isTerminalModelError(error) && job.attempts < TOPIC_MAX_ATTEMPTS
       ? new Date(Date.parse(now) + 30_000 * 2 ** Math.max(0, job.attempts - 1)).toISOString() : null;
     job.updatedAt = now;

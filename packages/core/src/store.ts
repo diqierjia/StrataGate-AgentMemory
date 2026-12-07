@@ -1096,6 +1096,7 @@ export class StrataGate {
         delete replacement.claimEpoch;
         delete replacement.claimToken;
         job.status = 'failed';
+        job.lastError = 'Graph projection manually retried.';
         job.dismissedAt = toUtc8Iso(this.now());
         job.nextRetryAt = null;
         job.leaseUntil = null;
