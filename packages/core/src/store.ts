@@ -440,6 +440,8 @@ export class StrataGate {
   private readonly rawMessageLookup = new Map<string, { block: MemoryBlock; index: number; message: RawMessage }>();
   private readonly pendingRawUpserts = new Map<string, RawMessage>();
   private readonly pendingRawDeletes = new Set<string>();
+  private readonly deferredBlockPayloadIds = new Set<string>();
+  private readonly deferredToolCallMessageIds = new Set<string>();
   private currentTurn = 0;
   private storage: StorageAdapter | undefined;
   private namespace: string | undefined;
@@ -521,8 +523,14 @@ export class StrataGate {
   static async openWithStorage(options: PersistentStrataGateOptions): Promise<StrataGate> {
     const namespace = options.namespace.trim();
     if (!namespace) throw new TypeError('Storage namespace must not be empty');
-    const loaded = await options.storage.load(namespace);
-    const loadedSnapshot = loaded ? normalizeSnapshot(loaded.snapshot) : null;
+    let loaded = await options.storage.load(namespace, { lazy: true });
+    if (loaded && ((loaded.deferredBlockPayloadIds?.length && !options.storage.loadBlockPayloads)
+      || (loaded.deferredToolCallMessageIds?.length && !options.storage.loadMessageToolCalls))) {
+      loaded = await options.storage.load(namespace);
+    }
+    const loadedSnapshot = loaded ? normalizeSnapshot(loaded.snapshot, { clone: !loaded.owned }) : null;
+    let deferredBlockIds = loaded?.deferredBlockPayloadIds ?? [];
+    let deferredToolCallIds = loaded?.deferredToolCallMessageIds ?? [];
     let loadedRevision = loaded?.revision ?? 0;
     if (loaded && loadedSnapshot && !options.storage.readonly) {
       let settingsChanged = false;
@@ -553,7 +561,35 @@ export class StrataGate {
           settingsChanged = true;
         }
       }
-      if (settingsChanged) loadedRevision = await options.storage.save(namespace, loadedSnapshot, loadedRevision);
+      if (settingsChanged) {
+        if ((deferredBlockIds.length && !options.storage.loadBlockPayloads) || (deferredToolCallIds.length && !options.storage.loadMessageToolCalls)) {
+          throw new Error('Storage returned deferred payloads without a hydration method');
+        }
+        if (deferredBlockIds.length > 0 && options.storage.loadBlockPayloads) {
+          const payloads = options.storage.loadBlockPayloads(namespace, deferredBlockIds);
+          for (const id of deferredBlockIds) if (!payloads.has(id)) throw new Error(`Missing deferred block payload: ${id}`);
+          for (const block of loadedSnapshot.blocks) {
+            const payload = payloads.get(block.id);
+            if (payload) {
+              block.l3Condensed = payload.l3Condensed;
+              block.l4Readable = payload.l4Readable;
+            }
+          }
+          deferredBlockIds = [];
+        }
+        if (deferredToolCallIds.length > 0 && options.storage.loadMessageToolCalls) {
+          const tools = options.storage.loadMessageToolCalls(namespace, deferredToolCallIds);
+          for (const id of deferredToolCallIds) if (!tools.has(id)) throw new Error(`Missing deferred tool calls: ${id}`);
+          for (const block of loadedSnapshot.blocks) {
+            for (const message of block.l5Raw) {
+              const toolCalls = tools.get(message.id);
+              if (toolCalls) message.toolCalls = toolCalls;
+            }
+          }
+          deferredToolCallIds = [];
+        }
+        loadedRevision = await options.storage.save(namespace, loadedSnapshot, loadedRevision);
+      }
     }
     const memoryOptions: StrataGateOptions = {};
     if (options.graphPolicy) memoryOptions.graphPolicy = options.graphPolicy;
@@ -580,7 +616,8 @@ export class StrataGate {
     memory.storage = options.storage;
     memory.namespace = namespace;
     if (loaded && loadedSnapshot) {
-      memory.restoreSnapshot(loadedSnapshot, true);
+      memory.restoreSnapshot(loadedSnapshot, true, true);
+      memory.setDeferredPayloads(deferredBlockIds, deferredToolCallIds);
       memory.graphEnabledValue = loadedSnapshot.graphEnabled === true;
       memory.revision = loadedRevision;
     }
@@ -751,9 +788,14 @@ export class StrataGate {
           forceSameRevision = true;
         }
       }
-      const loaded = await this.storage.load(this.namespace);
+      let loaded = await this.storage.load(this.namespace, { lazy: true });
+      if (loaded && ((loaded.deferredBlockPayloadIds?.length && !this.storage.loadBlockPayloads)
+        || (loaded.deferredToolCallMessageIds?.length && !this.storage.loadMessageToolCalls))) {
+        loaded = await this.storage.load(this.namespace);
+      }
       if (!loaded || (loaded.revision === this.revision && !forceSameRevision)) return false;
-      this.restoreSnapshot(loaded.snapshot, true);
+      this.restoreSnapshot(loaded.snapshot, true, loaded.owned === true);
+      this.setDeferredPayloads(loaded.deferredBlockPayloadIds ?? [], loaded.deferredToolCallMessageIds ?? []);
       this.revision = loaded.revision;
       return true;
     } finally {
@@ -1756,7 +1798,174 @@ export class StrataGate {
     });
   }
 
+  private setDeferredPayloads(blockIds: readonly string[], messageIds: readonly string[]): void {
+    if ((blockIds.length && !this.storage?.loadBlockPayloads) || (messageIds.length && !this.storage?.loadMessageToolCalls)) {
+      throw new Error('Storage returned deferred payloads without a hydration method');
+    }
+    this.deferredBlockPayloadIds.clear();
+    for (const id of blockIds) this.deferredBlockPayloadIds.add(id);
+    this.deferredToolCallMessageIds.clear();
+    for (const id of messageIds) this.deferredToolCallMessageIds.add(id);
+    if (this.deferredBlockPayloadIds.size > 0 && this.storage?.loadBlockPayloads) {
+      const byId = new Map(this.blocks.map((block) => [block.id, block]));
+      for (const id of this.deferredBlockPayloadIds) {
+        const block = byId.get(id);
+        if (!block) continue;
+        for (const field of ['l3Condensed', 'l4Readable'] as const) {
+          Object.defineProperty(block, field, {
+            enumerable: true,
+            configurable: true,
+            get: () => {
+              this.hydrateBlockPayloads([id]);
+              if (Object.getOwnPropertyDescriptor(block, field)?.get) throw new Error(`Stale deferred block reference: ${id}`);
+              return block[field];
+            },
+            set: (value: string) => {
+              this.hydrateBlockPayloads([id]);
+              if (Object.getOwnPropertyDescriptor(block, field)?.get) throw new Error(`Stale deferred block reference: ${id}`);
+              Object.defineProperty(block, field, { value, writable: true, enumerable: true, configurable: true });
+            },
+          });
+        }
+      }
+    }
+    if (this.deferredToolCallMessageIds.size > 0 && this.storage?.loadMessageToolCalls) {
+      for (const id of this.deferredToolCallMessageIds) {
+        const entry = this.rawMessageLookup.get(id);
+        if (!entry) continue;
+        const message = entry.message;
+        Object.defineProperty(message, 'toolCalls', {
+          enumerable: true,
+          configurable: true,
+          get: () => {
+            this.hydrateMessageToolCalls([id]);
+            if (Object.getOwnPropertyDescriptor(message, 'toolCalls')?.get) throw new Error(`Stale deferred message reference: ${id}`);
+            return message.toolCalls;
+          },
+          set: (value: RawMessage['toolCalls']) => {
+            this.hydrateMessageToolCalls([id]);
+            if (Object.getOwnPropertyDescriptor(message, 'toolCalls')?.get) throw new Error(`Stale deferred message reference: ${id}`);
+            if (value === undefined) {
+              delete message.toolCalls;
+            } else {
+              Object.defineProperty(message, 'toolCalls', { value, writable: true, enumerable: true, configurable: true });
+            }
+          },
+        });
+      }
+    }
+  }
+
+  private hydrateBlockPayloads(blockIds: readonly string[], extraSnapshots?: readonly StrataGateSnapshot[]): void {
+    if (this.deferredBlockPayloadIds.size === 0 || !this.storage?.loadBlockPayloads || !this.namespace) return;
+    const needed: string[] = [];
+    for (const id of blockIds) {
+      if (this.deferredBlockPayloadIds.has(id)) needed.push(id);
+    }
+    if (needed.length === 0) return;
+    const payloads = this.storage.loadBlockPayloads(this.namespace, needed);
+    for (const id of needed) if (!payloads.has(id)) throw new Error(`Missing deferred block payload: ${id}`);
+    const byId = new Map(this.blocks.map((block) => [block.id, block]));
+    const syncSnapshots: StrataGateSnapshot[] = [];
+    if (this.committedMetadata) syncSnapshots.push(this.committedMetadata);
+    if (extraSnapshots) {
+      for (const snap of extraSnapshots) {
+        if (snap && snap !== this.committedMetadata) syncSnapshots.push(snap);
+      }
+    }
+    const snapMaps = syncSnapshots.map((snap) => new Map(snap.blocks.map((block) => [block.id, block])));
+    for (const id of needed) {
+      const payload = payloads.get(id);
+      const live = byId.get(id);
+      const l3 = payload?.l3Condensed ?? '';
+      const l4 = payload?.l4Readable ?? '';
+      if (live) {
+        Object.defineProperty(live, 'l3Condensed', { value: l3, writable: true, enumerable: true, configurable: true });
+        Object.defineProperty(live, 'l4Readable', { value: l4, writable: true, enumerable: true, configurable: true });
+      }
+      if (payload) {
+        for (const map of snapMaps) {
+          const copy = map.get(id);
+          if (copy) {
+            copy.l3Condensed = l3;
+            copy.l4Readable = l4;
+          }
+        }
+      }
+      this.deferredBlockPayloadIds.delete(id);
+    }
+  }
+
+  private hydrateMessageToolCalls(messageIds: readonly string[], extraSnapshots?: readonly StrataGateSnapshot[]): void {
+    if (this.deferredToolCallMessageIds.size === 0 || !this.storage?.loadMessageToolCalls || !this.namespace) return;
+    const needed: string[] = [];
+    for (const id of messageIds) {
+      if (this.deferredToolCallMessageIds.has(id)) needed.push(id);
+    }
+    if (needed.length === 0) return;
+    const tools = this.storage.loadMessageToolCalls(this.namespace, needed);
+    for (const id of needed) if (!tools.has(id)) throw new Error(`Missing deferred tool calls: ${id}`);
+    const syncSnapshots: StrataGateSnapshot[] = [];
+    if (this.committedMetadata) syncSnapshots.push(this.committedMetadata);
+    if (extraSnapshots) {
+      for (const snap of extraSnapshots) {
+        if (snap && snap !== this.committedMetadata) syncSnapshots.push(snap);
+      }
+    }
+    const snapMaps = syncSnapshots.map((snap) => {
+      const map = new Map<string, RawMessage>();
+      for (const block of snap.blocks) {
+        for (const message of block.l5Raw) map.set(message.id, message);
+      }
+      return map;
+    });
+    for (const id of needed) {
+      const toolCalls = tools.get(id);
+      const entry = this.rawMessageLookup.get(id);
+      if (entry) {
+        if (toolCalls) {
+          Object.defineProperty(entry.message, 'toolCalls', { value: toolCalls, writable: true, enumerable: true, configurable: true });
+          captureRawMessage(entry.message);
+          for (const map of snapMaps) {
+            const copy = map.get(id);
+            if (copy && entry.message.toolCalls) copy.toolCalls = entry.message.toolCalls;
+          }
+        } else {
+          delete entry.message.toolCalls;
+        }
+      }
+      this.deferredToolCallMessageIds.delete(id);
+    }
+  }
+
+  private hydrateAllDeferredPayloads(extraSnapshots?: readonly StrataGateSnapshot[]): void {
+    if (this.deferredBlockPayloadIds.size > 0) {
+      this.hydrateBlockPayloads([...this.deferredBlockPayloadIds], extraSnapshots);
+    }
+    if (this.deferredToolCallMessageIds.size > 0) {
+      this.hydrateMessageToolCalls([...this.deferredToolCallMessageIds], extraSnapshots);
+    }
+  }
+
+  /** Hydrate deferred L3/L4 and tool-call payloads for a single block on demand. */
+  hydrateBlock(id: string): MemoryBlock | undefined {
+    const block = this.blocks.find((candidate) => candidate.id === id);
+    if (!block) return undefined;
+    this.hydrateBlockPayloads([block.id]);
+    if (block.l5Raw.length > 0) {
+      this.hydrateMessageToolCalls(block.l5Raw.map((message) => message.id));
+    }
+    return block;
+  }
+
+  /** Hydrate deferred tool-call payloads for specific message IDs on demand. */
+  hydrateMessages(ids: readonly string[]): void {
+    if (ids.length === 0) return;
+    this.hydrateMessageToolCalls(ids);
+  }
+
   exportSnapshot(): StrataGateSnapshot {
+    this.hydrateAllDeferredPayloads();
     return cloneSnapshot({ ...this.snapshotView(), memoryTopicState: this.topicDirectory.snapshot(this.listAllEvents()) });
   }
 
@@ -3091,7 +3300,17 @@ export class StrataGate {
       || right.item.block.sequence - left.item.block.sequence
       || right.item.index - left.item.index
       || left.item.id.localeCompare(right.item.id));
-    return ranked.slice(offset, offset + boundedLimit).map(({ item }) => ({
+    const page = ranked.slice(offset, offset + boundedLimit);
+    if (this.deferredToolCallMessageIds.size > 0 && page.length > 0) {
+      const ids: string[] = [];
+      for (const { item } of page) {
+        const start = Math.max(0, item.index - 1);
+        const end = Math.min(item.block.l5Raw.length, item.index + 2);
+        for (let i = start; i < end; i += 1) ids.push(item.block.l5Raw[i]!.id);
+      }
+      this.hydrateMessageToolCalls(ids);
+    }
+    return page.map(({ item }) => ({
       blockId: item.block.id,
       turnRange: [item.block.startTurn, item.block.endTurn],
       message: item.message,
@@ -3119,7 +3338,11 @@ export class StrataGate {
     const blocks = threadId === undefined
       ? compressed.filter((block) => block.processingStatus === 'ready')
       : compressed.filter((block) => block.threadId === threadId && block.processingStatus === 'ready');
-    return blocks.filter((block) => !blockIds || blockIds.has(block.id)).map((block) => {
+    const selected = blocks.filter((block) => !blockIds || blockIds.has(block.id));
+    if (this.deferredToolCallMessageIds.size > 0 && selected.length > 0) {
+      this.hydrateMessageToolCalls(selected.flatMap((block) => block.l5Raw.map((message) => message.id)));
+    }
+    return selected.map((block) => {
       const { age, level } = getBlockDecayView(block, timeline.get(block.id)!, this.blockDecayLambda);
       block.pointerCurrentLevel = level;
       return {
@@ -3153,12 +3376,19 @@ export class StrataGate {
   getRawMessagesByIds(ids: readonly string[]): RawMessage[] {
     if (ids.length === 0) return [];
     const forgotten = this.forgottenSourceMessageIds();
-    const result: RawMessage[] = [];
+    const requestedIds: string[] = [];
     const seen = new Set<string>();
     for (const rawId of ids) {
       const id = rawId.trim();
       if (!id || seen.has(id) || forgotten.has(id)) continue;
       seen.add(id);
+      requestedIds.push(id);
+    }
+    if (this.deferredToolCallMessageIds.size > 0 && requestedIds.length > 0) {
+      this.hydrateMessageToolCalls(requestedIds);
+    }
+    const result: RawMessage[] = [];
+    for (const id of requestedIds) {
       const message = this.rawMessageLookup.get(id)?.message ?? this.openTail.find((candidate) => candidate.id === id);
       if (!message) continue;
       result.push({
@@ -3213,6 +3443,9 @@ export class StrataGate {
       const block = this.blocks.find((candidate) => candidate.id === id);
       if (!block) throw new Error(`Unknown block: ${id}`);
       if (block.processingStatus !== 'ready') throw new Error(`Block ${id} is not ready for decay or expansion`);
+      if (this.deferredToolCallMessageIds.size > 0 && block.l5Raw.length > 0) {
+        this.hydrateMessageToolCalls(block.l5Raw.map((message) => message.id));
+      }
       if (!this.isCompressedBlock(block)) {
         if (source === 'user') {
           throw new Error(`Block ${id} was archived without session compression and cannot change conversation layer`);
@@ -4910,6 +5143,7 @@ export class StrataGate {
     let result: Awaited<ReturnType<EventExtractor>>;
     let allowedTimelineEventIds: ReadonlySet<string> = new Set();
     try {
+      this.hydrateBlock(target.id);
       const query = [target.l0Title, target.l1Summary, ...(target.l2Keypoints ?? [])]
         .filter(Boolean).join(' ')
         || target.l3Condensed.slice(0, 600)
@@ -5195,6 +5429,8 @@ export class StrataGate {
     const beforeRevision = this.revision;
     const beforeRawUpserts = new Map(this.pendingRawUpserts);
     const beforeRawDeletes = new Set(this.pendingRawDeletes);
+    const beforeDeferredBlocks = [...this.deferredBlockPayloadIds];
+    const beforeDeferredTools = [...this.deferredToolCallMessageIds];
     try {
       const result = await mutation();
       this.topicDirectory.synchronize(this.listAllEvents(), toUtc8Iso(this.now()));
@@ -5202,6 +5438,7 @@ export class StrataGate {
       return result;
     } catch (error) {
       this.restoreSnapshot(before);
+      this.setDeferredPayloads(beforeDeferredBlocks, beforeDeferredTools);
       this.revision = beforeRevision;
       this.pendingRawUpserts.clear();
       for (const [id, message] of beforeRawUpserts) this.pendingRawUpserts.set(id, message);
@@ -5217,6 +5454,20 @@ export class StrataGate {
       upsert: [...this.pendingRawUpserts.values()],
       deleteIds: [...this.pendingRawDeletes],
     };
+    if (this.deferredBlockPayloadIds.size > 0 || this.deferredToolCallMessageIds.size > 0) {
+      if (!before || !this.storage.saveChanges) {
+        this.hydrateAllDeferredPayloads(before ? [before] : undefined);
+      } else {
+        const beforeState = this.committedMetadata ?? before;
+        const changes = snapshotWriteSet(beforeState, this.snapshotView(), delta);
+        const dirtyBlockIds = [...(changes.changed.get('blocks') ?? [])].filter((id) => this.deferredBlockPayloadIds.has(id));
+        const dirtyMessageIds = changes.messages
+          .map(({ message }) => message.id)
+          .filter((id) => this.deferredToolCallMessageIds.has(id));
+        if (dirtyBlockIds.length > 0) this.hydrateBlockPayloads(dirtyBlockIds, [before]);
+        if (dirtyMessageIds.length > 0) this.hydrateMessageToolCalls(dirtyMessageIds, [before]);
+      }
+    }
     const snapshot = this.storage.saveChanges ? this.snapshotView() : this.exportSnapshot();
     const guards: DerivationLeaseGuard[] = [];
     if (before) {
@@ -5249,12 +5500,13 @@ export class StrataGate {
     this.committedMetadata = captureMutationState(this.snapshotView());
   }
 
-  private restoreSnapshot(snapshot: StrataGateSnapshot, committed = false): void {
-    const normalized = normalizeSnapshot(snapshot);
-    if (normalized.blockTurnSize !== this.blockTurnSize) {
-      throw new Error(`Snapshot blockTurnSize ${normalized.blockTurnSize} does not match ${this.blockTurnSize}`);
+  private restoreSnapshot(snapshot: StrataGateSnapshot, committed = false, owned = false): void {
+    const copy = owned ? snapshot : normalizeSnapshot(snapshot);
+    if (copy.blockTurnSize !== this.blockTurnSize) {
+      throw new Error(`Snapshot blockTurnSize ${copy.blockTurnSize} does not match ${this.blockTurnSize}`);
     }
-    const copy = cloneSnapshot(normalized);
+    this.deferredBlockPayloadIds.clear();
+    this.deferredToolCallMessageIds.clear();
     this.blockDecayLambdaValue = copy.blockDecayLambda;
     this.eventDecayLambdaValue = copy.eventDecayLambda ?? DEFAULT_EVENT_DECAY_LAMBDA;
     this.graphEnabledValue = copy.graphEnabled === true;

@@ -1,7 +1,7 @@
 import { BLOCK_DECAY_LAMBDA } from './blocks.js';
 import { normalizeEventMetadata, normalizeEventTemporal, normalizeStandardEventType } from './events.js';
 import { DEFAULT_EVENT_DECAY_LAMBDA } from './weights.js';
-import type { ElementCard, EventCard, ExternalMemoryImportJob, GraphEdge, GraphNode, MemoryBlock, RawMessage } from './types.js';
+import type { ElementCard, EventCard, ExternalMemoryImportJob, GraphEdge, GraphNode, MemoryBlock, RawMessage, ToolTrace } from './types.js';
 import type { MemoryTopicState } from './topics.js';
 
 export const STRATAGATE_STORAGE_SCHEMA_VERSION = 14;
@@ -188,9 +188,20 @@ export interface StrataGateSnapshot {
   memoryTopicState?: MemoryTopicState;
 }
 
+export interface LoadedBlockPayloads {
+  l3Condensed: string;
+  l4Readable: string;
+}
+
 export interface LoadedStrataGateState {
   snapshot: StrataGateSnapshot;
   revision: number;
+  /** True when the adapter returned a freshly constructed, unshared snapshot graph. */
+  owned?: boolean;
+  /** Sealed ready block IDs whose l3Condensed/l4Readable were omitted by loadLazy. */
+  deferredBlockPayloadIds?: string[];
+  /** Message IDs in sealed ready blocks whose toolCalls were omitted by loadLazy. */
+  deferredToolCallMessageIds?: string[];
 }
 
 /** Read projection, deliberately not a persistable/exportable snapshot. */
@@ -243,7 +254,12 @@ export interface RecordMutationResult { revision: number; changed: boolean }
 export interface StorageAdapter {
   /** Read-only adapters never initialize or recover writer-owned state. */
   readonly readonly?: boolean;
-  load(namespace: string): Promise<LoadedStrataGateState | null>;
+  /** Load durable state. When options.lazy is true, adapters may omit heavy sealed-ready block payloads and report deferred IDs for on-demand hydration. */
+  load(namespace: string, options?: { lazy?: boolean }): Promise<LoadedStrataGateState | null>;
+  /** Synchronously hydrate l3Condensed and l4Readable for specific block IDs. */
+  loadBlockPayloads?(namespace: string, blockIds: readonly string[]): Map<string, LoadedBlockPayloads>;
+  /** Synchronously hydrate toolCalls for specific message IDs. */
+  loadMessageToolCalls?(namespace: string, messageIds: readonly string[]): Map<string, ToolTrace[]>;
   /** One-time upgrade marker for deterministic historical Event quote repair. */
   eventQuoteBackfillPending?(namespace: string): boolean;
   markEventQuoteBackfillComplete?(namespace: string): void;
@@ -375,7 +391,7 @@ function migrateLegacyBlocks(blocks: readonly LegacyMemoryBlock[]): MemoryBlock[
   });
 }
 
-export function normalizeSnapshot(value: unknown): StrataGateSnapshot {
+export function normalizeSnapshot(value: unknown, options?: { clone?: boolean }): StrataGateSnapshot {
   if (!value || typeof value !== 'object') throw new TypeError('Invalid StrataGate snapshot: expected an object');
   const schemaVersion = (value as { schemaVersion?: unknown }).schemaVersion;
   let snapshot: StrataGateSnapshot;
@@ -493,7 +509,7 @@ export function normalizeSnapshot(value: unknown): StrataGateSnapshot {
   } else if (schemaVersion === 12 || schemaVersion === 13) {
     snapshot = { ...structuredClone(value as StrataGateSnapshot), schemaVersion: STRATAGATE_STORAGE_SCHEMA_VERSION };
   } else if (schemaVersion === STRATAGATE_STORAGE_SCHEMA_VERSION) {
-    snapshot = structuredClone(value) as StrataGateSnapshot;
+    snapshot = options?.clone === false ? (value as StrataGateSnapshot) : (structuredClone(value) as StrataGateSnapshot);
   } else {
     throw new TypeError(`Unsupported StrataGate snapshot schema: ${String(schemaVersion)}`);
   }

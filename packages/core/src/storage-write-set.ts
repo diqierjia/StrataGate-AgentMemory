@@ -21,7 +21,38 @@ function freezeToolValue(value: unknown, seen = new WeakSet<object>()): void {
   for (const child of Object.values(value)) freezeToolValue(child, seen);
   Object.freeze(value);
 }
+function isDeferredProperty(target: object, key: string): boolean {
+  return Object.getOwnPropertyDescriptor(target, key)?.get !== undefined;
+}
+
+export function copyBlockWithoutRaw(block: MemoryBlock): Omit<MemoryBlock, 'l5Raw'> & { l5Raw: RawMessage[] } {
+  if (!isDeferredProperty(block, 'l3Condensed') && !isDeferredProperty(block, 'l4Readable')) {
+    const { l5Raw: _raw, ...rest } = block;
+    return { ...rest, l5Raw: [] };
+  }
+  const copy: Record<string, unknown> = {};
+  for (const key of Object.keys(block)) {
+    if (key === 'l5Raw') continue;
+    if ((key === 'l3Condensed' || key === 'l4Readable') && isDeferredProperty(block, key)) {
+      copy[key] = '';
+    } else {
+      copy[key] = (block as unknown as Record<string, unknown>)[key];
+    }
+  }
+  copy.l5Raw = [];
+  return copy as unknown as Omit<MemoryBlock, 'l5Raw'> & { l5Raw: RawMessage[] };
+}
+
 export function captureRawMessage(message: RawMessage): RawMessage {
+  if (isDeferredProperty(message, 'toolCalls')) {
+    return {
+      id: message.id,
+      role: message.role,
+      content: message.content,
+      createdAt: message.createdAt,
+      ...(message.threadId !== undefined ? { threadId: message.threadId } : {}),
+    };
+  }
   if (message.toolCalls && !ownedToolRoots.has(message.toolCalls)) {
     // Use the exact JSON representation stored by SQLite (including Date and
     // typed-array inputs). Never freeze or retain the caller's object graph.
@@ -36,7 +67,7 @@ export function captureRawMessage(message: RawMessage): RawMessage {
  * Public export/import continues to use detached, fully cloned snapshots.
  */
 export function captureMutationState(state: StrataGateSnapshot): StrataGateSnapshot {
-  const copy: StrataGateSnapshot = structuredClone({ ...state, openTail: [], blocks: state.blocks.map(({ l5Raw: _raw, ...block }) => ({ ...block, l5Raw: [] })) });
+  const copy: StrataGateSnapshot = structuredClone({ ...state, openTail: [], blocks: state.blocks.map(copyBlockWithoutRaw) });
   copy.openTail = state.openTail.map(captureRawMessage);
   copy.blocks.forEach((block, index) => { block.l5Raw = state.blocks[index]!.l5Raw.map(captureRawMessage); });
   return copy;
@@ -44,8 +75,13 @@ export function captureMutationState(state: StrataGateSnapshot): StrataGateSnaps
 
 function metadata(record: unknown, collection: RecordCollection): unknown {
   if (collection !== 'blocks') return record;
-  const { l5Raw: _raw, ...block } = record as MemoryBlock;
-  return block;
+  const block = record as MemoryBlock;
+  if (!isDeferredProperty(block, 'l3Condensed') && !isDeferredProperty(block, 'l4Readable')) {
+    const { l5Raw: _raw, ...rest } = block;
+    return rest;
+  }
+  const { l5Raw: _raw, ...rest } = copyBlockWithoutRaw(block);
+  return rest;
 }
 
 export interface MessageWrite { message: RawMessage; blockId: string | null; position: number }
@@ -82,7 +118,8 @@ export function snapshotWriteSet(before: StrataGateSnapshot, after: StrataGateSn
     if (!old || forced.has(id) || old.blockId !== row.blockId || old.position !== row.position
       || old.message.content !== row.message.content || old.message.role !== row.message.role
       || old.message.createdAt !== row.message.createdAt || old.message.threadId !== row.message.threadId
-      || (old.message.toolCalls !== row.message.toolCalls && !isDeepStrictEqual(old.message.toolCalls, row.message.toolCalls))) messages.push(row);
+      || (!isDeferredProperty(row.message, 'toolCalls') && !isDeferredProperty(old.message, 'toolCalls')
+        && old.message.toolCalls !== row.message.toolCalls && !isDeepStrictEqual(old.message.toolCalls, row.message.toolCalls))) messages.push(row);
     previous.delete(id);
   }
   return { changed, removed, messages, deletedMessages: new Set([...previous.keys(), ...(rawDelta?.deleteIds ?? [])]),
