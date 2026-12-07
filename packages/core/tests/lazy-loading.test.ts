@@ -34,6 +34,62 @@ afterEach(async () => {
 });
 
 describe('SQLite lazy loading and on-demand hydration', () => {
+  it('cleans deleted deferred block and message payloads and restores them after a failed mutation', async () => {
+    const database = await databasePath();
+    const namespace = 'lazy:delete-rollback';
+    const writer = await StrataGate.open({ database, namespace, blockTurnSize: 1, summarizer });
+    const kept = (await writer.appendTurn({ user: 'keep', assistant: 'kept', assistantToolCalls: [{ name: 'read', arguments: {}, result: 'kept output' }] })).sealedBlock!;
+    const removed = (await writer.appendTurn({ user: 'remove', assistant: 'removed', assistantToolCalls: [{ name: 'read', arguments: {}, result: 'removed output' }] })).sealedBlock!;
+    await writer.close();
+    const reader = await StrataGate.open({ database, namespace, blockTurnSize: 1, summarizer });
+    try {
+      const internal = reader as unknown as {
+        blocks: Array<typeof removed>;
+        markRawMessagesDeleted(ids: Set<string>): void;
+        commitMutation(fn: () => void): Promise<void>;
+      };
+      const remove = () => {
+        const index = internal.blocks.findIndex(block => block.id === removed.id);
+        const [block] = internal.blocks.splice(index, 1);
+        internal.markRawMessagesDeleted(new Set(block!.l5Raw.map(message => message.id)));
+      };
+      const save = vi.spyOn(SqliteStorage.prototype, 'saveChanges').mockRejectedValueOnce(new Error('injected save failure'));
+      await expect(internal.commitMutation(remove)).rejects.toThrow('injected save failure');
+      const restored = reader.listBlocks().find(block => block.id === removed.id)!;
+      expect(isDeferred(restored, 'l3Condensed')).toBe(true);
+      expect(restored.l5Raw.some(message => isDeferred(message, 'toolCalls'))).toBe(true);
+      save.mockRestore();
+      await internal.commitMutation(remove);
+      const snapshot = reader.exportSnapshot();
+      expect(snapshot.blocks.map(block => block.id)).toEqual([kept.id]);
+      expect(snapshot.blocks[0]!.l3Condensed).toBe(kept.l3Condensed);
+      expect(snapshot.blocks[0]!.l4Readable).toBe(kept.l4Readable);
+      expect(snapshot.blocks[0]!.l5Raw.find(message => message.role === 'assistant')!.toolCalls).toEqual(kept.l5Raw.find(message => message.role === 'assistant')!.toolCalls);
+    } finally { await reader.close(); }
+  });
+  it('keeps deferred records intact after a failed deletion and still rejects missing live tool payloads', async () => {
+    const database = await databasePath();
+    const namespace = 'lazy:failed-delete';
+    const writer = await StrataGate.open({ database, namespace, blockTurnSize: 1, summarizer });
+    const original = (await writer.appendTurn({ user: 'keep', assistant: 'answer', assistantToolCalls: [{ name: 'read', arguments: {}, result: 'original output' }] })).sealedBlock!;
+    await writer.close();
+    const reader = await StrataGate.open({ database, namespace, blockTurnSize: 1, summarizer });
+    try {
+      const internal = reader as unknown as { blocks: Array<typeof original>; markRawMessagesDeleted(ids: Set<string>): void; commitMutation(fn: () => void): Promise<void> };
+      vi.spyOn(SqliteStorage.prototype, 'saveChanges').mockRejectedValueOnce(new Error('injected save failure'));
+      await expect(internal.commitMutation(() => {
+        const [block] = internal.blocks.splice(0, 1);
+        internal.markRawMessagesDeleted(new Set(block!.l5Raw.map(message => message.id)));
+      })).rejects.toThrow('injected save failure');
+      const missing = vi.spyOn(SqliteStorage.prototype, 'loadMessageToolCalls').mockReturnValueOnce(new Map());
+      expect(() => reader.exportSnapshot()).toThrow('Missing deferred tool calls');
+      missing.mockRestore();
+      const restored = reader.exportSnapshot().blocks[0]!;
+      expect(restored.l3Condensed).toBe(original.l3Condensed);
+      expect(restored.l4Readable).toBe(original.l4Readable);
+      expect(restored.l5Raw.find(message => message.role === 'assistant')!.toolCalls).toEqual(original.l5Raw.find(message => message.role === 'assistant')!.toolCalls);
+    } finally { await reader.close(); }
+  });
   it('hydrates historical payloads after an unrelated concurrent revision and rejects stale writes', async () => {
     const database = await databasePath();
     const namespace = 'lazy:revision';

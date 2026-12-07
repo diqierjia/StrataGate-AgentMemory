@@ -66,6 +66,31 @@ function turnEvents(turn = 1): SessionEvent[] {
 }
 
 describe('DSH runtime ingestion', () => {
+  it('lists history and exports immediately after undoing a lazy external import', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'stratagate-undo-lazy-'))
+    const config = { database: join(directory, 'memory.db'), namespaceMode: 'global', namespacePrefix: 'dsh', globalNamespace: 'global', blockTurnSize: 1, blockDecayLambda: 0.3, ingestSubagents: false, maxOutputTokens: 2048 } as const
+    let runtime = new StrataGateRuntime(config, fakeModels)
+    const space = () => (runtime as unknown as { space(value: Session): Promise<StrataGate> }).space(session)
+    try {
+      const writer = await space()
+      const kept = (await writer.appendTurn({ threadId: String(session.id), user: 'existing history', assistant: 'done', assistantToolCalls: [{ name: 'read', arguments: {}, result: 'original tool output' }] })).sealedBlock!
+      const imported = await writer.importExternalMemory({ text: 'An imported independent fact.', extractor: async () => ({ candidates: [{ title: 'Imported', summary: 'An imported independent fact.' }] }), decider: async () => ({ action: 'ADD', confidence: .99 }) })
+      await runtime.close()
+      runtime = new StrataGateRuntime(config, fakeModels)
+      const reader = await space()
+      const lazy = reader.listBlocks().find(block => block.id === imported.sourceBlockId)!
+      expect(Object.getOwnPropertyDescriptor(lazy, 'l3Condensed')?.get).toBeDefined()
+      await reader.undoExternalMemoryImport(imported.sourceBlockId)
+      const result = await runtime.blocks(session, 'session') as { results: Array<{ id: string }> }
+      expect(result.results.map(block => block.id)).toContain(kept.id)
+      const snapshot = reader.exportSnapshot()
+      expect(snapshot.blocks.some(block => block.id === imported.sourceBlockId)).toBe(false)
+      const surviving = snapshot.blocks.find(block => block.id === kept.id)!
+      expect(surviving.l3Condensed).toBe(kept.l3Condensed)
+      expect(surviving.l4Readable).toBe(kept.l4Readable)
+      expect(surviving.l5Raw.find(message => message.role === 'assistant')!.toolCalls).toEqual(kept.l5Raw.find(message => message.role === 'assistant')!.toolCalls)
+    } finally { await runtime.close(); await rm(directory, { recursive: true, force: true }) }
+  })
   it('routes cross-workspace evidence and protects ambiguous IDs from writes', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'stratagate-cross-workspace-'))
     const runtime = new StrataGateRuntime({ database: join(directory, 'memory.db'), namespaceMode: 'project', namespacePrefix: 'dsh', globalNamespace: 'global', blockTurnSize: 1, blockDecayLambda: 0.3, ingestSubagents: false, maxOutputTokens: 2048 }, fakeModels)
