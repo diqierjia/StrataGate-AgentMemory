@@ -1,5 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
-import { snapshotWriteSet, type RecordCollection } from './storage-write-set.js';
+import { copyBlockWithoutRaw, snapshotWriteSet, type RecordCollection } from './storage-write-set.js';
 import { resolve } from 'node:path';
 import { BACKGROUND_WORK_INDEX_VERSION, backgroundWorkTimes, type BackgroundWorkTimes } from './background-work.js';
 import { TOPIC_LEASE_MS, type MemoryTopicState } from './topics.js';
@@ -18,6 +18,7 @@ import {
   type GraphProjectionJob,
   type GraphRuntimePolicy,
   type IngestionReceipt,
+  type LoadedBlockPayloads,
   type LoadedStrataGateState,
   type LoadedDerivationLeases,
   type RawMessageIndexDelta,
@@ -91,6 +92,7 @@ interface MessageRow {
   content: string;
   created_at: string;
   tool_calls_json: string | null;
+  has_lazy_tool_calls?: number;
 }
 
 interface BlockRow {
@@ -800,8 +802,42 @@ export class SqliteStorage implements StorageAdapter {
     }
   }
 
-  async load(namespace: string): Promise<LoadedStrataGateState | null> {
-    return this.readState(namespace);
+  async load(namespace: string, options?: { lazy?: boolean }): Promise<LoadedStrataGateState | null> {
+    return this.readState(namespace, options?.lazy ? 'lazy' : 'full');
+  }
+
+  loadBlockPayloads(namespace: string, blockIds: readonly string[]): Map<string, LoadedBlockPayloads> {
+    this.assertOpen();
+    const result = new Map<string, LoadedBlockPayloads>();
+    if (blockIds.length === 0) return result;
+    const key = nonEmptyNamespace(namespace);
+    const uniqueIds = [...new Set(blockIds)];
+    const rows = this.database.prepare(`
+      SELECT id, l3_condensed, l4_readable
+      FROM blocks
+      WHERE namespace = ? AND id IN (SELECT value FROM json_each(?))
+    `).all(key, JSON.stringify(uniqueIds)) as Array<{ id: string; l3_condensed: string; l4_readable: string }>;
+    for (const row of rows) {
+      result.set(row.id, { l3Condensed: row.l3_condensed, l4Readable: row.l4_readable });
+    }
+    return result;
+  }
+
+  loadMessageToolCalls(namespace: string, messageIds: readonly string[]): Map<string, ToolTrace[]> {
+    this.assertOpen();
+    const result = new Map<string, ToolTrace[]>();
+    if (messageIds.length === 0) return result;
+    const key = nonEmptyNamespace(namespace);
+    const uniqueIds = [...new Set(messageIds)];
+    const rows = this.database.prepare(`
+      SELECT id, tool_calls_json
+      FROM messages
+      WHERE namespace = ? AND tool_calls_json IS NOT NULL AND id IN (SELECT value FROM json_each(?))
+    `).all(key, JSON.stringify(uniqueIds)) as Array<{ id: string; tool_calls_json: string }>;
+    for (const row of rows) {
+      result.set(row.id, parseJson<ToolTrace[]>(row.tool_calls_json, 'messages.tool_calls_json'));
+    }
+    return result;
   }
 
   eventQuoteBackfillPending(namespace: string): boolean {
@@ -823,7 +859,7 @@ export class SqliteStorage implements StorageAdapter {
     this.database.exec('BEGIN');
     try {
       const head = this.database.prepare('SELECT schema_version FROM memory_spaces WHERE namespace = ?').get(key) as { schema_version: number } | undefined;
-      const state = head?.schema_version === STRATAGATE_STORAGE_SCHEMA_VERSION ? this.readState(key, true) : null;
+      const state = head?.schema_version === STRATAGATE_STORAGE_SCHEMA_VERSION ? this.readState(key, 'navigation') : null;
       this.database.exec('COMMIT');
       if (!state) return null;
       const { schemaVersion: storedSchemaVersion, ...model } = state.snapshot;
@@ -851,7 +887,7 @@ export class SqliteStorage implements StorageAdapter {
           WHERE m.namespace = ? AND (m.thread_id IS NULL OR trim(m.thread_id) = '' OR (m.block_id IS NOT NULL AND m.thread_id IS NOT b.thread_id)) LIMIT 1`).get(namespace, namespace);
         const head = this.database.prepare('SELECT schema_version FROM memory_spaces WHERE namespace = ?').get(namespace) as { schema_version: number };
         const projected = !legacy && head.schema_version === STRATAGATE_STORAGE_SCHEMA_VERSION;
-        const state = this.readState(namespace, projected);
+        const state = this.readState(namespace, projected ? 'navigation' : 'full');
         if (!state) continue;
         const { schemaVersion: storedSchemaVersion, ...data } = state.snapshot;
         const model = { ...data, storedSchemaVersion };
@@ -919,7 +955,7 @@ export class SqliteStorage implements StorageAdapter {
         UNION ALL SELECT 1 FROM messages m LEFT JOIN blocks b ON b.namespace = m.namespace AND b.id = m.block_id
         WHERE m.namespace = ? AND (m.thread_id IS NULL OR trim(m.thread_id) = '' OR (m.block_id IS NOT NULL AND m.thread_id IS NOT b.thread_id)) LIMIT 1`).get(key, key);
       if (legacy) { this.database.exec('COMMIT'); return null; }
-      const loaded = this.readState(key, true);
+      const loaded = this.readState(key, 'navigation');
       if (!loaded) { this.database.exec('COMMIT'); return null; }
       const { schemaVersion: storedSchemaVersion, ...data } = loaded.snapshot;
       const model = { ...data, storedSchemaVersion };
@@ -960,8 +996,10 @@ export class SqliteStorage implements StorageAdapter {
     }
   }
 
-  private readState(namespace: string, navigation = false): LoadedStrataGateState | null {
+  private readState(namespace: string, mode: 'full' | 'navigation' | 'lazy' = 'full'): LoadedStrataGateState | null {
     this.assertOpen();
+    const navigation = mode === 'navigation';
+    const lazy = mode === 'lazy';
     const key = nonEmptyNamespace(namespace);
     const hasGraphEnabled = this.hasColumn('memory_spaces', 'graph_enabled');
     const hasEventDecayLambda = this.hasColumn('memory_spaces', 'event_decay_lambda');
@@ -983,13 +1021,21 @@ export class SqliteStorage implements StorageAdapter {
         CASE WHEN id IN (SELECT id FROM first_users WHERE rank = 1) THEN content
           WHEN length(trim(content, char(9,10,11,12,13,32,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288,65279))) > 0 THEN '…' ELSE '' END AS content,
         NULL AS tool_calls_json FROM messages WHERE namespace = ? ORDER BY block_id, position
-    `).all(key, key) as unknown as MessageRow[] : this.database.prepare(`
+    `).all(key, key) as unknown as MessageRow[] : lazy ? this.database.prepare(`
+      SELECT m.id, m.block_id, m.thread_id, m.position, m.role, m.content, m.created_at,
+        CASE WHEN m.block_id IS NULL OR b.processing_status != 'ready' THEN m.tool_calls_json ELSE NULL END AS tool_calls_json,
+        CASE WHEN m.block_id IS NOT NULL AND b.processing_status = 'ready' AND m.tool_calls_json IS NOT NULL THEN 1 ELSE 0 END AS has_lazy_tool_calls
+      FROM messages m LEFT JOIN blocks b ON b.namespace = m.namespace AND b.id = m.block_id
+      WHERE m.namespace = ? ORDER BY m.block_id, m.position
+    `).all(key) as unknown as MessageRow[] : this.database.prepare(`
       SELECT id, block_id, thread_id, position, role, content, created_at, tool_calls_json
       FROM messages WHERE namespace = ? ORDER BY block_id, position
     `).all(key) as unknown as MessageRow[];
     const openTail: RawMessage[] = [];
     const messagesByBlock = new Map<string, RawMessage[]>();
+    const deferredToolCallMessageIds: string[] = [];
     for (const row of messageRows) {
+      if (lazy && row.has_lazy_tool_calls) deferredToolCallMessageIds.push(row.id);
       const message: RawMessage = {
         id: row.id,
         role: row.role,
@@ -1011,9 +1057,19 @@ export class SqliteStorage implements StorageAdapter {
         l0_title, l0_tags_json, l1_summary, l2_keypoints_json,
         '' AS l3_condensed, '' AS l4_readable, pointer_current_level, surface_current_level,
         pointer_anchor_level, pointer_anchor_block_position, last_lifted_at, last_lifted_by
+      FROM blocks WHERE namespace = ? ORDER BY sequence` : lazy ? `
+      SELECT id, thread_id, sequence, start_turn, end_turn, created_at, processing_status, should_extract,
+        l0_title, l0_tags_json, l1_summary, l2_keypoints_json,
+        CASE WHEN processing_status = 'ready' THEN '' ELSE l3_condensed END AS l3_condensed,
+        CASE WHEN processing_status = 'ready' THEN '' ELSE l4_readable END AS l4_readable,
+        pointer_current_level, surface_current_level,
+        pointer_anchor_level, pointer_anchor_block_position, last_lifted_at, last_lifted_by
       FROM blocks WHERE namespace = ? ORDER BY sequence` : `
       SELECT * FROM blocks WHERE namespace = ? ORDER BY sequence
     `).all(key) as unknown as BlockRow[];
+    const deferredBlockPayloadIds = lazy
+      ? blockRows.filter((row) => row.processing_status === 'ready').map((row) => row.id)
+      : [];
     const blocks: MemoryBlock[] = blockRows.map((row) => ({
       id: row.id,
       ...(row.thread_id ? { threadId: row.thread_id } : {}),
@@ -1304,12 +1360,15 @@ export class SqliteStorage implements StorageAdapter {
     if (navigation) {
       // Keep exactly the normal reader's migration/validation semantics, while
       // normalizing metadata only. The projected raw containers are not exports.
-      const normalized = normalizeSnapshot({ ...snapshot, openTail: [], blocks: snapshot.blocks.map(block => ({ ...block, l5Raw: [] })) });
+      const normalized = normalizeSnapshot({ ...snapshot, openTail: [], blocks: snapshot.blocks.map(block => ({ ...block, l5Raw: [] })) }, { clone: false });
       normalized.openTail = snapshot.openTail;
       normalized.blocks.forEach((block, index) => { block.l5Raw = snapshot.blocks[index]!.l5Raw; });
-      return { snapshot: normalized, revision: space.revision };
+      return { snapshot: normalized, revision: space.revision, owned: true };
     }
-    return { snapshot: cloneSnapshot(normalizeSnapshot(snapshot)), revision: space.revision };
+    const normalized = normalizeSnapshot(snapshot, { clone: false });
+    return lazy
+      ? { snapshot: normalized, revision: space.revision, owned: true, deferredBlockPayloadIds, deferredToolCallMessageIds }
+      : { snapshot: normalized, revision: space.revision, owned: true };
   }
 
   async save(
@@ -1407,7 +1466,7 @@ export class SqliteStorage implements StorageAdapter {
     // Validation normalizes a detached copy. Historical raw values are not part
     // of normalization; omit them on the internal Unit of Work path.
     assertValidSnapshot(before ? { ...snapshot, openTail: [],
-      blocks: snapshot.blocks.map(({ l5Raw: _raw, ...block }) => ({ ...block, l5Raw: [] })) } : snapshot);
+      blocks: snapshot.blocks.map(copyBlockWithoutRaw) } : snapshot);
     if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0) {
       throw new TypeError('expectedRevision must be a non-negative integer');
     }

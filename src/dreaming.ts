@@ -331,7 +331,7 @@ export async function dreamingTool(memory: StrataGate, run: DreamingRun, action:
       return { result: { id: event.id, ...result, contentVersion }, evidenceIds }
     }
     if (args.kind === 'block') {
-      const block = memory.listBlocks().find(block => block.id === args.id)
+      const block = memory.hydrateBlock(args.id)
       if (run.scope === 'memory') {
         if (!block) throw new Error('Unknown Block')
         const visible = new Set(memory.dreamingMessages().map(message => message.id))
@@ -360,6 +360,7 @@ export async function dreamingTool(memory: StrataGate, run: DreamingRun, action:
       return { result: { id: view.node.id, ...textPage(view, args) }, evidenceIds }
     }
     if (run.scope === 'memory' && args.kind === 'message') {
+      memory.hydrateMessages([args.id])
       const message = memory.dreamingMessages().find(item => item.id === args.id)
       if (!message) throw new Error('Message unavailable')
       return { result: { id: message.id, ...textPage(message, args),
