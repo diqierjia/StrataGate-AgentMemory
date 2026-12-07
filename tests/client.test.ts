@@ -12,7 +12,7 @@ function loadSupportHelpers(stateValues: unknown[] = [], globals: Record<string,
     "    exports.name = 'stratagate-dsh'",
     "    exports.__test = { feedbackEmailUrl, copyReportAndComposeEmail, handleFeedbackEmailResult, HeaderStarLink, loadStarCount, formatStarCount, GitHubMarkIcon, StrataGateMark, GITHUB_FEEDBACK_ENABLED, FEEDBACK_EMAIL, EMAIL_BODY_HINT, feedbackDraftMarkdown, restoreFeedbackDraftValues, shouldExpandFeedbackPreview, handleFeedbackIssueResult, issueUrl, buildSupportReport, copyReportAndOpenIssue, downloadSupportReport, readFeedbackDeepLink, readFeedbackNavigationState, readNewFeedbackNavigationState, readGraphNodeNavigationState, readGraphNodeDeepLink, consumeFeedbackDeepLink, consumeGraphNodeDeepLink, feedbackLinkTarget, navigateToFeedback, navigateToGraphNode, installFeedbackLinkNavigation, NodePill, StaticEntityPill, EventMetadata, MemoryWeightTrajectory, ProcessingStatus, summaryUnavailable, SummaryUnavailable, TopicBootstrapNotice, taskStatus, OverviewPage, ProfilePage, ProfileLimitSettings, SettingsPage, SupportPage, ISSUE_URL, ISSUE_BODY_HINT, FEEDBACK_AI_PROMPT, apply }; exports.name = 'stratagate-dsh'",
   ).replace('exports.__test = {', 'exports.__test = { workspaceProjectKey, projectName, RetrievalModelSettings, MoreHome, DisplayPage, DailyNotesPage, DailyNotesSettings, renderDailyMarkdown, dailyRelative, dailyInline, DreamingPanel, overviewRuntimeState, MemoryPage, LongTermPage, ShortTermPage, BlockLayerPanel, visibleBlockLevel, BlockSelectionFeedback,')
-  .replace('exports.__test = {', 'exports.__test = { EventDetail, EventMemoryDetails, EventProvenanceTabs, EventDossierRail,')
+  .replace('exports.__test = {', 'exports.__test = { SystemPage, EventDetail, EventMemoryDetails, EventProvenanceTabs, EventDossierRail,')
   let definition: any
   runInNewContext(instrumented, {
     Blob,
@@ -64,6 +64,25 @@ function deepElementProps(tree: unknown): any[] {
 }
 
 describe('StrataGate Web client contract', () => {
+  it('dismisses one or all failures, refreshes the overview, and retains useful repair history', async () => {
+    const fetch = vi.fn(async (_url: string, _options: { body: string }) => ({ ok: true, json: async () => ({ dismissed: 1 }) }))
+    const refresh = vi.fn(async () => ({}))
+    const { SystemPage } = loadSupportHelpers([], { fetch })
+    const selected = { namespace: 'isolated', failedJobs: 2, blocks: 1, processingJobs: 0,
+      failedJobDetails: [{ kind: 'block-summary', id: 'block', lastError: 'failed' }, { kind: 'topic-projection', id: 'topic', lastError: 'failed' }],
+      duplicateRepair: { status: 'completed', scannedEvents: 0, candidates: 0 } }
+    const page = SystemPage({ selected, refresh })
+    expect(JSON.stringify(page)).not.toContain('历史重复记忆整理')
+    buttonProps(page, '忽略').onClick()
+    await vi.waitFor(() => expect(refresh).toHaveBeenCalledTimes(1))
+    expect(JSON.parse(fetch.mock.calls[0]![1]!.body)).toEqual({ namespace: 'isolated', kind: 'block-summary', id: 'block' })
+    buttonProps(page, '忽略全部失败提示').onClick()
+    await vi.waitFor(() => expect(refresh).toHaveBeenCalledTimes(2))
+    expect(JSON.parse(fetch.mock.calls[1]![1]!.body)).toEqual({ namespace: 'isolated', dismissAll: true })
+    const history = SystemPage({ selected: { ...selected, failedJobs: 0, duplicateRepair: { ...selected.duplicateRepair, hasUndoOrPendingManual: true } }, refresh })
+    expect(JSON.stringify(history)).toContain('历史重复记忆整理')
+    expect(buttonProps(history, '忽略全部失败提示')).toBeUndefined()
+  })
   it('matches trailing separators and preserves root workspace paths', async () => {
     const { webcrypto, createHash } = await import('node:crypto')
     const { workspaceProjectKey, projectName } = loadSupportHelpers([], { crypto: webcrypto, TextEncoder })

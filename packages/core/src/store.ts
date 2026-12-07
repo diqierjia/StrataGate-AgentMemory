@@ -109,6 +109,7 @@ import type {
 } from './types.js';
 import { DEFAULT_EVENT_DECAY_LAMBDA, criticalityFloor, memoryWeightAt } from './weights.js';
 import { toUtc8Iso } from './time.js';
+import { staleFailedJobs, type FailedJobRef } from './failed-jobs.js';
 import { MEMORY_TOPIC_PROJECTOR_VERSION, TOPIC_LEASE_MS, MemoryTopicDirectory, type MemoryTopic, type TopicBootstrapState, type TopicProjectionContext, type TopicProjectionJob, type TopicProjectionMode, type TopicProjectionResult } from './topics.js';
 
 export interface StrataGateOptions {
@@ -953,6 +954,46 @@ export class StrataGate {
     return [...this.summaryJobs.values()];
   }
 
+  /** Mark failure notices as resolved while retaining their error and source data. */
+  async dismissFailedJobs(refs?: readonly FailedJobRef[]): Promise<number> {
+    return this.commitMutation(() => {
+      const wanted = refs ? new Set(refs.map(ref => `${ref.kind}\0${ref.id}`)) : null;
+      const matches = (kind: FailedJobRef['kind'], id: string) => !wanted || wanted.has(`${kind}\0${id}`);
+      const now = toUtc8Iso(this.now());
+      let count = 0;
+      for (const [kind, jobs] of [['block-summary', this.summaryJobs], ['event-extraction', this.extractionJobs]] as const) {
+        for (const job of jobs.values()) if (job.status === 'failed' && !job.dismissedAt && matches(kind, job.blockId)) {
+          job.dismissedAt = now; count++;
+        }
+      }
+      for (const job of this.graphProjectionJobs.values()) if (job.status === 'failed' && !job.dismissedAt && matches('graph-projection', job.id)) {
+        job.dismissedAt = now; count++;
+      }
+      const topics = this.topicDirectory.snapshot();
+      for (const job of topics.jobs) if (job.status === 'failed' && !job.dismissedAt && matches('topic-projection', job.id)) {
+        job.dismissedAt = now; count++;
+      }
+      this.topicDirectory.restore(topics);
+      return count;
+    });
+  }
+
+  async settleStaleFailedJobs(): Promise<number> {
+    const stale = staleFailedJobs(this.exportSnapshot());
+    return stale.length ? this.dismissFailedJobs(stale) : 0;
+  }
+
+  async recordDreamingFailedJobRecovery(id: string, owner: string, epoch: number,
+    result: NonNullable<DreamingRun['failedJobRecovery']>): Promise<void> {
+    await this.commitMutation(() => {
+      const state = this.topicDirectory.snapshot();
+      const run = state.dreaming;
+      if (!run || run.id !== id || run.owner !== owner || run.epoch !== epoch || run.status !== 'running') throw new Error('Dreaming run changed');
+      run.failedJobRecovery = result;
+      this.topicDirectory.saveMemoryDreamingRun(run);
+    });
+  }
+
   private runManualRetry<T>(key: string, operation: () => Promise<T>): Promise<T> {
     const existing = this.manualRetryRuns.get(key) as Promise<T> | undefined;
     if (existing) return existing;
@@ -964,7 +1005,7 @@ export class StrataGate {
   }
 
   /** Give one failed Block Summary job a fresh, user-requested retry budget. */
-  async retryBlockSummary(id: string): Promise<ResumePendingResult> {
+  async retryBlockSummary(id: string, singleAttempt = false): Promise<ResumePendingResult> {
     const blockId = id.trim();
     if (!blockId) throw new TypeError('Block id must not be empty');
     return this.runManualRetry(`summary:${blockId}`, async () => {
@@ -978,7 +1019,8 @@ export class StrataGate {
         this.summaryJobs.set(blockId, {
           ...job,
           status: 'pending',
-          attempts: 0,
+          attempts: singleAttempt ? DERIVATION_MAX_ATTEMPTS - 1 : 0,
+          dismissedAt: undefined,
           lastError: null,
           nextRetryAt: null,
           updatedAt: toUtc8Iso(this.now()),
@@ -992,7 +1034,7 @@ export class StrataGate {
   }
 
   /** Retry only Event extraction for one failed Block without rerunning its Summary. */
-  async retryEventExtraction(id: string): Promise<EventCard[]> {
+  async retryEventExtraction(id: string, singleAttempt = false): Promise<EventCard[]> {
     const blockId = id.trim();
     if (!blockId) throw new TypeError('Block id must not be empty');
     return this.runManualRetry(`extraction:${blockId}`, async () => {
@@ -1007,7 +1049,8 @@ export class StrataGate {
         if (job.status !== 'failed') throw new Error(`Event extraction ${blockId} is ${job.status}, not failed`);
         this.extractionJobs.set(blockId, {
           ...job,
-          attempts: 0,
+          attempts: singleAttempt ? DERIVATION_MAX_ATTEMPTS - 1 : 0,
+          dismissedAt: undefined,
           lastError: null,
           nextRetryAt: null,
           updatedAt: toUtc8Iso(this.now()),
@@ -1018,7 +1061,7 @@ export class StrataGate {
   }
 
   /** Retry exactly one failed Graph projection batch. */
-  async retryGraphProjection(id: string): Promise<{ nodeIds: string[]; edgeIds: string[] }> {
+  async retryGraphProjection(id: string, singleAttempt = false): Promise<{ nodeIds: string[]; edgeIds: string[] }> {
     if (!this.graphCanProcess()) throw new Error('Knowledge Graph processing is disabled or paused');
     const jobId = id.trim();
     if (!jobId) throw new TypeError('Graph projection id must not be empty');
@@ -1043,7 +1086,8 @@ export class StrataGate {
           sourceEventIds: ids,
           createdEpoch: epoch,
           status: 'pending',
-          attempts: 0,
+          attempts: singleAttempt ? DERIVATION_MAX_ATTEMPTS - 1 : 0,
+          dismissedAt: undefined,
           lastError: null,
           nextRetryAt: null,
           leaseUntil: null,
@@ -1053,6 +1097,7 @@ export class StrataGate {
         delete replacement.claimToken;
         job.status = 'failed';
         job.lastError = 'Graph projection manually retried.';
+        job.dismissedAt = toUtc8Iso(this.now());
         job.nextRetryAt = null;
         job.leaseUntil = null;
         job.updatedAt = toUtc8Iso(this.now());
@@ -1101,6 +1146,17 @@ export class StrataGate {
     const discovery = discoverDreaming(blocks, this.openTail.filter(message => messages.has(message.id)), events, current.dreamingWatermark, notes, reviewIds);
     if (trigger === 'automatic' && !discovery.units.length) return null;
     return this.dreaming({ kind: 'start', owner, trigger, discovery, ...(includeAgentEvents ? {} : { allowedEventIds: events.map(event => event.id) }) });
+  }
+
+  canStartAutomaticMemoryDreaming(notes: Record<string, string>, includeAgentEvents = true): boolean {
+    const current = this.topicDirectory.snapshot();
+    if (current.dreaming && ['running', 'pausing', 'paused'].includes(current.dreaming.status)
+      || Date.parse(current.lastAutoDreamingAt ?? '') + DREAMING_AUTO_INTERVAL > this.now().getTime()) return false;
+    const messages = new Set(this.dreamingMessages().map(message => message.id));
+    const blocks = this.blocks.filter(block => block.l5Raw.some(message => messages.has(message.id)));
+    const events = (includeAgentEvents ? this.listAllEvents() : this.events).filter(event => event.status !== 'forgotten' && event.status !== 'archived');
+    const reviewIds = this.listExperiences(true).filter(item => item.status === 'needs-review').map(item => item.id);
+    return discoverDreaming(blocks, this.openTail.filter(message => messages.has(message.id)), events, current.dreamingWatermark, notes, reviewIds).units.length > 0;
   }
 
   getDreamingTopicVersion(id: string): string | undefined {
@@ -1744,10 +1800,10 @@ export class StrataGate {
     return this.topicDirectory.bootstrap();
   }
 
-  async claimNextTopicProjection(mode: TopicProjectionMode = 'all'): Promise<TopicProjectionContext | null> {
+  async claimNextTopicProjection(mode: TopicProjectionMode = 'all', jobId?: string): Promise<TopicProjectionContext | null> {
     await this.refreshExpiredDerivationLeases();
     if (!this.hasPendingTopicWork(mode)) return null;
-    return this.commitMutation(() => this.topicDirectory.claim(this.listAllEvents(), toUtc8Iso(this.now()), mode));
+    return this.commitMutation(() => this.topicDirectory.claim(this.listAllEvents(), toUtc8Iso(this.now()), mode, jobId));
   }
 
   async completeTopicProjection(jobId: string, result: TopicProjectionResult): Promise<{ topicIds: string[] }> {
@@ -1764,8 +1820,19 @@ export class StrataGate {
   }
 
   /** Queue only this exhausted, still-current input for a new bounded cycle. */
-  async retryTopicProjection(jobId: string): Promise<{ jobId: string; status: 'pending' }> {
-    return this.commitMutation(() => this.topicDirectory.retry(jobId, this.listAllEvents(), toUtc8Iso(this.now())));
+  async retryTopicProjection(jobId: string, singleAttempt = false): Promise<{ jobId: string; status: 'pending' }> {
+    return this.commitMutation(() => this.topicDirectory.retry(jobId, this.listAllEvents(), toUtc8Iso(this.now()), singleAttempt));
+  }
+
+  async retryAndClaimTopicProjection(jobId: string): Promise<TopicProjectionContext> {
+    return this.commitMutation(() => {
+      const events = this.listAllEvents();
+      const now = toUtc8Iso(this.now());
+      const queued = this.topicDirectory.retry(jobId, events, now, true);
+      const claimed = this.topicDirectory.claim(events, now, 'all', queued.jobId);
+      if (!claimed) throw new Error('Topic recovery could not claim its queued job');
+      return claimed;
+    });
   }
 
   /** Reload durable changes from another worker without creating a write or receipt. */
@@ -3092,6 +3159,7 @@ export class StrataGate {
       job.nameProvenanceRecoveryVersion = 1;
       job.claimEpoch = epoch;
       job.claimToken = randomUUID();
+      delete job.dismissedAt;
       job.status = 'running';
       job.leaseUntil = new Date(this.now().getTime() + DERIVATION_LEASE_MS).toISOString();
       job.attempts += 1;
@@ -5007,6 +5075,7 @@ export class StrataGate {
           this.summaryJobs.set(block.id, {
             ...current,
             status: 'running',
+            dismissedAt: undefined,
             attempts: current.attempts + 1,
             lastError: null,
             nextRetryAt: null,
@@ -5660,10 +5729,10 @@ export class StrataGate {
       }
     }
     for (const job of this.extractionJobs.values()) {
-      if (!blockIds.has(job.blockId)) throw new Error(`Unknown extraction job block in snapshot: ${job.blockId}`);
+      if (!blockIds.has(job.blockId) && job.status !== 'failed') throw new Error(`Unknown extraction job block in snapshot: ${job.blockId}`);
     }
     for (const job of this.summaryJobs.values()) {
-      if (!blockIds.has(job.blockId)) throw new Error(`Unknown summary job block in snapshot: ${job.blockId}`);
+      if (!blockIds.has(job.blockId) && job.status !== 'failed') throw new Error(`Unknown summary job block in snapshot: ${job.blockId}`);
     }
     const elementIds = new Set<string>();
     for (const element of this.elements) {
@@ -5720,6 +5789,7 @@ export class StrataGate {
     }
     for (const job of this.graphProjectionJobs.values()) {
       for (const eventId of job.sourceEventIds) if (!eventIds.has(eventId)) {
+        if (job.status === 'failed') continue; // Retained failure history may outlive a deleted source.
         throw new Error(`Graph projection ${job.id} references unknown event ${eventId}`);
       }
       for (const nodeId of job.nodeIds) if (!graphNodeIds.has(nodeId)) {

@@ -8,6 +8,7 @@ export * from './retrieval.js';
 export * from './search.js';
 export * from './profile.js';
 export * from './storage.js';
+export * from './failed-jobs.js';
 export * from './store.js';
 export * from './types.js';
 export * from './weights.js';

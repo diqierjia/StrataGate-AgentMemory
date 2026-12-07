@@ -23,6 +23,7 @@ export function isSyntheticSourceThreadId(threadId: string | undefined | null): 
 export type ExtractionJobStatus = 'running' | 'succeeded' | 'skipped' | 'failed';
 
 export interface ExtractionJob {
+  dismissedAt?: string | undefined;
   blockId: string;
   status: ExtractionJobStatus;
   attempts: number;
@@ -35,6 +36,7 @@ export interface ExtractionJob {
 export type BlockSummaryJobStatus = 'pending' | 'running' | 'succeeded' | 'skipped' | 'failed';
 
 export interface BlockSummaryJob {
+  dismissedAt?: string | undefined;
   blockId: string;
   status: BlockSummaryJobStatus;
   attempts: number;
@@ -70,6 +72,7 @@ export interface ElementProjectionJob {
 export type GraphProjectionJobStatus = 'pending' | 'running' | 'completed' | 'failed';
 
 export interface GraphProjectionJob {
+  dismissedAt?: string | undefined;
   id: string;
   sourceEventIds: string[];
   projectorVersion: number;

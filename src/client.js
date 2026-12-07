@@ -7391,10 +7391,38 @@ window.__ModuleLoader__.load({
     }
 
     function SystemPage({ selected, blocks, onBack, backLabel = '更多', refresh, onDuplicates }) {
-      const processing = blocks.filter((block) => block.status === 'processing').length
+      const processing = Number(selected.processingJobs || 0)
       const [refreshing, setRefreshing] = React.useState(false)
       const [feedback, setFeedback] = React.useState({ kind: '', text: '' })
+      const [retryingJob, setRetryingJob] = React.useState('')
+      const [jobFeedback, setJobFeedback] = React.useState({})
+      const dismissFailedJob = async (job) => {
+        const key = job ? job.kind + ':' + job.id : 'all'
+        setRetryingJob(key)
+        setFeedback({ kind: '', text: '' })
+        try {
+          const body = job ? { namespace: selected.namespace, kind: job.kind, id: job.id } : { namespace: selected.namespace, dismissAll: true }
+          await api('jobs/dismiss', {}, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+          await refresh({ propagateError: true })
+          setFeedback({ kind: 'done', text: job ? '已忽略失败提示' : '已忽略全部失败提示' })
+        } catch (reason) { setFeedback({ kind: 'failed', text: '操作失败：' + String(reason?.message || reason) }) }
+        finally { setRetryingJob('') }
+      }
+      const retryFailedJob = async (job) => {
+        const key = job.kind + ':' + job.id
+        setRetryingJob(key)
+        setJobFeedback(current => ({ ...current, [key]: '正在重试…' }))
+        try {
+          await api('jobs/retry', { namespace: selected.namespace, kind: job.kind, jobId: job.id }, { method: 'POST' })
+          setJobFeedback(current => ({ ...current, [key]: job.kind === 'topic-projection' ? '已重新排队' : '任务已完成' }))
+          await refresh({ propagateError: true })
+        } catch (reason) {
+          setJobFeedback(current => ({ ...current, [key]: '重试失败：' + String(reason?.message || reason) }))
+          try { await refresh({ propagateError: true }) } catch {}
+        } finally { setRetryingJob('') }
+      }
       const repair = selected.duplicateRepair
+      const showRepair = Boolean(repair && (repair.candidates || repair.merged || repair.needsReview || repair.failed || repair.awaitingAI || repair.hasUndoOrPendingManual))
       const checkStatus = () => {
         const before = processingFingerprint(selected)
         setRefreshing(true)
@@ -7407,9 +7435,23 @@ window.__ModuleLoader__.load({
         }).finally(() => setRefreshing(false))
       }
       return h(React.Fragment, null, h(BackBar, { label: backLabel, onBack }), h('div', { className: 'sg-intro' }, h('h2', null, '系统状态'), h('p', null, '仅在这里展示记忆处理的工程状态')), h('div', { className: 'sg-pipeline' },
-        [['Block 数量', selected.blocks], ['待处理任务', processing], ['失败任务', selected.failedJobs], ['最近整理时间', formatTime(selected.lastActivityAt)], ['Event 提取', selected.failedJobDetails?.some((item) => item.kind === 'event-extraction') ? '有失败' : '正常'], ['图谱投影', selected.failedJobDetails?.some((item) => item.kind === 'graph-projection') ? '有失败' : '正常']].map(([label, value]) => h('div', { key: label, className: 'sg-stage' }, h('span', null, label), h('span', { className: 'sg-stage-value ' + (label === '失败任务' && value ? 'failed' : 'waiting') }, String(value))))),
-        repair ? h('p', { className: 'sg-setting-note', role: 'status' }, '历史重复记忆整理' + (repair.status === 'completed' ? '已完成' : '进行中') + '：已扫描 ' + repair.scannedEvents + ' 张卡，归档重复卡 ' + repair.merged + ' 张；其余保留。' + (repair.failed ? ' 部分判断未完成，原卡已保留。' : '')) : null,
-        h('button', { type: 'button', className: 'sg-quiet-button', onClick: onDuplicates }, '查看重复候选与处理原因'),
+        [['Block 数量', selected.blocks], ['待处理任务', processing], ['失败任务', selected.failedJobs], ['最近整理时间', formatTime(selected.lastActivityAt)], ...[['Block 摘要', 'block-summary'], ['Event 提取', 'event-extraction'], ['图谱投影', 'graph-projection'], ['主题目录', 'topic-projection']].map(([label, kind]) => [label, selected.failedJobDetails?.some((item) => item.kind === kind) ? '有失败' : selected.processingJobDetails?.some((item) => item.kind === kind) ? '处理中' : '正常'])].map(([label, value]) => h('div', { key: label, className: 'sg-stage' }, h('span', null, label), h('span', { className: 'sg-stage-value ' + (label === '失败任务' && value ? 'failed' : 'waiting') }, String(value))))),
+        selected.failedJobs > 0 ? h('details', { className: 'sg-raw-group' },
+          h('summary', null, '查看失败任务（' + selected.failedJobs + '）'),
+          selected.failedJobs > 1 ? h('div', { className: 'sg-audit-body' }, h('button', { type: 'button', className: 'sg-quiet-button', disabled: Boolean(retryingJob), onClick: () => void dismissFailedJob() }, '忽略全部失败提示'), h('p', { className: 'sg-setting-note' }, '仅清理失败提示，不删除记忆内容')) : null,
+          (selected.failedJobDetails || []).map(job => {
+            const key = job.kind + ':' + job.id
+            const labels = { 'block-summary': '对话摘要', 'event-extraction': 'Event 提取', 'graph-projection': '图谱投影', 'topic-projection': '主题目录' }
+            const scope = job.threadIds?.length ? '会话：' + job.threadIds.join('、') : job.eventCount ? '涉及 ' + job.eventCount + ' 条 Event' : job.blockIds?.length ? 'Block：' + job.blockIds.join('、') : '任务：' + job.id
+            return h('div', { key, className: 'sg-audit-body' },
+              h('strong', null, labels[job.kind] || job.kind),
+              h('div', null, scope), h('div', null, '原因：' + (job.lastError || '未记录')),
+              h('div', null, '更新时间：' + formatTime(job.updatedAt)),
+              h('button', { type: 'button', className: 'sg-quiet-button', disabled: Boolean(retryingJob), onClick: () => void retryFailedJob(job) }, retryingJob === key ? '正在重试…' : '重试'),
+              h('button', { type: 'button', className: 'sg-quiet-button', disabled: Boolean(retryingJob), onClick: () => void dismissFailedJob(job) }, '忽略'),
+              jobFeedback[key] ? h('p', { role: 'status', className: 'sg-status-feedback' }, jobFeedback[key]) : null)
+          })) : null,
+        showRepair ? h(React.Fragment, null, h('p', { className: 'sg-setting-note', role: 'status' }, '历史重复记忆整理' + (repair.status === 'completed' ? '已完成' : '进行中') + '：已扫描 ' + repair.scannedEvents + ' 张卡，归档重复卡 ' + repair.merged + ' 张；其余保留。' + (repair.failed ? ' 部分判断未完成，原卡已保留。' : '')), h('button', { type: 'button', className: 'sg-quiet-button', onClick: onDuplicates }, '查看重复候选与处理原因')) : null,
         h('button', { type: 'button', className: 'sg-quiet-button', disabled: refreshing, onClick: () => void checkStatus(), style: { marginTop: '14px' } }, refreshing ? '↻ 正在读取…' : '↻ 重新检查'), feedback.text ? h('p', { className: 'sg-status-feedback ' + feedback.kind, role: feedback.kind === 'failed' ? 'alert' : 'status' }, feedback.text) : null)
     }
 

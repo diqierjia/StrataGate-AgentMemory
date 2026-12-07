@@ -608,6 +608,7 @@ export function dreamingStatus(run?: DreamingRun, snapshots: readonly DreamingEv
     waitingForProjection: !!run.waitingForProjection, replanRequired: !!run.replanRequired,
     completed: run.cursor, total: run.units.length, changedBatches: run.changedBatches, calls: run.calls,
     estimatedTokens: run.estimatedTokens,
+    failedJobRecovery: run.failedJobRecovery ?? null,
     changes: enrichDreamingChanges(run.changes, run.id, snapshots),
     letter: run.letter ?? null,
     updatedAt: run.updatedAt }
