@@ -152,6 +152,7 @@ interface EventSourceRow {
 }
 
 interface ExtractionJobRow {
+  dismissed_at?: string | null;
   block_id: string;
   status: ExtractionJob['status'];
   attempts: number;
@@ -167,6 +168,7 @@ interface ExternalMemoryImportJobRow {
 }
 
 interface BlockSummaryJobRow {
+  dismissed_at?: string | null;
   block_id: string;
   status: BlockSummaryJob['status'];
   attempts: number;
@@ -551,6 +553,7 @@ CREATE TABLE IF NOT EXISTS extraction_jobs (
   attempts INTEGER NOT NULL,
   last_error TEXT,
   next_retry_at TEXT,
+  dismissed_at TEXT,
   updated_at TEXT NOT NULL,
   PRIMARY KEY (namespace, block_id),
   FOREIGN KEY (namespace, block_id) REFERENCES blocks(namespace, id) ON DELETE CASCADE
@@ -563,6 +566,7 @@ CREATE TABLE IF NOT EXISTS block_summary_jobs (
   attempts INTEGER NOT NULL,
   last_error TEXT,
   next_retry_at TEXT,
+  dismissed_at TEXT,
   updated_at TEXT NOT NULL,
   PRIMARY KEY (namespace, block_id),
   FOREIGN KEY (namespace, block_id) REFERENCES blocks(namespace, id) ON DELETE CASCADE
@@ -1102,6 +1106,7 @@ export class SqliteStorage implements StorageAdapter {
       SELECT *
       FROM block_summary_jobs WHERE namespace = ? ORDER BY block_id
     `).all(key) as unknown as BlockSummaryJobRow[]).map<BlockSummaryJob>((row) => ({
+      ...(row.dismissed_at ? { dismissedAt: row.dismissed_at } : {}),
       blockId: row.block_id,
       status: row.status,
       attempts: row.attempts,
@@ -1252,6 +1257,7 @@ export class SqliteStorage implements StorageAdapter {
       SELECT *
       FROM extraction_jobs WHERE namespace = ? ORDER BY block_id
     `).all(key) as unknown as ExtractionJobRow[]).map<ExtractionJob>((row) => ({
+      ...(row.dismissed_at ? { dismissedAt: row.dismissed_at } : {}),
       blockId: row.block_id,
       status: row.status,
       attempts: row.attempts,
@@ -2088,36 +2094,38 @@ export class SqliteStorage implements StorageAdapter {
 
     const insertJob = this.database.prepare(`
       INSERT INTO extraction_jobs (
-        namespace, block_id, status, attempts, last_error, next_retry_at, updated_at, lease_until
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        namespace, block_id, status, attempts, last_error, next_retry_at, updated_at, lease_until, dismissed_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT (namespace, block_id) DO UPDATE SET
         status = excluded.status,
         attempts = excluded.attempts,
         last_error = excluded.last_error,
         next_retry_at = excluded.next_retry_at,
         updated_at = excluded.updated_at,
-        lease_until = excluded.lease_until
+        lease_until = excluded.lease_until,
+        dismissed_at = excluded.dismissed_at
     `);
     for (const job of snapshot.extractionJobs) {
       if (!includes('extractionJobs', job.blockId)) continue;
-      insertJob.run(namespace, job.blockId, job.status, job.attempts, job.lastError, job.nextRetryAt, job.updatedAt, job.leaseUntil ?? null);
+      insertJob.run(namespace, job.blockId, job.status, job.attempts, job.lastError, job.nextRetryAt, job.updatedAt, job.leaseUntil ?? null, job.dismissedAt ?? null);
     }
 
     const insertSummaryJob = this.database.prepare(`
       INSERT INTO block_summary_jobs (
-        namespace, block_id, status, attempts, last_error, next_retry_at, updated_at, lease_until
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        namespace, block_id, status, attempts, last_error, next_retry_at, updated_at, lease_until, dismissed_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT (namespace, block_id) DO UPDATE SET
         status = excluded.status,
         attempts = excluded.attempts,
         last_error = excluded.last_error,
         next_retry_at = excluded.next_retry_at,
         updated_at = excluded.updated_at,
-        lease_until = excluded.lease_until
+        lease_until = excluded.lease_until,
+        dismissed_at = excluded.dismissed_at
     `);
     for (const job of snapshot.summaryJobs) {
       if (!includes('summaryJobs', job.blockId)) continue;
-      insertSummaryJob.run(namespace, job.blockId, job.status, job.attempts, job.lastError, job.nextRetryAt, job.updatedAt, job.leaseUntil ?? null);
+      insertSummaryJob.run(namespace, job.blockId, job.status, job.attempts, job.lastError, job.nextRetryAt, job.updatedAt, job.leaseUntil ?? null, job.dismissedAt ?? null);
     }
 
     const insertElementProjectionJob = this.database.prepare(`
@@ -2810,6 +2818,9 @@ export class SqliteStorage implements StorageAdapter {
       });
     }
     this.immediateTransaction(() => {
+      for (const table of ['block_summary_jobs', 'extraction_jobs']) {
+        if (!this.hasColumn(table, 'dismissed_at')) this.database.exec(`ALTER TABLE ${table} ADD COLUMN dismissed_at TEXT`);
+      }
       this.database.exec('DROP INDEX IF EXISTS persistent_profile_single_consent');
       this.database.exec(`
         INSERT INTO persistent_profile_maintenance_baseline (id, started_at)

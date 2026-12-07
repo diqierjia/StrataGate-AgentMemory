@@ -258,13 +258,17 @@ describe('StrataGate admin routes', () => {
       lastError: 'isolated injected failure', nextRetryAt: terminal ? null : '2026-10-22T00:00:00Z', updatedAt: '2026-10-21T00:00:00Z' }]
     state.extractionJobs = [{ ...state.summaryJobs[0]!, status: 'failed' }]
     state.blocks[0]!.processingStatus = 'pending'
+    delete state.blocks[0]!.l0Title
+    delete state.blocks[0]!.l1Summary
     const before = JSON.stringify(state)
     const namespace = 'isolated:retry-state'
     const target = { adminNamespaces: async () => [namespace], adminSnapshot: async (key: string) => key === namespace ? state : null,
       adminSnapshotEntries: async () => [{ namespace, revision: 1, snapshot: state }], adminWorkspaceName: () => 'Isolated' } as unknown as StrataGateRuntime
     const dashboard = await request('/api/stratagate/dashboard?namespace=' + namespace, 'GET', target)
     const row = dashboard.body.overview.namespaces[0]
-    expect(row.failedJobDetails.find((job: any) => job.kind === 'block-summary').blockDetails[0].rawAvailable).toBe(true)
+    const summaryDetail = (terminal ? row.failedJobDetails : row.processingJobDetails).find((job: any) => job.kind === 'block-summary')
+    expect(summaryDetail.blockDetails[0].rawAvailable).toBe(true)
+    expect(row.failedJobDetails.some((job: any) => job.kind === 'block-summary')).toBe(terminal)
     expect(row.longTermExtractionGap).toBe(terminal)
     expect(row.taskStatus.blockSummary).toMatchObject({ terminalFailed: terminal ? 1 : 0, retryable: terminal ? 0 : 1 })
     const block = dashboard.body.data.blocks[0]
@@ -696,6 +700,7 @@ describe('StrataGate admin routes', () => {
       adminNamespaces: async () => ['dsh:project:issue-55'],
       adminSnapshot: async () => ({
         ...snapshot,
+        blocks: snapshot.blocks.map(block => ({ ...block, processingStatus: 'pending' as const })),
         summaryJobs: [],
         extractionJobs: [{
           blockId: 'blk_1', status: 'failed' as const, attempts: 3,
@@ -794,11 +799,11 @@ describe('StrataGate admin routes', () => {
         kind: 'event-extraction', id: 'blk_1', nextRetryAt: null,
         blockIds: ['blk_1'], threadIds: ['thread-retry'], turnRange: [1, 4],
       }),
-      expect.objectContaining({
-        kind: 'graph-projection', id: 'gproj_failed', nextRetryAt: '2026-08-18T00:05:00.000Z',
-        blockIds: ['blk_1'], threadIds: ['thread-retry'], sourceEventIds: ['evt_1'],
-      }),
     ]))
+    expect(overview.body.namespaces[0].failedJobDetails).not.toEqual(expect.arrayContaining([
+      expect.objectContaining({ kind: 'graph-projection', id: 'gproj_failed' }),
+    ]))
+    expect(overview.body.namespaces[0].failedJobDetails).toHaveLength(overview.body.namespaces[0].failedJobs)
 
     const exhaustedOverview = await request('/api/stratagate/overview', 'GET', {
       adminNamespaces: async () => ['dsh:project:test'],
@@ -852,14 +857,9 @@ describe('StrataGate admin routes', () => {
             longTerm: expect.objectContaining({ events: 1, answers: 1 }),
           }),
         }),
-        failedJobs: 1,
+        failedJobs: 0,
         processingJobs: 0,
-        failedJobDetails: [{
-          kind: 'event-extraction',
-          attempts: 2,
-          lastError: fullFailure.slice(0, 500),
-          lastErrorFull: fullFailure,
-        }],
+        failedJobDetails: [],
       }],
     })
     expect(overview.headers['Cache-Control']).toBe('no-store')

@@ -70,6 +70,7 @@ export interface DreamingReport {
   changes: DreamingChangeCounts;
 }
 export interface DreamingRun {
+  failedJobRecovery?: { settled: number; retried: number; recovered: number; remainingFailed: number };
   id: string; policyVersion: number; scope: 'directory' | 'memory';
   phase?: DreamingPhase;
   discoveryVersions?: Record<string, string>;

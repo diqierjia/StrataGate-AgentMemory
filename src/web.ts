@@ -25,6 +25,7 @@ import {
   profileLength,
   TOPIC_MAX_ATTEMPTS,
   safeTopicDiagnostics,
+  staleFailedJobs,
   type ElementCard,
   type EventCard,
   type ExternalMemoryAction,
@@ -723,8 +724,9 @@ function liveGraphProjection(snapshot: AdminReadModel, processing = true) {
   const eventIds = new Set([...snapshot.events, ...snapshot.agentEvents]
     .filter(({ status }) => status !== 'forgotten' && status !== 'archived')
     .map(({ id }) => id))
-  const jobs = snapshot.graphProjectionJobs.filter(job => job.lastError !== 'Graph claim revoked'
-    && (processing || job.status === 'completed') && job.sourceEventIds.some((id) => eventIds.has(id)))
+  const stale = new Set(staleFailedJobs(snapshot, false).filter(job => job.kind === 'graph-projection').map(job => job.id))
+  const jobs = snapshot.graphProjectionJobs.filter(job => !(job.status === 'failed' && (job.dismissedAt || stale.has(job.id))) && job.lastError !== 'Graph claim revoked'
+    && (processing || job.status === 'completed' || job.status === 'failed') && job.sourceEventIds.some((id) => eventIds.has(id)))
   const status = summarizeDerivationJobs(jobs, (job) => job.status === 'completed')
   const projected = new Set(jobs
     .filter(({ status, projectorVersion }) => status === 'completed' && projectorVersion === KNOWLEDGE_GRAPH_PROJECTOR_VERSION)
@@ -881,12 +883,15 @@ async function overview(runtime: StrataGateRuntime, cachedEntries?: readonly Adm
     const topicDirectory = new MemoryTopicDirectory(); topicDirectory.restore(snapshot.memoryTopicState)
     const topicState = topicDirectory.snapshot(topicEvents)
     const topicVersions = new Map(topicEvents.map((event) => [event.id, memoryTopicEventFingerprint(event)]))
-    const topicJobs = topicState.jobs.filter((job) => !job.superseded
+    const activeTopicVersions = new Map(topicEvents.filter(event => event.status === 'active').map((event) => [event.id, memoryTopicEventFingerprint(event)]))
+    const stale = new Set(staleFailedJobs(snapshot, false).map(job => `${job.kind}\0${job.id}`))
+    const topicJobs = topicState.jobs.filter((job) => !(job.status === 'failed' && (job.dismissedAt || !memoryTopicUnfinishedJobEventIds(job, topicState, activeTopicVersions).length)) && !job.superseded
       && (job.status === 'completed' || memoryTopicUnfinishedJobEventIds(job, topicState, topicVersions).length > 0))
     const describeTopicJob = (job: (typeof topicJobs)[number]) => {
       const diagnostics = safeTopicDiagnostics(job.diagnostics)
-      const lastError = diagnostics ? `${diagnostics.category}: ${diagnostics.reason}`
-        : ['timeout', 'source-changed', 'invalid-output', 'worker-failed'].includes(job.lastError ?? '') ? job.lastError : 'worker-failed'
+      const lastError = job.lastError && !['timeout', 'source-changed', 'invalid-output', 'worker-failed'].includes(job.lastError)
+        && diagnostics?.category === 'worker-failed' ? redact(job.lastError).slice(0, 500)
+        : diagnostics ? `${diagnostics.category}: ${diagnostics.reason}` : job.lastError ?? 'worker-failed'
       return { id: job.id, kind: 'topic-projection' as const,
         state: derivationJobState(job, job.status === 'completed'), status: job.status,
         attempts: job.attempts, nextRetryAt: job.nextRetryAt, updatedAt: job.updatedAt,
@@ -895,23 +900,25 @@ async function overview(runtime: StrataGateRuntime, cachedEntries?: readonly Adm
         blockIds: [], threadIds: [], blockDetails: [] }
     }
     const topicStatus = summarizeDerivationJobs(topicJobs, (job) => job.status === 'completed')
-    const summaryStatus = summarizeDerivationJobs(snapshot.summaryJobs, (job) => job.status === 'succeeded' || job.status === 'skipped')
-    const extractionStatus = summarizeDerivationJobs(snapshot.extractionJobs, (job) => job.status === 'succeeded' || job.status === 'skipped')
+    const summaryJobs = snapshot.summaryJobs.filter(job => !(job.status === 'failed' && (job.dismissedAt || stale.has(`block-summary\0${job.blockId}`))))
+    const extractionJobs = snapshot.extractionJobs.filter(job => !(job.status === 'failed' && (job.dismissedAt || stale.has(`event-extraction\0${job.blockId}`))))
+    const summaryStatus = summarizeDerivationJobs(summaryJobs, (job) => job.status === 'succeeded' || job.status === 'skipped')
+    const extractionStatus = summarizeDerivationJobs(extractionJobs, (job) => job.status === 'succeeded' || job.status === 'skipped')
     const policy = runtime.adminGraphSettings?.()
     const graphWork = liveGraphProjection(snapshot, policy ? policy.enabled && !policy.paused : true)
     const graphStatus = graphWork.status
     const failedJobs = summaryStatus.terminalFailed + extractionStatus.terminalFailed + graphStatus.terminalFailed + topicStatus.terminalFailed
     const processingJobs = summaryStatus.processing + extractionStatus.processing + graphStatus.processing + topicStatus.processing
     const failedJobDetails = [
-      ...topicJobs.filter((job) => job.status === 'failed').map(describeTopicJob),
-      ...snapshot.summaryJobs
-        .filter(({ status }) => status === 'failed')
+      ...topicJobs.filter((job) => derivationJobState(job, job.status === 'completed') === 'terminal-failed').map(describeTopicJob),
+      ...summaryJobs
+        .filter((job) => derivationJobState(job, job.status === 'succeeded' || job.status === 'skipped') === 'terminal-failed')
         .map((job) => describeBlockJob('block-summary', job)),
-      ...snapshot.extractionJobs
-        .filter(({ status }) => status === 'failed')
+      ...extractionJobs
+        .filter((job) => derivationJobState(job, job.status === 'succeeded' || job.status === 'skipped') === 'terminal-failed')
         .map((job) => describeBlockJob('event-extraction', job)),
       ...graphWork.jobs
-        .filter(({ status }) => status === 'failed')
+        .filter((job) => derivationJobState(job, job.status === 'completed') === 'terminal-failed')
         .map(describeGraphJob),
     ]
     const processingJobDetails = [
@@ -2266,6 +2273,27 @@ export async function handleAdminRequest(runtime: StrataGateRuntime, req: WebReq
     } else if (path === '/api/stratagate/jobs/retry') {
       if (req.method !== 'POST') throw new AdminHttpError(405, 'StrataGate job retry requires POST')
       sendJson(res, 200, await retryJob(runtime, url))
+    } else if (path === '/api/stratagate/jobs/dismiss') {
+      if (req.method !== 'POST') throw new AdminHttpError(405, 'StrataGate job dismissal requires POST')
+      let body = req.body
+      if (body === undefined && typeof req[Symbol.asyncIterator] === 'function') {
+        const chunks: Buffer[] = []; let size = 0
+        for await (const chunk of req as AsyncIterable<Uint8Array | string>) {
+          const value = Buffer.from(chunk); size += value.length
+          if (size > 65536) throw new AdminHttpError(413, 'Job dismissal exceeds 64 KB')
+          chunks.push(value)
+        }
+        body = Buffer.concat(chunks).toString('utf8')
+      }
+      if (typeof body === 'string') { try { body = JSON.parse(body) } catch { throw new AdminHttpError(400, 'Invalid JSON') } }
+      const input = body && typeof body === 'object' ? body as Record<string, unknown> : {}
+      const namespace = typeof input.namespace === 'string' ? input.namespace.trim() : ''
+      const kinds = ['block-summary', 'event-extraction', 'graph-projection', 'topic-projection']
+      if (!namespace || (input.dismissAll !== true && (typeof input.kind !== 'string' || !kinds.includes(input.kind) || typeof input.id !== 'string' || !input.id.trim()))) throw new AdminHttpError(400, 'Invalid job dismissal')
+      await requiredSnapshot(runtime, namespace)
+      sendJson(res, 200, await runtime.adminDismissFailedJob(namespace, input.dismissAll === true ? { dismissAll: true } : {
+        kind: input.kind as 'block-summary' | 'event-extraction' | 'graph-projection' | 'topic-projection', id: input.id as string,
+      }))
     } else if (path === '/api/stratagate/topics/retry') {
       if (req.method !== 'POST') throw new AdminHttpError(405, 'Topic retry requires POST')
       sendJson(res, 200, await retryTopicProjection(runtime, url))

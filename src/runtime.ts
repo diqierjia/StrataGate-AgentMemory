@@ -64,6 +64,8 @@ import {
   type StrataGateSnapshot,
   type MemoryTopic,
   DREAMING_IDLE_TIME,
+  staleFailedJobs,
+  type FailedJobRef,
 } from '@diqier/stratagate'
 // Value import: the semantic lane filters with the same predicate the lexical
 // lanes use, so a vector hit cannot bypass the caller's structured filters.
@@ -517,6 +519,8 @@ export class StrataGateRuntime {
   private dailyLetterController: AbortController | undefined
   private lastMainActivity = Date.now()
   private readonly adminJobRetryRuns = new Map<string, Promise<unknown>>()
+  private readonly failedJobRecoveryRuns = new Map<string, Promise<NonNullable<DreamingRun['failedJobRecovery']>>>()
+  private readonly pendingAutomaticRecovery = new Map<string, NonNullable<DreamingRun['failedJobRecovery']>>()
   private readonly feedbackDrafts = new Map<string, FeedbackDraft>()
   private readonly pendingTurns = new Map<string, FoldedTurn[]>()
   private readonly drainTimers = new Map<string, ReturnType<typeof setTimeout>>()
@@ -2602,6 +2606,7 @@ export class StrataGateRuntime {
     this.surfaceMaintenance.clear()
     await Promise.allSettled(this.externalImportRuns.values())
     await Promise.allSettled(this.dreamingRuns.values())
+    await Promise.allSettled(this.failedJobRecoveryRuns.values())
     await this.dailyLetterRun
     this.dailyLetters?.close()
     await this.dreamingHost?.close()
@@ -3569,10 +3574,17 @@ export class StrataGateRuntime {
       }
       const dates = this.dailyNotesEnabled ? await this.dailyNotes.versions(namespace) : {}
       if (!idle()) return
+      const eligible = await this.retryExternalImportWrite(namespace, memory => Promise.resolve(memory.canStartAutomaticMemoryDreaming(dates, this.agentMemoryRetrievalWeight > 0)))
+      if (!eligible || !idle()) continue
+      const recovery = this.pendingAutomaticRecovery.get(namespace) ?? await this.recoverFailedJobsForDreaming(namespace)
+      this.pendingAutomaticRecovery.set(namespace, recovery)
+      if (!idle()) return
       const run = await this.retryExternalImportWrite(namespace, memory => idle()
         ? memory.startMemoryDreaming(this.dreamingOwner, 'automatic', dates, this.agentMemoryRetrievalWeight > 0)
         : Promise.resolve(null))
       if (run) {
+        await this.retryExternalImportWrite(namespace, memory => memory.recordDreamingFailedJobRecovery(run.id, this.dreamingOwner, run.epoch, recovery))
+        this.pendingAutomaticRecovery.delete(namespace)
         if (!this.dreamingSettings().autoEnabled) {
           await this.dreamingMutate(namespace, run, { kind: 'suspend', reason: DREAMING_AUTO_DISABLED_REASON }).catch(() => {})
           return
@@ -3677,6 +3689,64 @@ export class StrataGateRuntime {
     return { sessionId: await this.dreamingHost.open(namespace, run) }
   }
 
+  private async recoverFailedJobsForDreaming(namespace: string): Promise<NonNullable<DreamingRun['failedJobRecovery']>> {
+    const existing = this.failedJobRecoveryRuns.get(namespace)
+    if (existing) return existing
+    const task = (async () => {
+      let settled = await this.retryExternalImportWrite(namespace, memory => memory.settleStaleFailedJobs())
+      const list = async (): Promise<FailedJobRef[]> => {
+        const snapshot = await this.adminSnapshot(namespace)
+        if (!snapshot) return []
+        const stale = new Set(staleFailedJobs(snapshot).map(job => `${job.kind}\0${job.id}`))
+        const terminal = (job: { status: string; attempts: number; nextRetryAt: string | null; dismissedAt?: string | undefined }) =>
+          job.status === 'failed' && !job.dismissedAt && (job.attempts >= DERIVATION_MAX_ATTEMPTS || !job.nextRetryAt || !Number.isFinite(Date.parse(job.nextRetryAt)))
+        return [
+          ...snapshot.summaryJobs.filter(terminal).map(job => ({ kind: 'block-summary' as const, id: job.blockId })),
+          ...snapshot.extractionJobs.filter(terminal).map(job => ({ kind: 'event-extraction' as const, id: job.blockId })),
+          ...snapshot.graphProjectionJobs.filter(terminal).map(job => ({ kind: 'graph-projection' as const, id: job.id })),
+          ...(snapshot.memoryTopicState?.jobs ?? []).filter(terminal).map(job => ({ kind: 'topic-projection' as const, id: job.id })),
+        ].filter(job => !stale.has(`${job.kind}\0${job.id}`))
+      }
+      let retried = 0; let recovered = 0
+      for (const job of (await list()).slice(0, 20)) {
+        if (this.closed || !this.models.isReady()) break
+        if (!(await list()).some(current => current.kind === job.kind && current.id === job.id)) continue
+        if (job.kind === 'graph-projection' && (!this.graphEnabled || this.graphStore().graphSettings().paused)) continue
+        if (job.kind === 'topic-projection' && typeof this.models.topicProjector !== 'function') continue
+        retried++
+        try {
+          if (job.kind === 'topic-projection') await this.recoverFailedTopic(namespace, job.id)
+          else await this.adminRetryJob(namespace, job.kind, job.id, true)
+          recovered++
+        } catch (error) { this.onIngestError(error) }
+      }
+      settled += await this.retryExternalImportWrite(namespace, memory => memory.settleStaleFailedJobs())
+      return { settled, retried, recovered, remainingFailed: (await list()).length }
+    })()
+    this.failedJobRecoveryRuns.set(namespace, task)
+    try { return await task } finally { if (this.failedJobRecoveryRuns.get(namespace) === task) this.failedJobRecoveryRuns.delete(namespace) }
+  }
+
+  private async recoverFailedTopic(namespace: string, id: string): Promise<void> {
+    const update = this.settingsTail.catch(() => {}).then(async () => {
+      const { memory, owned } = await this.openAdminMemory(namespace, { derivation: true })
+      try {
+        await this.refreshExternalImportMemory(namespace, memory)
+        const job = await this.retryTopicWrite(namespace, memory, () => memory.retryAndClaimTopicProjection(id))
+        try {
+          const result = await this.models.runDetached(`stratagate-recovery:${namespace}`, () =>
+            memory.runTopicProjectionModel(job.jobId, () => this.models.topicProjector(job)), undefined, namespace)
+          await this.retryTopicWrite(namespace, memory, () => memory.completeTopicProjection(job.jobId, result))
+        } catch (error) {
+          await this.retryTopicWrite(namespace, memory, () => memory.failTopicProjection(job.jobId, error))
+          throw error
+        }
+      } finally { if (owned) await memory.close() }
+    })
+    this.settingsTail = update.then(() => {}, () => {})
+    return update
+  }
+
   async adminDreamingControl(namespace: string, action: string, id?: string): Promise<unknown> {
     if (this.closed) throw new Error('Runtime is closed')
     if (this.dreamingScope === 'directory' && (action === 'start' || action === 'resume') && [...this.dreamingRuns.keys()].some(key => key !== namespace)) {
@@ -3687,12 +3757,17 @@ export class StrataGateRuntime {
     else if (action === 'resume' && id) command = { kind: 'resume', id, owner: this.dreamingOwner, trigger: 'manual' }
     else if ((action === 'pause' || action === 'terminate') && id) command = { kind: action, id }
     else throw new Error('Invalid Dreaming control')
+    const existingRun = action === 'start' ? (await this.adminSnapshot(namespace))?.memoryTopicState?.dreaming : undefined
+    const recovery = action === 'start' && !['running', 'pausing', 'paused'].includes(existingRun?.status ?? '')
+      ? await this.recoverFailedJobsForDreaming(namespace) : undefined
     const dates = action === 'start' && this.dreamingScope === 'memory' && this.dailyNotesEnabled ? await this.dailyNotes.versions(namespace) : {}
     const run = await this.retryExternalImportWrite(namespace, memory => command.kind === 'start' && this.dreamingScope === 'memory'
       ? memory.startMemoryDreaming(this.dreamingOwner, 'manual', dates, this.agentMemoryRetrievalWeight > 0)
       : memory.dreaming(command.kind === 'start' && this.agentMemoryRetrievalWeight <= 0
         ? { ...command, allowedEventIds: memory.listEvents().filter(event => event.status !== 'forgotten' && event.status !== 'archived').map(event => event.id) } : command))
     if (!run) throw new Error('Dreaming did not start')
+    if (recovery && run.status === 'running') await this.retryExternalImportWrite(namespace, memory =>
+      memory.recordDreamingFailedJobRecovery(run.id, this.dreamingOwner, run.epoch, recovery))
     if (action === 'terminate') this.dreamingControllers.get(namespace)?.abort(new Error('用户已终止本轮 Dreaming'))
     if ((action === 'start' || action === 'resume') && run.status === 'running') this.startDreaming(namespace, run)
     if (action === 'terminate') this.wakeBackgroundWorker()
@@ -4539,7 +4614,21 @@ export class StrataGateRuntime {
     return update
   }
 
-  async adminRetryJob(namespace: string, kind: 'block-summary' | 'event-extraction' | 'graph-projection' | 'topic-projection', id: string): Promise<unknown> {
+  async adminDismissFailedJob(namespace: string, input: { kind?: 'block-summary' | 'event-extraction' | 'graph-projection' | 'topic-projection'; id?: string; dismissAll?: boolean }): Promise<{ dismissed: number }> {
+    const key = namespace.trim()
+    if (!key || (!input.dismissAll && (!input.kind || !input.id?.trim()))) throw new TypeError('namespace and job are required')
+    const update = this.settingsTail.catch(() => {}).then(async () => {
+      const { memory, owned } = await this.openAdminMemory(key)
+      try {
+        await this.refreshExternalImportMemory(key, memory)
+        return { dismissed: await memory.dismissFailedJobs(input.dismissAll ? undefined : [{ kind: input.kind!, id: input.id!.trim() }]) }
+      } finally { if (owned) await memory.close() }
+    })
+    this.settingsTail = update.then(() => {}, () => {})
+    return update
+  }
+
+  async adminRetryJob(namespace: string, kind: 'block-summary' | 'event-extraction' | 'graph-projection' | 'topic-projection', id: string, singleAttempt = false): Promise<unknown> {
     if (kind === 'graph-projection' && (!this.graphEnabled || this.graphStore().graphSettings().paused)) throw new Error('Knowledge Graph processing is disabled or paused')
     const key = namespace.trim()
     const jobId = id.trim()
@@ -4573,9 +4662,9 @@ export class StrataGateRuntime {
         const threadId = block?.threadId ?? `admin-job-retry:${kind}:${jobId}`
         const session = block?.threadId ? this.knownSessions.get(block.threadId)?.deref() : undefined
         const retry = async (): Promise<unknown> => {
-          if (kind === 'block-summary') return memory.retryBlockSummary(jobId)
-          if (kind === 'event-extraction') return memory.retryEventExtraction(jobId)
-          return memory.retryGraphProjection(jobId)
+          if (kind === 'block-summary') return memory.retryBlockSummary(jobId, singleAttempt)
+          if (kind === 'event-extraction') return memory.retryEventExtraction(jobId, singleAttempt)
+          return memory.retryGraphProjection(jobId, singleAttempt)
         }
         if (!this.models.isReady(session)) {
           throw new Error('StrataGate model adapter is not ready; retry after DSH finishes registering adapters')

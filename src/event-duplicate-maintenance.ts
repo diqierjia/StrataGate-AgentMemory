@@ -27,7 +27,8 @@ function repairSummary(state: RepairState | null) {
     needsReview: state.pairs.filter(({ outcome, userReviewed, aiResolved }) => !userReviewed && !aiResolved && (outcome === 'kept' || outcome === 'failed')).length,
     aiHandled: state.pairs.filter(pair => pair.aiResolved).length,
     awaitingAI: state.pairs.filter(pair => !pair.outcome && !pair.userReviewed).length,
-    failed: state.pairs.filter(({ outcome }) => outcome === 'failed').length }
+    failed: state.pairs.filter(({ outcome }) => outcome === 'failed').length,
+    hasUndoOrPendingManual: state.pairs.some(pair => Boolean(pair.undo || pair.manualResolution)) }
 }
 
 /** Private repair journal, including inverse records for manual operations. Scanning never changes memory. */

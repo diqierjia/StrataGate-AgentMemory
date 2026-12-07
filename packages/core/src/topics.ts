@@ -99,6 +99,7 @@ export interface StoredMemoryTopic extends Omit<MemoryTopic, 'coverage' | 'isFal
 }
 
 export interface TopicProjectionJob {
+  dismissedAt?: string;
   id: string;
   sourceEventIds: string[];
   sourceVersions: Record<string, string>;
@@ -800,7 +801,7 @@ export class MemoryTopicDirectory {
     return result;
   }
 
-  claim(events: readonly EventCard[], now: string, mode: TopicProjectionMode = 'all'): TopicProjectionContext | null {
+  claim(events: readonly EventCard[], now: string, mode: TopicProjectionMode = 'all', jobId?: string): TopicProjectionContext | null {
     // Durable namespace-level arbitration, also checked inside the commit so
     // another process cannot claim work after the user starts Dreaming.
     if (this.dreamingReservesDirectory()) return null;
@@ -813,7 +814,7 @@ export class MemoryTopicDirectory {
     if (this.state.jobs.some((job) => job.status === 'running')) return null;
     const sources = new Map(events.filter(visible).map((event) => [event.id, event]));
     const versions = sourceVersions(sources);
-    const eligible = this.state.jobs.filter((job) => !job.superseded && job.attempts < TOPIC_MAX_ATTEMPTS
+    const eligible = this.state.jobs.filter((job) => (!jobId || job.id === jobId) && !job.superseded && job.attempts < TOPIC_MAX_ATTEMPTS
       && ((job.status === 'pending' && (job.nextRetryAt === null || Date.parse(job.nextRetryAt) <= Date.parse(now))) || (job.status === 'failed' && job.nextRetryAt !== null
         && Date.parse(job.nextRetryAt) <= Date.parse(now)))
       && jobInputsCurrent(job, versions) && this.jobMatchesMode(job, versions, mode))
@@ -821,6 +822,7 @@ export class MemoryTopicDirectory {
         || Number(this.isBootstrap(a.sourceEventIds[0]!, versions.get(a.sourceEventIds[0]!)!, a.sectionBackfillTopicId))
         - Number(this.isBootstrap(b.sourceEventIds[0]!, versions.get(b.sourceEventIds[0]!)!, b.sectionBackfillTopicId)))[0];
     let job = eligible;
+    if (jobId && !job) return null;
     if (job && !job.manualAttemptPending && this.isBootstrap(job.sourceEventIds[0]!, versions.get(job.sourceEventIds[0]!)!, job.sectionBackfillTopicId)
       && mode === 'all' && this.pendingWork(events).some(({ event, sectionBackfillTopicId }) =>
         !this.isBootstrap(event.id, versions.get(event.id)!, sectionBackfillTopicId))) job = undefined;
@@ -835,6 +837,7 @@ export class MemoryTopicDirectory {
         context: null, dependencyVersions: {}, candidateVersions: {}, topicIds: [],
         createdAt: now, updatedAt: now };
       this.state.jobs.push(job);
+      delete job.dismissedAt;
     }
     if (!job) {
       const pending = this.pendingWork(events).filter(({ event, sectionBackfillTopicId }) =>
@@ -1132,7 +1135,8 @@ export class MemoryTopicDirectory {
       eventCount: job.sourceEventIds.length, candidateTopicCount: diagnostic?.candidateTopicCount ?? job.context?.existingTopics.length,
       attempt: job.attempts, splitDepth: job.splitDepth ?? 0 });
     job.status = 'failed'; job.context = null; job.leaseUntil = null;
-    job.lastError = category === 'validation-failed' ? `${category}: ${job.diagnostics!.reason}` : category;
+    job.lastError = diagnostic ? (category === 'validation-failed' ? `${category}: ${job.diagnostics!.reason}` : category)
+      : message.slice(0, 2_000);
     job.nextRetryAt = !isTerminalModelError(error) && job.attempts < TOPIC_MAX_ATTEMPTS
       ? new Date(Date.parse(now) + 30_000 * 2 ** Math.max(0, job.attempts - 1)).toISOString() : null;
     job.updatedAt = now;
@@ -1182,16 +1186,18 @@ export class MemoryTopicDirectory {
     return job;
   }
 
-  retry(id: string, events: readonly EventCard[], now: string): { jobId: string; status: 'pending' } {
+  retry(id: string, events: readonly EventCard[], now: string, singleAttempt = false): { jobId: string; status: 'pending' } {
     const previous = this.requireJob(id);
     const sources = new Map(events.filter(visible).map((event) => [event.id, event]));
     const versions = sourceVersions(sources);
     const ids = memoryTopicUnfinishedJobEventIds(previous, this.state, versions);
-    if (previous.superseded || previous.status !== 'failed' || previous.attempts < TOPIC_MAX_ATTEMPTS
+    if (previous.superseded || previous.status !== 'failed' || (!singleAttempt && previous.attempts < TOPIC_MAX_ATTEMPTS)
       || previous.nextRetryAt !== null || !jobInputsCurrent(previous, versions) || !ids.length) {
       throw new Error('Topic retry conflict: failure is no longer current or retryable.');
     }
     const job = this.requeue(previous, ids, versions, now);
+    if (singleAttempt) job.attempts = TOPIC_MAX_ATTEMPTS - 1;
+    delete job.dismissedAt;
     job.manualAttemptPending = true;
     this.synchronize(events, now);
     return { jobId: job.id, status: 'pending' };
