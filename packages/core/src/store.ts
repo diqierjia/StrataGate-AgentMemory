@@ -5433,6 +5433,7 @@ export class StrataGate {
     const beforeDeferredTools = [...this.deferredToolCallMessageIds];
     try {
       const result = await mutation();
+      this.pruneDeletedDeferredPayloads();
       this.topicDirectory.synchronize(this.listAllEvents(), toUtc8Iso(this.now()));
       await this.persist(before, graphEpoch);
       return result;
@@ -5446,6 +5447,16 @@ export class StrataGate {
       for (const id of beforeRawDeletes) this.pendingRawDeletes.add(id);
       throw error;
     }
+  }
+
+  /** Deferred IDs belong only to live records; reconcile all mutation paths before saving. */
+  private pruneDeletedDeferredPayloads(): void {
+    if (this.deferredBlockPayloadIds.size === 0 && this.deferredToolCallMessageIds.size === 0) return;
+    const blockIds = new Set(this.blocks.map(block => block.id));
+    const messageIds = new Set(this.openTail.map(message => message.id));
+    for (const block of this.blocks) for (const message of block.l5Raw) messageIds.add(message.id);
+    for (const id of this.deferredBlockPayloadIds) if (!blockIds.has(id)) this.deferredBlockPayloadIds.delete(id);
+    for (const id of this.deferredToolCallMessageIds) if (!messageIds.has(id)) this.deferredToolCallMessageIds.delete(id);
   }
 
   private async persist(before?: StrataGateSnapshot, graphEpoch?: number): Promise<void> {
