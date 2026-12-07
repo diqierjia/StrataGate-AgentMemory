@@ -1,3 +1,4 @@
+import { isTerminalModelError } from './model-error.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { bm25Rank, weightedSearchTokens } from './search.js';
 import { previewMemoryTitle } from './events.js';
@@ -1132,7 +1133,7 @@ export class MemoryTopicDirectory {
       attempt: job.attempts, splitDepth: job.splitDepth ?? 0 });
     job.status = 'failed'; job.context = null; job.leaseUntil = null;
     job.lastError = category === 'validation-failed' ? `${category}: ${job.diagnostics!.reason}` : category;
-    job.nextRetryAt = job.attempts < TOPIC_MAX_ATTEMPTS
+    job.nextRetryAt = !isTerminalModelError(error) && job.attempts < TOPIC_MAX_ATTEMPTS
       ? new Date(Date.parse(now) + 30_000 * 2 ** Math.max(0, job.attempts - 1)).toISOString() : null;
     job.updatedAt = now;
     // Only the bridge's explicit finish=max-tokens signal authorizes splitting.

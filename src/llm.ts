@@ -1151,7 +1151,7 @@ Use project scope for repository decisions, user scope for stable preferences/id
       if (error instanceof Error && /^StrataGate structured model task timed out after \d+ms$/.test(error.message)) {
         throw new TopicProjectionError('timeout', 'structured model task timed out')
       }
-      throw new TopicProjectionError('provider-failed', 'provider or route error')
+      throw error
     }
   }
 
@@ -1315,7 +1315,9 @@ Use project scope for repository decisions, user scope for stable preferences/id
                 : kind === 'summarizer' ? summarizerTargetOutput
                   : this.config.maxOutputTokens,
         sessionId: execution.sessionId,
-        purpose: 'compaction',
+        // Older DSH versions declare only the host's two built-in purposes.
+        // The runtime forwards this producer-owned purpose unchanged.
+        purpose: 'stratagate-memory' as NonNullable<Parameters<typeof this.ctx.llm.stream>[0]['purpose']>,
       }
       if (kind === 'dailyLetter' || kind === 'summarizer') {
         const window = this.contextWindows.get(routeKey)
@@ -1401,12 +1403,12 @@ Use project scope for repository decisions, user scope for stable preferences/id
         }
         await this.consumeStructuredStream(request, assembler)
       } catch (error) {
-        if (!noAdapterRetried && isNoAdapter(error)) {
+        if (!isTerminalModelError(error) && !noAdapterRetried && isNoAdapter(error)) {
           noAdapterRetried = true
           attempt -= 1
           continue
         }
-        if (useOff && isOffRejection(error)) {
+        if (!isTerminalModelError(error) && useOff && isOffRejection(error)) {
           this.offCapabilities.set(routeKey, 'unsupported')
           useOff = false
           offFallback = true
@@ -1416,7 +1418,9 @@ Use project scope for repository decisions, user scope for stable preferences/id
         }
         if (isTopic) {
           const timedOut = error instanceof Error && /^StrataGate structured model task timed out after \d+ms$/.test(error.message)
-          throw topicError(timedOut ? 'timeout' : 'provider-failed', timedOut ? 'structured model task timed out' : 'provider or route error')
+          const wrapped = topicError(timedOut ? 'timeout' : 'provider-failed', timedOut ? 'structured model task timed out' : 'provider or route error')
+          Object.defineProperty(wrapped, 'cause', { value: error, configurable: true })
+          throw wrapped
         }
         throw error
       }
@@ -1425,7 +1429,8 @@ Use project scope for repository decisions, user scope for stable preferences/id
       if (kind === 'extractor' && finish.kind === 'max-tokens') throw new ExtractionCapacityError('output')
       if (isTopic) topicDiagnostics.finishReason = finish.kind
       if (finish.kind === 'error' || finish.kind === 'aborted') {
-        const failure = new Error(`StrataGate model call failed [${finish.failure.code}]: ${finish.failure.message}`)
+        const failure = modelStreamError(finish.failure)
+        if (isTerminalModelError(failure)) throw failure
         if (!noAdapterRetried && isNoAdapter(finish.failure)) {
           noAdapterRetried = true
           attempt -= 1
@@ -1439,7 +1444,6 @@ Use project scope for repository decisions, user scope for stable preferences/id
           attempt -= 1
           continue
         }
-        if (isTopic) throw topicError('provider-failed', 'provider or route error')
         throw failure
       }
       if (useOff) this.offCapabilities.set(routeKey, 'supported')
@@ -1466,6 +1470,9 @@ Use project scope for repository decisions, user scope for stable preferences/id
             .filter((block): block is Extract<ContentBlock, { type: 'text' | 'reasoning' }> => block.type === 'text' || (!isTopic && block.type === 'reasoning'))
             .map((block) => block.text)
             .join('\n')
+          if (calls.length === 0 && /<bili-snapshot\b/i.test(textFallback)) {
+            throw new Error('StrataGate received an unexpected text response from an upstream service or plugin; a compatibility plugin may have intercepted the request (<bili-snapshot>).')
+          }
           try {
             parsed = parseJsonResponse(textFallback, STRUCTURED_FIELDS[kind])
           } catch {
@@ -1658,7 +1665,13 @@ Use project scope for repository decisions, user scope for stable preferences/id
           const stream = this.diagnostics && scope
             ? observeModelStream(this.diagnostics, scope, timedRequest, () => this.ctx.llm.stream(timedRequest))
             : this.ctx.llm.stream(timedRequest)
-          for await (const chunk of stream) assembler.push(chunk)
+          for await (const chunk of stream) {
+            // Capture the original failure before BlockAssembler normalizes it.
+            if (chunk.type === 'finish' && (chunk.reason.kind === 'error' || chunk.reason.kind === 'aborted')) {
+              throw modelStreamError(chunk.reason.failure)
+            }
+            assembler.push(chunk)
+          }
         })(),
         timeout,
         aborted,
@@ -1706,4 +1719,22 @@ function isOffRejection(error: unknown): boolean {
   }
   return /(?:reasoning[_ -]?effort|reasoning).{0,100}\boff\b|\boff\b.{0,100}(?:reasoning[_ -]?effort|reasoning)/iu.test(detail)
     && /(?:unsupported|not supported|invalid|not allowed|unknown|unrecognized|reject|must be|expected)/iu.test(detail)
+}
+
+function modelStreamError(failure: unknown): Error {
+  if (failure instanceof Error) return failure
+  const data = failure && typeof failure === 'object' ? failure as Record<string, unknown> : {}
+  const error = new Error(`StrataGate model call failed [${String(data.code ?? 'unknown')}]: ${String(data.message ?? failure)}`, { cause: failure })
+  return Object.assign(error, data)
+}
+
+function isTerminalModelError(error: unknown): boolean {
+  const seen = new Set<object>()
+  while (error && typeof error === 'object' && !seen.has(error)) {
+    seen.add(error)
+    const value = error as { retryable?: unknown; bili_final?: unknown; cause?: unknown }
+    if (value.retryable === false || value.bili_final === true) return true
+    error = value.cause
+  }
+  return false
 }

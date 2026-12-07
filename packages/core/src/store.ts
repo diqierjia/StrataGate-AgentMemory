@@ -1,3 +1,5 @@
+import { isTerminalModelError } from './model-error.js';
+const TERMINAL_ELEMENT_REASON = 'Automatic retry stopped because the model reported a terminal error.';
 import { createHash, randomUUID } from 'node:crypto';
 import {
   BLOCK_DECAY_LAMBDA,
@@ -2753,7 +2755,7 @@ export class StrataGate {
     return this.commitMutation(() => {
       const job = [...this.elementProjectionJobs.values()]
         .filter((candidate) => candidate.attempts < DERIVATION_MAX_ATTEMPTS
-          && (candidate.status === 'pending' || candidate.status === 'failed'))
+          && (candidate.status === 'pending' || (candidate.status === 'failed' && candidate.reason !== TERMINAL_ELEMENT_REASON)))
         .sort((left, right) => Number(left.status !== 'pending') - Number(right.status !== 'pending')
           || left.createdAt.localeCompare(right.createdAt))[0];
       if (!job) return null;
@@ -2813,6 +2815,20 @@ export class StrataGate {
       if (job.status === 'completed') return;
       job.status = 'failed';
       job.lastError = errorMessage(error);
+      job.reason = isTerminalModelError(error) ? TERMINAL_ELEMENT_REASON : null;
+      job.updatedAt = toUtc8Iso(this.now());
+    });
+  }
+
+  /** Explicitly restore a failed Element projection after its cause is fixed. */
+  async retryElementProjection(jobId: string): Promise<void> {
+    await this.commitMutation(() => {
+      const job = this.requireElementProjectionJob(jobId);
+      if (job.status !== 'failed') throw new Error(`Element projection ${job.id} is ${job.status}, not failed`);
+      job.status = 'pending';
+      job.attempts = 0;
+      job.reason = null;
+      job.lastError = null;
       job.updatedAt = toUtc8Iso(this.now());
     });
   }
@@ -2952,7 +2968,7 @@ export class StrataGate {
       if (job.status === 'completed') return;
       job.status = 'failed';
       job.lastError = errorMessage(error);
-      job.nextRetryAt = this.retryAt(job.attempts);
+      job.nextRetryAt = isTerminalModelError(error) ? null : this.retryAt(job.attempts);
       job.updatedAt = toUtc8Iso(this.now());
     }, epoch);
   }
@@ -4823,7 +4839,7 @@ export class StrataGate {
 
   private jobCanRun(job: { status: string; attempts: number; nextRetryAt: string | null } | undefined, force: boolean): boolean {
     if (!job || job.attempts >= DERIVATION_MAX_ATTEMPTS || job.status === 'running' || job.status === 'succeeded' || job.status === 'skipped') return false;
-    return force || job.nextRetryAt === null || Date.parse(job.nextRetryAt) <= this.now().getTime();
+    return force || job.status !== 'failed' || (job.nextRetryAt !== null && Date.parse(job.nextRetryAt) <= this.now().getTime());
   }
 
   private async failSummary(blockId: string, error: unknown): Promise<void> {
@@ -4834,7 +4850,7 @@ export class StrataGate {
         ...job,
         status: 'failed',
         lastError: errorMessage(error),
-        nextRetryAt: this.retryAt(job.attempts),
+        nextRetryAt: isTerminalModelError(error) ? null : this.retryAt(job.attempts),
         updatedAt: toUtc8Iso(this.now()),
       });
     });
@@ -4936,7 +4952,7 @@ export class StrataGate {
           ...job,
           status: 'failed',
           lastError: errorMessage(error),
-          nextRetryAt: this.retryAt(job.attempts),
+          nextRetryAt: isTerminalModelError(error) ? null : this.retryAt(job.attempts),
           updatedAt: toUtc8Iso(this.now()),
         });
       });

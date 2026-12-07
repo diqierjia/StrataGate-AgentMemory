@@ -179,6 +179,19 @@ describe('element projection and retrieval', () => {
     expect(memory.listElements()).toHaveLength(0);
   });
 
+  it('stops terminal Element errors and allows an explicit retry', async () => {
+    const memory = StrataGate.inMemory({ blockTurnSize: 1, summarizer });
+    await memory.appendTurn({ user: 'source', assistant: 'stored' });
+    const block = memory.listBlocks()[0]!;
+    await memory.addEvent({ title: 'Source', summary: 'A source', sourceBlockId: block.id, sourceMessageIds: [block.l5Raw[0]!.id] });
+    const claim = (await memory.claimNextElementProjection())!;
+    await memory.failElementProjection(claim.jobId, Object.assign(new Error('blocked'), { retryable: false }));
+    expect(await memory.claimNextElementProjection()).toBeNull();
+    expect(memory.listElementProjectionJobs()[0]).toMatchObject({ status: 'failed', attempts: 1 });
+    await memory.retryElementProjection(claim.jobId);
+    expect((await memory.claimNextElementProjection())?.jobId).toBe(claim.jobId);
+  });
+
   it('stops automatically claiming an Element projection after three failures', async () => {
     const memory = StrataGate.inMemory({ blockTurnSize: 1, summarizer });
     await memory.appendTurn({ user: 'source', assistant: 'stored' });
