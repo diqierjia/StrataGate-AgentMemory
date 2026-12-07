@@ -93,6 +93,7 @@ interface MessageRow {
   created_at: string;
   tool_calls_json: string | null;
   has_lazy_tool_calls?: number;
+  has_lazy_content?: number;
 }
 
 interface BlockRow {
@@ -844,6 +845,23 @@ export class SqliteStorage implements StorageAdapter {
     return result;
   }
 
+  loadMessageContents(namespace: string, messageIds: readonly string[]): Map<string, string> {
+    this.assertOpen();
+    const result = new Map<string, string>();
+    if (messageIds.length === 0) return result;
+    const key = nonEmptyNamespace(namespace);
+    const uniqueIds = [...new Set(messageIds)];
+    const rows = this.database.prepare(`
+      SELECT id, content
+      FROM messages
+      WHERE namespace = ? AND id IN (SELECT value FROM json_each(?))
+    `).all(key, JSON.stringify(uniqueIds)) as Array<{ id: string; content: string }>;
+    for (const row of rows) {
+      result.set(row.id, row.content);
+    }
+    return result;
+  }
+
   eventQuoteBackfillPending(namespace: string): boolean {
     if (!this.database.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'event_quote_backfill'").get()) return false;
     return !this.database.prepare('SELECT 1 FROM event_quote_backfill WHERE namespace = ?').get(namespace);
@@ -1016,6 +1034,7 @@ export class SqliteStorage implements StorageAdapter {
       throw new Error(`Unsupported stored StrataGate schema: ${space.schema_version}`);
     }
 
+    const deferContent = lazy && this.hasColumn('event_metadata', 'quotes_origin');
     const messageRows = navigation ? this.database.prepare(`
       WITH first_users AS (
         SELECT m.id, row_number() OVER (PARTITION BY m.thread_id ORDER BY b.sequence IS NULL, b.sequence, m.position) AS rank
@@ -1026,9 +1045,12 @@ export class SqliteStorage implements StorageAdapter {
           WHEN length(trim(content, char(9,10,11,12,13,32,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288,65279))) > 0 THEN '…' ELSE '' END AS content,
         NULL AS tool_calls_json FROM messages WHERE namespace = ? ORDER BY block_id, position
     `).all(key, key) as unknown as MessageRow[] : lazy ? this.database.prepare(`
-      SELECT m.id, m.block_id, m.thread_id, m.position, m.role, m.content, m.created_at,
+      SELECT m.id, m.block_id, m.thread_id, m.position, m.role,
+        ${deferContent ? "CASE WHEN m.block_id IS NOT NULL AND b.processing_status = 'ready' THEN '' ELSE m.content END" : 'm.content'} AS content,
+        m.created_at,
         CASE WHEN m.block_id IS NULL OR b.processing_status != 'ready' THEN m.tool_calls_json ELSE NULL END AS tool_calls_json,
-        CASE WHEN m.block_id IS NOT NULL AND b.processing_status = 'ready' AND m.tool_calls_json IS NOT NULL THEN 1 ELSE 0 END AS has_lazy_tool_calls
+        CASE WHEN m.block_id IS NOT NULL AND b.processing_status = 'ready' AND m.tool_calls_json IS NOT NULL THEN 1 ELSE 0 END AS has_lazy_tool_calls,
+        ${deferContent ? "CASE WHEN m.block_id IS NOT NULL AND b.processing_status = 'ready' AND length(m.content) > 0 THEN 1 ELSE 0 END" : '0'} AS has_lazy_content
       FROM messages m LEFT JOIN blocks b ON b.namespace = m.namespace AND b.id = m.block_id
       WHERE m.namespace = ? ORDER BY m.block_id, m.position
     `).all(key) as unknown as MessageRow[] : this.database.prepare(`
@@ -1038,8 +1060,10 @@ export class SqliteStorage implements StorageAdapter {
     const openTail: RawMessage[] = [];
     const messagesByBlock = new Map<string, RawMessage[]>();
     const deferredToolCallMessageIds: string[] = [];
+    const deferredContentMessageIds: string[] = [];
     for (const row of messageRows) {
       if (lazy && row.has_lazy_tool_calls) deferredToolCallMessageIds.push(row.id);
+      if (deferContent && row.has_lazy_content) deferredContentMessageIds.push(row.id);
       const message: RawMessage = {
         id: row.id,
         role: row.role,
@@ -1373,7 +1397,7 @@ export class SqliteStorage implements StorageAdapter {
     }
     const normalized = normalizeSnapshot(snapshot, { clone: false });
     return lazy
-      ? { snapshot: normalized, revision: space.revision, owned: true, deferredBlockPayloadIds, deferredToolCallMessageIds }
+      ? { snapshot: normalized, revision: space.revision, owned: true, deferredBlockPayloadIds, deferredToolCallMessageIds, deferredContentMessageIds }
       : { snapshot: normalized, revision: space.revision, owned: true };
   }
 

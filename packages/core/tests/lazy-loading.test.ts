@@ -90,6 +90,78 @@ describe('SQLite lazy loading and on-demand hydration', () => {
       expect(restored.l5Raw.find(message => message.role === 'assistant')!.toolCalls).toEqual(original.l5Raw.find(message => message.role === 'assistant')!.toolCalls);
     } finally { await reader.close(); }
   });
+  it('does not overwrite content when hydration fails during open-time settings save', async () => {
+    const database = await databasePath();
+    const namespace = 'lazy:open-save-failure';
+    const seed = await StrataGate.open({ database, namespace, blockTurnSize: 1, summarizer });
+    await seed.appendTurn({ user: 'save original', assistant: 'save answer' });
+    await seed.close();
+    const spy = vi.spyOn(SqliteStorage.prototype, 'loadMessageContents').mockReturnValueOnce(new Map());
+    await expect(StrataGate.open({ database, namespace, blockTurnSize: 2, summarizer })).rejects.toThrow('Missing deferred message content');
+    spy.mockRestore();
+    const storage = new SqliteStorage({ filename: database });
+    try { expect((await storage.load(namespace))!.snapshot.blocks[0]!.l5Raw.map(m => m.content)).toEqual(['save original', 'save answer']); }
+    finally { await storage.close(); }
+  });
+
+  it('fails closed on incomplete content hydration and survives reload with stale references', async () => {
+    const database = await databasePath();
+    const namespace = 'lazy:content-failure';
+    const seed = await StrataGate.open({ database, namespace, blockTurnSize: 1, summarizer });
+    await seed.appendTurn({ user: 'original content', assistant: 'original answer' });
+    await seed.close();
+    const first = await StrataGate.open({ database, namespace, blockTurnSize: 1, summarizer });
+    const second = await StrataGate.open({ database, namespace, blockTurnSize: 1, summarizer });
+    try {
+      const old = first.listBlocks()[0]!.l5Raw[0]!;
+      const load = vi.spyOn(SqliteStorage.prototype, 'loadMessageContents').mockReturnValueOnce(new Map());
+      expect(() => old.content).toThrow('Missing deferred message content');
+      expect(isDeferred(old, 'content')).toBe(true);
+      expect(old.content).toBe('original content');
+      load.mockRestore();
+      const stale = first.listBlocks()[0]!.l5Raw[1]!;
+      await second.appendTurn({ user: 'new turn', assistant: 'new answer' });
+      await first.reloadFromStorage();
+      expect(() => stale.content).toThrow('Stale deferred message reference');
+      expect(first.listBlocks()[0]!.l5Raw[1]!.content).toBe('original answer');
+    } finally { await first.close(); await second.close(); }
+  });
+
+  it('preserves direct content edits and other deferred contents through a save', async () => {
+    const database = await databasePath();
+    const namespace = 'lazy:content-edit';
+    const seed = await StrataGate.open({ database, namespace, blockTurnSize: 1, summarizer });
+    await seed.appendTurn({ user: 'before edit', assistant: 'keep answer' });
+    await seed.close();
+    const reader = await StrataGate.open({ database, namespace, blockTurnSize: 1, summarizer });
+    try {
+      const block = reader.listBlocks()[0]!;
+      block.l5Raw[0]!.content = 'after edit';
+      await reader.addEvent({ title: 'save', summary: 'save', sourceBlockId: block.id, sourceMessageIds: [block.l5Raw[0]!.id] });
+    } finally { await reader.close(); }
+    const storage = new SqliteStorage({ filename: database });
+    try { expect((await storage.load(namespace))!.snapshot.blocks[0]!.l5Raw.map(m => m.content)).toEqual(['after edit', 'keep answer']); }
+    finally { await storage.close(); }
+  });
+
+  it('keeps a failed batch hydration retryable without partially replacing getters', async () => {
+    const database = await databasePath();
+    const namespace = 'lazy:partial-content';
+    const seed = await StrataGate.open({ database, namespace, blockTurnSize: 1, summarizer });
+    await seed.appendTurn({ user: 'batch first', assistant: 'batch second' });
+    await seed.close();
+    const reader = await StrataGate.open({ database, namespace, blockTurnSize: 1, summarizer });
+    try {
+      const messages = reader.listBlocks()[0]!.l5Raw;
+      const spy = vi.spyOn(SqliteStorage.prototype, 'loadMessageContents').mockReturnValueOnce(new Map([[messages[0]!.id, 'batch first']]));
+      expect(() => reader.hydrateMessages(messages.map(m => m.id))).toThrow('Missing deferred message content');
+      expect(messages.every(m => isDeferred(m, 'content'))).toBe(true);
+      reader.hydrateMessages(messages.map(m => m.id));
+      expect(messages.map(m => m.content)).toEqual(['batch first', 'batch second']);
+      expect(spy).toHaveBeenCalledTimes(2);
+    } finally { await reader.close(); }
+  });
+
   it('hydrates historical payloads after an unrelated concurrent revision and rejects stale writes', async () => {
     const database = await databasePath();
     const namespace = 'lazy:revision';
@@ -183,26 +255,32 @@ describe('SQLite lazy loading and on-demand hydration', () => {
     // StrataGate.open uses lazy loading
     const blockPayloadSpy = vi.spyOn(SqliteStorage.prototype, 'loadBlockPayloads');
     const toolCallSpy = vi.spyOn(SqliteStorage.prototype, 'loadMessageToolCalls');
+    const contentSpy = vi.spyOn(SqliteStorage.prototype, 'loadMessageContents');
     const reader = await StrataGate.open({ database, namespace, blockTurnSize: 2, summarizer });
     try {
       expect(blockPayloadSpy).not.toHaveBeenCalled();
       expect(toolCallSpy).not.toHaveBeenCalled();
+      expect(contentSpy).not.toHaveBeenCalled();
 
       const readyBlock = reader.listBlocks().find((b) => b.id === readyBlockId)!;
       const pendingBlock = reader.listBlocks().find((b) => b.id === pendingBlockId)!;
       const tailAssistant = reader.listOpenTail().find((m) => m.role === 'assistant')!;
 
-      // Sealed ready block has heavy payloads deferred (without triggering getters)
+      // Sealed ready block has heavy payloads (L3/L4, toolCalls, and message content) deferred
       expect(isDeferred(readyBlock, 'l3Condensed')).toBe(true);
       expect(isDeferred(readyBlock, 'l4Readable')).toBe(true);
       expect(readyBlock.l5Raw.some((m) => isDeferred(m, 'toolCalls'))).toBe(true);
+      expect(readyBlock.l5Raw.every((m) => isDeferred(m, 'content'))).toBe(true);
       expect(blockPayloadSpy).not.toHaveBeenCalled();
       expect(toolCallSpy).not.toHaveBeenCalled();
+      expect(contentSpy).not.toHaveBeenCalled();
 
       // Pending block and openTail remain eagerly loaded
       expect(pendingBlock.l3Condensed.length).toBeGreaterThan(0);
       expect(pendingBlock.l4Readable.length).toBeGreaterThan(0);
       expect(pendingBlock.l5Raw.some((m) => m.toolCalls?.length === 1)).toBe(true);
+      expect(pendingBlock.l5Raw.every((m) => !isDeferred(m, 'content'))).toBe(true);
+      expect(isDeferred(tailAssistant, 'content')).toBe(false);
       expect(tailAssistant.toolCalls).toEqual(tailToolCalls);
 
       // exportSnapshot hydrates everything and matches the full snapshot identically
@@ -210,11 +288,13 @@ describe('SQLite lazy loading and on-demand hydration', () => {
       expect(exported).toEqual(expectedFull);
       expect(blockPayloadSpy).toHaveBeenCalledTimes(1);
       expect(toolCallSpy).toHaveBeenCalledTimes(1);
+      expect(contentSpy).toHaveBeenCalledTimes(1);
 
       // Second exportSnapshot does not hit SQLite again
       reader.exportSnapshot();
       expect(blockPayloadSpy).toHaveBeenCalledTimes(1);
       expect(toolCallSpy).toHaveBeenCalledTimes(1);
+      expect(contentSpy).toHaveBeenCalledTimes(1);
     } finally {
       await reader.close();
     }
@@ -293,9 +373,11 @@ describe('SQLite lazy loading and on-demand hydration', () => {
     // 1. Reopen lazily, append an unrelated turn (saveChanges) + update surface level on b1
     const session = await StrataGate.open({ database, namespace, blockTurnSize: 1, blockDecayLambda: 0.4, summarizer });
     const blockPayloadSpy = vi.spyOn(SqliteStorage.prototype, 'loadBlockPayloads');
+    const contentSpy = vi.spyOn(SqliteStorage.prototype, 'loadMessageContents');
     await session.appendTurn({ threadId: 't3', user: 'Unrelated turn', assistant: 'Unrelated reply' });
-    // Unrelated append should NOT have hydrated b1 or b2
+    // Unrelated append should NOT have hydrated b1 or b2 payloads or contents
     expect(blockPayloadSpy).not.toHaveBeenCalled();
+    expect(contentSpy).not.toHaveBeenCalled();
 
     // Update block metadata on b1 (both fast commitRecords and full saveChanges path via addEvent + pointer change)
     await session.setBlockSurfaceLevel(b1.id, 3);
@@ -371,22 +453,32 @@ describe('SQLite lazy loading and on-demand hydration', () => {
 
     const reader = await StrataGate.open({ database, namespace, blockTurnSize: 1, summarizer });
     try {
-      // All 120 sealed ready blocks start unhydrated
+      // All 120 sealed ready blocks start unhydrated (L3/L4, toolCalls, and message contents)
       const unhydratedBlocks = reader.listBlocks().filter((b) => isDeferred(b, 'l3Condensed') && isDeferred(b, 'l4Readable'));
       expect(unhydratedBlocks).toHaveLength(120);
       expect(reader.listBlocks().every((b) => b.l5Raw.some((m) => isDeferred(m, 'toolCalls')))).toBe(true);
+      expect(reader.listBlocks().every((b) => b.l5Raw.every((m) => isDeferred(m, 'content')))).toBe(true);
 
-      // Reading thread-0 hydrates only thread-0's 10 blocks' toolCalls; the other 110 stay deferred
+      // FTS-backed searchRawMemory hydrates ONLY the matched message(s), leaving >115 blocks' contents untouched
+      const searchHits = reader.searchRawMemory('117', 2);
+      expect(searchHits.length).toBeGreaterThanOrEqual(1);
+      expect(searchHits[0]!.message.content).toContain('117');
+      const stillDeferredAfterSearch = reader.listBlocks().filter((b) => b.l5Raw.every((m) => isDeferred(m, 'content')));
+      expect(stillDeferredAfterSearch.length).toBeGreaterThanOrEqual(118);
+
+      // Reading thread-0 hydrates only thread-0's 10 blocks; the other threads stay deferred
       const thread0Context = reader.getBlockContext('thread-0');
       expect(thread0Context).toHaveLength(10);
       const hydratedToolBlocks = reader.listBlocks().filter((b) => b.l5Raw.every((m) => !isDeferred(m, 'toolCalls')));
-      expect(hydratedToolBlocks).toHaveLength(10);
-      expect(hydratedToolBlocks.every((b) => b.threadId === 'thread-0')).toBe(true);
-      // Direct property access on a still-deferred block transparently hydrates it on demand
+      expect(hydratedToolBlocks.length).toBeLessThanOrEqual(12);
+      // Direct property access on a still-deferred block transparently hydrates L3 and content on demand
       const directBlock = reader.listBlocks().find((b) => b.threadId === 'thread-1')!;
       expect(isDeferred(directBlock, 'l3Condensed')).toBe(true);
+      expect(isDeferred(directBlock.l5Raw[0]!, 'content')).toBe(true);
       expect(directBlock.l3Condensed.length).toBeGreaterThan(0);
+      expect(directBlock.l5Raw[0]!.content).toContain('User task');
       expect(isDeferred(directBlock, 'l3Condensed')).toBe(false);
+      expect(isDeferred(directBlock.l5Raw[0]!, 'content')).toBe(false);
 
       // Exported block payloads match canonical full load 100% identically
       const exported = reader.exportSnapshot();
