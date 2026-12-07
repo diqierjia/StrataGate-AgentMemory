@@ -161,6 +161,8 @@ L0–L2 由模型概括，L3/L4 由固定规则生成，**均不覆盖 L5 原始
 
 ![StrataGate 会话记忆界面：越早的记忆块压得越薄，右侧可切换 L0–L5 深度并查看原文](docs/assets/stratagate-market-conversation.png)
 
+StrataGate 的后台记忆请求使用 `purpose: 'stratagate-memory'`，与宿主压缩请求区分。与 billion-context 等上下文压缩插件共用时，建议只保留一方负责单会话上下文压缩：例如让 billion-context 管理会话上下文，并在 StrataGate 设置中关闭「会话记忆」自动折叠，继续使用长期记忆与召回。
+
 L3/L4 精简规则、衰减公式、默认层级表与容量回退策略见[机制细则：会话记忆](docs/MEMORY_DETAILS.zh-CN.md#conversation-memory)与[架构说明](docs/ARCHITECTURE.md)。
 
 <a id="event-cards"></a>

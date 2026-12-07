@@ -101,6 +101,28 @@ describe('sealed Block processing boundary', () => {
     expect(memory.exportSnapshot().ingestionReceipts.map(({ id }) => id)).toEqual(['turn:1', 'turn:2']);
   });
 
+  it.each([{ retryable: false }, { bili_final: true }])('stops automatic summary retries for terminal provider errors and permits manual recovery: %o', async (flags) => {
+    let broken = true;
+    let calls = 0;
+    const memory = StrataGate.inMemory({
+      blockTurnSize: 1,
+      summarizer: async (messages) => {
+        calls += 1;
+        if (broken) throw Object.assign(new Error('provider rejected request'), flags);
+        return validSummary(messages);
+      },
+      extractor: async () => ({ shouldExtract: false, reason: 'none', events: [] }),
+    });
+    await memory.appendTurn({ user: 'remember', assistant: 'saved' });
+    expect(memory.listSummaryJobs()[0]).toMatchObject({ status: 'failed', attempts: 1, nextRetryAt: null });
+    await memory.resumePendingWork();
+    expect(calls).toBe(1);
+    broken = false;
+    await memory.retryBlockSummary(memory.listBlocks()[0]!.id);
+    expect(calls).toBe(2);
+    expect(memory.listSummaryJobs()[0]).toMatchObject({ status: 'succeeded' });
+  });
+
   it('allows an explicit retry of one terminally failed Block Summary', async () => {
     let shouldFail = true;
     let calls = 0;

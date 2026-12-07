@@ -161,6 +161,8 @@ The model summarizes L0–L2 while deterministic rules generate L3/L4—**none o
 
 ![StrataGate Conversation memory UI: stacked memory Blocks thinning for older turns, L0–L5 depth bar, and original-text expansion](docs/assets/stratagate-market-conversation.png)
 
+Background memory requests use `purpose: 'stratagate-memory'`, distinct from host compaction. When using billion-context or another context compression plugin alongside StrataGate, let only one handle single-session context compression; for example, keep billion-context enabled and turn off automatic Conversation memory folding in StrataGate while retaining long-term memory and recall.
+
 See [L3/L4 pruning rules, decay formula, default schedule, and manual selection](docs/MEMORY_DETAILS.md#conversation-memory) (and [Architecture](docs/ARCHITECTURE.md)).
 
 <a id="event-cards"></a>

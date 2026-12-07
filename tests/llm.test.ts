@@ -220,7 +220,7 @@ describe('Graph canonical-name provenance compatibility (#113)', () => {
   })
 })
 
-function modelBridge(responses: Array<{ text?: string; tool?: unknown; toolName?: string; reasoning?: string; error?: string; finish?: 'stop' | 'max-tokens' | 'tool-calls'; toolArguments?: string; stall?: boolean; providerFinish?: 'error' | 'aborted'; usage?: { inputTokens: number; outputTokens: number; totalTokens: number } }>,
+function modelBridge(responses: Array<{ text?: string; tool?: unknown; toolName?: string; reasoning?: string; error?: string; failure?: Record<string, unknown>; thrown?: unknown; finish?: 'stop' | 'max-tokens' | 'tool-calls'; toolArguments?: string; stall?: boolean; providerFinish?: 'error' | 'aborted'; usage?: { inputTokens: number; outputTokens: number; totalTokens: number } }>,
   setup: { resolveModelInfo?: () => Promise<any>; timeoutMs?: number; config?: Partial<ResolvedConfig>; liveMemoryModel?: () => MemoryModelSelection | undefined } = {}): {
   bridge: DshModelBridge
   session: Session
@@ -232,6 +232,7 @@ function modelBridge(responses: Array<{ text?: string; tool?: unknown; toolName?
     calls(options)
     return (async function* () {
       if (response?.stall) { await new Promise((resolve) => options.signal?.addEventListener('abort', resolve, { once: true })); return }
+      if (response?.thrown) throw response.thrown
       if (response?.error) throw new Error(response.error)
       if (response?.reasoning) yield { type: 'reasoning-delta' as const, index: 0, text: response.reasoning }
       if (response?.tool !== undefined || response?.toolArguments !== undefined) {
@@ -246,7 +247,7 @@ function modelBridge(responses: Array<{ text?: string; tool?: unknown; toolName?
         yield { type: 'text-delta' as const, index: 0, text: response.text }
       }
       if (response?.usage) yield { type: 'usage' as const, usage: response.usage }
-      yield { type: 'finish' as const, reason: response?.providerFinish ? { kind: response.providerFinish, failure: { code: 'PROVIDER_ERROR', message: 'PRIVATE SOURCE RESPONSE' } } : { kind: response?.finish ?? 'stop' } }
+      yield { type: 'finish' as const, reason: response?.providerFinish ? { kind: response.providerFinish, failure: response.failure ?? { code: 'PROVIDER_ERROR', message: 'PRIVATE SOURCE RESPONSE' } } : { kind: response?.finish ?? 'stop' } }
     })()
   }
   const ctx = {
@@ -272,6 +273,50 @@ function modelBridge(responses: Array<{ text?: string; tool?: unknown; toolName?
   } as unknown as Session
   return { bridge, session, calls }
 }
+
+describe('background request identity and upstream errors (#221)', () => {
+  const messages = [{ id: 'source', role: 'user' as const, content: 'remember', createdAt: '2026-11-01T00:00:00Z' }]
+  const summary = { l0Title: 'ok', l0Tags: [], l1Summary: 'valid', l2Keypoints: [], shouldExtract: false }
+
+  it('sends the memory purpose and does not declare a host compaction', async () => {
+    const { bridge, session, calls } = modelBridge([{ tool: summary }])
+    await bridge.run(session, () => bridge.summarizer(messages))
+    const request = calls.mock.calls[0]![0]
+    expect(request.purpose).toBe('stratagate-memory')
+    // billion-context 0.1.218 checks both the DSH header and the last user
+    // message's compaction-instruction prefix, independently of each other.
+    const declaredDshCompaction = 'dsh' === 'dsh' && request.purpose === 'compaction'
+    const finalUser = [...request.messages].reverse().find((message: any) => message.role === 'user')
+    const content = typeof finalUser?.content === 'string' ? finalUser.content
+      : (finalUser?.content ?? []).map((part: any) => typeof part === 'string' ? part : part.text ?? '').join('')
+    const isDshCompactionCall = content.trimStart().startsWith('You are now acting as a compaction engine for this AI coding assistant')
+    expect({ declaredDshCompaction, isDshCompactionCall }).toEqual({ declaredDshCompaction: false, isDshCompactionCall: false })
+  })
+
+  it('identifies plugin interception in a normal text response', async () => {
+    const { bridge, session, calls } = modelBridge([{ text: '<bili-snapshot id="x">intercepted</bili-snapshot>' }])
+    await expect(bridge.run(session, () => bridge.summarizer(messages))).rejects.toThrow(/upstream service or plugin.*intercepted/i)
+    expect(calls).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([401, 403, 422])('retains structured stream failure fields for HTTP %s without format retries', async (status) => {
+    const failure = { code: 'UPSTREAM', message: 'blocked', status, retryable: false, bili_final: true }
+    const { bridge, session, calls } = modelBridge([{ providerFinish: 'error', failure }])
+    const error = await bridge.run(session, () => bridge.summarizer(messages)).catch((caught: unknown) => caught)
+    expect(error).toMatchObject(failure)
+    expect(calls).toHaveBeenCalledTimes(1)
+  })
+
+  it('preserves exceptions and their causes without format retries', async () => {
+    const cause = Object.assign(new Error('provider'), { status: 422, code: 'BLOCKED', retryable: false })
+    const failure = new Error('route failed', { cause })
+    const { bridge, session, calls } = modelBridge([{ thrown: failure }])
+    const error = await bridge.run(session, () => bridge.summarizer(messages)).catch((caught: unknown) => caught)
+    expect(error).toBe(failure)
+    expect((error as Error).cause).toBe(cause)
+    expect(calls).toHaveBeenCalledTimes(1)
+  })
+})
 
 describe('independent memory model routing', () => {
   const summary = { l0Title: 'ok', l0Tags: [], l1Summary: 'valid', l2Keypoints: [], shouldExtract: false }
@@ -1328,7 +1373,7 @@ describe('memory topic model projection', () => {
     expect(await bridge.runDetached('topic-worker', () => bridge.topicProjector(input))).toEqual(output)
     const request = calls.mock.calls[0]![0] as any
     const payload = JSON.parse(request.messages[0].content[0].text)
-    expect(request).toMatchObject({ provider: 'default-provider', model: 'default-model', sessionId: 'topic-worker', purpose: 'compaction' })
+    expect(request).toMatchObject({ provider: 'default-provider', model: 'default-model', sessionId: 'topic-worker', purpose: 'stratagate-memory' })
     expect(request.tools).toHaveLength(1)
     expect(request.tools[0].name).toBe('stratagate_project_memory_topics')
     expect(request.tool_choice).toEqual({ type: 'function', function: { name: 'stratagate_project_memory_topics' } })
@@ -1441,7 +1486,16 @@ describe('memory topic model projection', () => {
     const error = await bridge.run(session, () => bridge.topicProjector(context())).catch((caught: unknown) => caught)
     expect((error as Error).message).toContain('provider or route error')
     expect((error as Error).message).not.toContain('旧事实曝光')
-    expect(error).not.toHaveProperty('cause')
+    expect(JSON.stringify(error)).not.toContain('旧事实曝光')
+  })
+
+  it('keeps terminal provider metadata in the topic error chain without exposing it in diagnostics', async () => {
+    const failure = { code: 'dsh_compaction_refused', message: 'private provider detail', status: 422, retryable: false, bili_final: true }
+    const { bridge, session, calls } = modelBridge([{ providerFinish: 'error', failure }])
+    const error = await bridge.run(session, () => bridge.topicProjector(context())).catch((caught: unknown) => caught) as Error
+    expect(error.cause).toMatchObject(failure)
+    expect(JSON.stringify(error)).not.toContain('private provider detail')
+    expect(calls).toHaveBeenCalledTimes(1)
   })
 
   it('allows a flagged truncated Event to produce only a scope entry', async () => {
@@ -1789,7 +1843,7 @@ describe('memory topic model projection', () => {
     const { bridge, session } = modelBridge([response as any], { timeoutMs: 20 });
     const error = await bridge.run(session, () => bridge.topicProjector(context())).catch((error) => error);
     expect(error.diagnostics).toMatchObject({ category, modelCalls: 1, requestedOutputTokens: 32768 });
-    expect(JSON.stringify(error)).not.toContain('PRIVATE'); expect(error).not.toHaveProperty('cause');
+    expect(JSON.stringify(error)).not.toContain('PRIVATE');
   });
 
 })
