@@ -44,13 +44,22 @@ export function copyBlockWithoutRaw(block: MemoryBlock): Omit<MemoryBlock, 'l5Ra
 }
 
 export function captureRawMessage(message: RawMessage): RawMessage {
-  if (isDeferredProperty(message, 'toolCalls')) {
+  const deferredTools = isDeferredProperty(message, 'toolCalls');
+  const deferredContent = isDeferredProperty(message, 'content');
+  if (deferredTools || deferredContent) {
+    const toolCalls = deferredTools ? undefined : message.toolCalls;
+    if (toolCalls && !ownedToolRoots.has(toolCalls)) {
+      message.toolCalls = JSON.parse(JSON.stringify(toolCalls)) as NonNullable<RawMessage['toolCalls']>;
+      freezeToolValue(message.toolCalls);
+      ownedToolRoots.add(message.toolCalls);
+    }
     return {
       id: message.id,
       role: message.role,
-      content: message.content,
+      content: deferredContent ? '' : message.content,
       createdAt: message.createdAt,
       ...(message.threadId !== undefined ? { threadId: message.threadId } : {}),
+      ...(!deferredTools && message.toolCalls ? { toolCalls: message.toolCalls } : {}),
     };
   }
   if (message.toolCalls && !ownedToolRoots.has(message.toolCalls)) {
@@ -116,7 +125,8 @@ export function snapshotWriteSet(before: StrataGateSnapshot, after: StrataGateSn
   for (const [id, row] of messageLocations(after)) {
     const old = previous.get(id);
     if (!old || forced.has(id) || old.blockId !== row.blockId || old.position !== row.position
-      || old.message.content !== row.message.content || old.message.role !== row.message.role
+      || (!isDeferredProperty(row.message, 'content') && !isDeferredProperty(old.message, 'content') && old.message.content !== row.message.content)
+      || old.message.role !== row.message.role
       || old.message.createdAt !== row.message.createdAt || old.message.threadId !== row.message.threadId
       || (!isDeferredProperty(row.message, 'toolCalls') && !isDeferredProperty(old.message, 'toolCalls')
         && old.message.toolCalls !== row.message.toolCalls && !isDeepStrictEqual(old.message.toolCalls, row.message.toolCalls))) messages.push(row);

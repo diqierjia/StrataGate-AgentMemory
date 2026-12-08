@@ -89,10 +89,11 @@ interface MessageRow {
   thread_id: string | null;
   position: number;
   role: RawMessage['role'];
-  content: string;
+  content: Uint8Array;
   created_at: string;
   tool_calls_json: string | null;
   has_lazy_tool_calls?: number;
+  has_lazy_content?: number;
 }
 
 interface BlockRow {
@@ -689,6 +690,7 @@ CREATE TABLE IF NOT EXISTS raw_message_fts_meta (
 CREATE TABLE IF NOT EXISTS raw_message_fts_state (
   namespace TEXT PRIMARY KEY,
   backfill_complete INTEGER NOT NULL DEFAULT 0,
+  content_version INTEGER NOT NULL DEFAULT 0,
   FOREIGN KEY (namespace) REFERENCES memory_spaces(namespace) ON DELETE CASCADE
 ) STRICT;
 
@@ -844,6 +846,23 @@ export class SqliteStorage implements StorageAdapter {
     return result;
   }
 
+  loadMessageContents(namespace: string, messageIds: readonly string[]): Map<string, string> {
+    this.assertOpen();
+    const result = new Map<string, string>();
+    if (messageIds.length === 0) return result;
+    const key = nonEmptyNamespace(namespace);
+    const uniqueIds = [...new Set(messageIds)];
+    const rows = this.database.prepare(`
+      SELECT id, CAST(content AS BLOB) AS content
+      FROM messages
+      WHERE namespace = ? AND id IN (SELECT value FROM json_each(?))
+    `).all(key, JSON.stringify(uniqueIds)) as Array<{ id: string; content: Uint8Array }>;
+    for (const row of rows) {
+      result.set(row.id, Buffer.from(row.content).toString('utf8'));
+    }
+    return result;
+  }
+
   eventQuoteBackfillPending(namespace: string): boolean {
     if (!this.database.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'event_quote_backfill'").get()) return false;
     return !this.database.prepare('SELECT 1 FROM event_quote_backfill WHERE namespace = ?').get(namespace);
@@ -923,9 +942,9 @@ export class SqliteStorage implements StorageAdapter {
 
   private hydrateReadMessages(namespace: string, model: AdminReadModel, ids: readonly string[]): void {
     if (!ids.length) return;
-    const rows = this.database.prepare(`SELECT id, thread_id, role, content, created_at, tool_calls_json
+    const rows = this.database.prepare(`SELECT id, thread_id, role, CAST(content AS BLOB) AS content, created_at, tool_calls_json
       FROM messages WHERE namespace = ? AND id IN (SELECT value FROM json_each(?))`).all(namespace, JSON.stringify([...new Set(ids)])) as unknown as MessageRow[];
-    const messages = new Map(rows.map(row => [row.id, { id: row.id, role: row.role, content: row.content, createdAt: row.created_at,
+    const messages = new Map(rows.map(row => [row.id, { id: row.id, role: row.role, content: Buffer.from(row.content).toString('utf8'), createdAt: row.created_at,
       ...(row.thread_id ? { threadId: row.thread_id } : {}),
       ...(row.tool_calls_json ? { toolCalls: parseJson<ToolTrace[]>(row.tool_calls_json, 'messages.tool_calls_json') } : {}) }]));
     model.openTail = model.openTail.map(message => messages.get(message.id) ?? message);
@@ -986,9 +1005,9 @@ export class SqliteStorage implements StorageAdapter {
         block.l3Condensed = row.l3_condensed; block.l4Readable = row.l4_readable;
         block.l5Raw = [];
       }
-      for (const row of this.database.prepare(`SELECT id, block_id, thread_id, position, role, content, created_at, tool_calls_json
+      for (const row of this.database.prepare(`SELECT id, block_id, thread_id, position, role, CAST(content AS BLOB) AS content, created_at, tool_calls_json
         FROM messages WHERE namespace = ? AND block_id IN (SELECT value FROM json_each(?)) ORDER BY block_id, position`).all(key, JSON.stringify(blockIds)) as unknown as MessageRow[]) {
-        byId.get(row.block_id!)!.l5Raw.push({ id: row.id, role: row.role, content: row.content, createdAt: row.created_at,
+        byId.get(row.block_id!)!.l5Raw.push({ id: row.id, role: row.role, content: Buffer.from(row.content).toString('utf8'), createdAt: row.created_at,
           ...(row.thread_id ? { threadId: row.thread_id } : {}),
           ...(row.tool_calls_json ? { toolCalls: parseJson<ToolTrace[]>(row.tool_calls_json, 'messages.tool_calls_json') } : {}) });
       }
@@ -1016,34 +1035,40 @@ export class SqliteStorage implements StorageAdapter {
       throw new Error(`Unsupported stored StrataGate schema: ${space.schema_version}`);
     }
 
+    const deferContent = lazy && this.hasColumn('event_metadata', 'quotes_origin');
     const messageRows = navigation ? this.database.prepare(`
       WITH first_users AS (
         SELECT m.id, row_number() OVER (PARTITION BY m.thread_id ORDER BY b.sequence IS NULL, b.sequence, m.position) AS rank
         FROM messages m LEFT JOIN blocks b ON b.namespace = m.namespace AND b.id = m.block_id
-        WHERE m.namespace = ? AND m.role = 'user' AND length(trim(m.content, char(9,10,11,12,13,32,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288,65279))) > 0
+        WHERE m.namespace = ? AND m.role = 'user' AND trim(m.content, char(9,10,11,12,13,32,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288,65279)) != ''
       ) SELECT id, block_id, thread_id, position, role, created_at,
-        CASE WHEN id IN (SELECT id FROM first_users WHERE rank = 1) THEN content
-          WHEN length(trim(content, char(9,10,11,12,13,32,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288,65279))) > 0 THEN '…' ELSE '' END AS content,
+        CAST(CASE WHEN id IN (SELECT id FROM first_users WHERE rank = 1) THEN content
+          WHEN trim(content, char(9,10,11,12,13,32,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288,65279)) != '' THEN '…' ELSE '' END AS BLOB) AS content,
         NULL AS tool_calls_json FROM messages WHERE namespace = ? ORDER BY block_id, position
     `).all(key, key) as unknown as MessageRow[] : lazy ? this.database.prepare(`
-      SELECT m.id, m.block_id, m.thread_id, m.position, m.role, m.content, m.created_at,
+      SELECT m.id, m.block_id, m.thread_id, m.position, m.role,
+        CAST(${deferContent ? "CASE WHEN m.block_id IS NOT NULL AND b.processing_status = 'ready' THEN '' ELSE m.content END" : 'm.content'} AS BLOB) AS content,
+        m.created_at,
         CASE WHEN m.block_id IS NULL OR b.processing_status != 'ready' THEN m.tool_calls_json ELSE NULL END AS tool_calls_json,
-        CASE WHEN m.block_id IS NOT NULL AND b.processing_status = 'ready' AND m.tool_calls_json IS NOT NULL THEN 1 ELSE 0 END AS has_lazy_tool_calls
+        CASE WHEN m.block_id IS NOT NULL AND b.processing_status = 'ready' AND m.tool_calls_json IS NOT NULL THEN 1 ELSE 0 END AS has_lazy_tool_calls,
+        ${deferContent ? "CASE WHEN m.block_id IS NOT NULL AND b.processing_status = 'ready' AND m.content != '' THEN 1 ELSE 0 END" : '0'} AS has_lazy_content
       FROM messages m LEFT JOIN blocks b ON b.namespace = m.namespace AND b.id = m.block_id
       WHERE m.namespace = ? ORDER BY m.block_id, m.position
     `).all(key) as unknown as MessageRow[] : this.database.prepare(`
-      SELECT id, block_id, thread_id, position, role, content, created_at, tool_calls_json
+      SELECT id, block_id, thread_id, position, role, CAST(content AS BLOB) AS content, created_at, tool_calls_json
       FROM messages WHERE namespace = ? ORDER BY block_id, position
     `).all(key) as unknown as MessageRow[];
     const openTail: RawMessage[] = [];
     const messagesByBlock = new Map<string, RawMessage[]>();
     const deferredToolCallMessageIds: string[] = [];
+    const deferredContentMessageIds: string[] = [];
     for (const row of messageRows) {
       if (lazy && row.has_lazy_tool_calls) deferredToolCallMessageIds.push(row.id);
+      if (deferContent && row.has_lazy_content) deferredContentMessageIds.push(row.id);
       const message: RawMessage = {
         id: row.id,
         role: row.role,
-        content: row.content,
+        content: Buffer.from(row.content).toString('utf8'),
         createdAt: row.created_at,
         ...(row.thread_id ? { threadId: row.thread_id } : {}),
         ...(row.tool_calls_json ? { toolCalls: parseJson<ToolTrace[]>(row.tool_calls_json, 'messages.tool_calls_json') } : {}),
@@ -1373,7 +1398,7 @@ export class SqliteStorage implements StorageAdapter {
     }
     const normalized = normalizeSnapshot(snapshot, { clone: false });
     return lazy
-      ? { snapshot: normalized, revision: space.revision, owned: true, deferredBlockPayloadIds, deferredToolCallMessageIds }
+      ? { snapshot: normalized, revision: space.revision, owned: true, deferredBlockPayloadIds, deferredToolCallMessageIds, deferredContentMessageIds }
       : { snapshot: normalized, revision: space.revision, owned: true };
   }
 
@@ -2261,7 +2286,7 @@ export class SqliteStorage implements StorageAdapter {
     }
 
     if (!current && this.rawSearchFtsAvailable) this.database.prepare(
-      'INSERT INTO raw_message_fts_state (namespace, backfill_complete) VALUES (?, 1) ON CONFLICT (namespace) DO NOTHING',
+      'INSERT INTO raw_message_fts_state (namespace, backfill_complete, content_version) VALUES (?, 1, 1) ON CONFLICT (namespace) DO NOTHING',
     ).run(namespace);
     if (changes || rawMessageIndexDelta?.deleteIds.length) {
       // First reconcile surviving provenance and remove absent child records,
@@ -3011,6 +3036,9 @@ export class SqliteStorage implements StorageAdapter {
       const hadDirtyTracking = this.database.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'raw_message_fts_dirty'").get();
       this.database.exec(RAW_MESSAGE_FTS_SCHEMA);
       this.rawSearchFtsAvailable = true;
+      if (!this.hasColumn('raw_message_fts_state', 'content_version')) {
+        this.database.exec('ALTER TABLE raw_message_fts_state ADD COLUMN content_version INTEGER NOT NULL DEFAULT 0');
+      }
       this.database.exec(`CREATE TABLE IF NOT EXISTS raw_message_fts_dirty (
         namespace TEXT NOT NULL REFERENCES memory_spaces(namespace) ON DELETE CASCADE,
         message_id TEXT NOT NULL, PRIMARY KEY (namespace, message_id)
@@ -3042,24 +3070,24 @@ export class SqliteStorage implements StorageAdapter {
 
   /** Lazy legacy backfill or bounded changed-row repair, only for a namespace being searched. */
   private ensureRawSearchIndex(namespace: string): void {
-    const state = this.database.prepare('SELECT backfill_complete FROM raw_message_fts_state WHERE namespace = ?')
-      .get(namespace) as { backfill_complete: number } | undefined;
-    if (state?.backfill_complete !== 1) {
+    const state = this.database.prepare('SELECT backfill_complete, content_version FROM raw_message_fts_state WHERE namespace = ?')
+      .get(namespace) as { backfill_complete: number; content_version: number } | undefined;
+    if (state?.backfill_complete !== 1 || state.content_version !== 1) {
       this.database.prepare('DELETE FROM raw_message_fts WHERE namespace = ?').run(namespace);
       this.database.prepare('DELETE FROM raw_message_fts_meta WHERE namespace = ?').run(namespace);
-      const messages = this.database.prepare('SELECT id, content FROM messages WHERE namespace = ? AND block_id IS NOT NULL')
-        .all(namespace) as Array<{ id: string; content: string }>;
-      this.syncRawSearchIndex(namespace, { upsert: messages, deleteIds: [] });
-      this.database.prepare(`INSERT INTO raw_message_fts_state(namespace, backfill_complete) VALUES (?, 1)
-        ON CONFLICT(namespace) DO UPDATE SET backfill_complete = 1`).run(namespace);
+      const messages = this.database.prepare('SELECT id, CAST(content AS BLOB) AS content FROM messages WHERE namespace = ? AND block_id IS NOT NULL')
+        .all(namespace) as Array<{ id: string; content: Uint8Array }>;
+      this.syncRawSearchIndex(namespace, { upsert: messages.map((row) => ({ id: row.id, content: Buffer.from(row.content).toString('utf8') })), deleteIds: [] });
+      this.database.prepare(`INSERT INTO raw_message_fts_state(namespace, backfill_complete, content_version) VALUES (?, 1, 1)
+        ON CONFLICT(namespace) DO UPDATE SET backfill_complete = 1, content_version = 1`).run(namespace);
       this.database.prepare('DELETE FROM raw_message_fts_dirty WHERE namespace = ?').run(namespace);
       return;
     }
-    const dirty = this.database.prepare(`SELECT d.message_id, m.content, m.block_id
+    const dirty = this.database.prepare(`SELECT d.message_id, CAST(m.content AS BLOB) AS content, m.block_id
       FROM raw_message_fts_dirty AS d LEFT JOIN messages AS m ON m.namespace = d.namespace AND m.id = d.message_id
-      WHERE d.namespace = ?`).all(namespace) as Array<{ message_id: string; content: string | null; block_id: string | null }>;
+      WHERE d.namespace = ?`).all(namespace) as Array<{ message_id: string; content: Uint8Array | null; block_id: string | null }>;
     if (dirty.length) this.syncRawSearchIndex(namespace, {
-      upsert: dirty.filter((row) => row.block_id !== null && row.content !== null).map((row) => ({ id: row.message_id, content: row.content! })),
+      upsert: dirty.filter((row) => row.block_id !== null && row.content !== null).map((row) => ({ id: row.message_id, content: Buffer.from(row.content!).toString('utf8') })),
       deleteIds: dirty.filter((row) => row.block_id === null || row.content === null).map((row) => row.message_id),
     });
   }

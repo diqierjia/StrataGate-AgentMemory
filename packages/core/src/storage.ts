@@ -205,6 +205,8 @@ export interface LoadedStrataGateState {
   deferredBlockPayloadIds?: string[];
   /** Message IDs in sealed ready blocks whose toolCalls were omitted by loadLazy. */
   deferredToolCallMessageIds?: string[];
+  /** Message IDs in sealed ready blocks whose content was omitted by loadLazy. */
+  deferredContentMessageIds?: string[];
 }
 
 /** Read projection, deliberately not a persistable/exportable snapshot. */
@@ -263,6 +265,8 @@ export interface StorageAdapter {
   loadBlockPayloads?(namespace: string, blockIds: readonly string[]): Map<string, LoadedBlockPayloads>;
   /** Synchronously hydrate toolCalls for specific message IDs. */
   loadMessageToolCalls?(namespace: string, messageIds: readonly string[]): Map<string, ToolTrace[]>;
+  /** Synchronously hydrate content for specific message IDs. */
+  loadMessageContents?(namespace: string, messageIds: readonly string[]): Map<string, string>;
   /** One-time upgrade marker for deterministic historical Event quote repair. */
   eventQuoteBackfillPending?(namespace: string): boolean;
   markEventQuoteBackfillComplete?(namespace: string): void;
