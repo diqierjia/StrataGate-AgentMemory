@@ -690,6 +690,7 @@ CREATE TABLE IF NOT EXISTS raw_message_fts_meta (
 CREATE TABLE IF NOT EXISTS raw_message_fts_state (
   namespace TEXT PRIMARY KEY,
   backfill_complete INTEGER NOT NULL DEFAULT 0,
+  content_version INTEGER NOT NULL DEFAULT 0,
   FOREIGN KEY (namespace) REFERENCES memory_spaces(namespace) ON DELETE CASCADE
 ) STRICT;
 
@@ -2285,7 +2286,7 @@ export class SqliteStorage implements StorageAdapter {
     }
 
     if (!current && this.rawSearchFtsAvailable) this.database.prepare(
-      'INSERT INTO raw_message_fts_state (namespace, backfill_complete) VALUES (?, 1) ON CONFLICT (namespace) DO NOTHING',
+      'INSERT INTO raw_message_fts_state (namespace, backfill_complete, content_version) VALUES (?, 1, 1) ON CONFLICT (namespace) DO NOTHING',
     ).run(namespace);
     if (changes || rawMessageIndexDelta?.deleteIds.length) {
       // First reconcile surviving provenance and remove absent child records,
@@ -3035,6 +3036,9 @@ export class SqliteStorage implements StorageAdapter {
       const hadDirtyTracking = this.database.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'raw_message_fts_dirty'").get();
       this.database.exec(RAW_MESSAGE_FTS_SCHEMA);
       this.rawSearchFtsAvailable = true;
+      if (!this.hasColumn('raw_message_fts_state', 'content_version')) {
+        this.database.exec('ALTER TABLE raw_message_fts_state ADD COLUMN content_version INTEGER NOT NULL DEFAULT 0');
+      }
       this.database.exec(`CREATE TABLE IF NOT EXISTS raw_message_fts_dirty (
         namespace TEXT NOT NULL REFERENCES memory_spaces(namespace) ON DELETE CASCADE,
         message_id TEXT NOT NULL, PRIMARY KEY (namespace, message_id)
@@ -3066,24 +3070,24 @@ export class SqliteStorage implements StorageAdapter {
 
   /** Lazy legacy backfill or bounded changed-row repair, only for a namespace being searched. */
   private ensureRawSearchIndex(namespace: string): void {
-    const state = this.database.prepare('SELECT backfill_complete FROM raw_message_fts_state WHERE namespace = ?')
-      .get(namespace) as { backfill_complete: number } | undefined;
-    if (state?.backfill_complete !== 1) {
+    const state = this.database.prepare('SELECT backfill_complete, content_version FROM raw_message_fts_state WHERE namespace = ?')
+      .get(namespace) as { backfill_complete: number; content_version: number } | undefined;
+    if (state?.backfill_complete !== 1 || state.content_version !== 1) {
       this.database.prepare('DELETE FROM raw_message_fts WHERE namespace = ?').run(namespace);
       this.database.prepare('DELETE FROM raw_message_fts_meta WHERE namespace = ?').run(namespace);
-      const messages = this.database.prepare('SELECT id, content FROM messages WHERE namespace = ? AND block_id IS NOT NULL')
-        .all(namespace) as Array<{ id: string; content: string }>;
-      this.syncRawSearchIndex(namespace, { upsert: messages, deleteIds: [] });
-      this.database.prepare(`INSERT INTO raw_message_fts_state(namespace, backfill_complete) VALUES (?, 1)
-        ON CONFLICT(namespace) DO UPDATE SET backfill_complete = 1`).run(namespace);
+      const messages = this.database.prepare('SELECT id, CAST(content AS BLOB) AS content FROM messages WHERE namespace = ? AND block_id IS NOT NULL')
+        .all(namespace) as Array<{ id: string; content: Uint8Array }>;
+      this.syncRawSearchIndex(namespace, { upsert: messages.map((row) => ({ id: row.id, content: Buffer.from(row.content).toString('utf8') })), deleteIds: [] });
+      this.database.prepare(`INSERT INTO raw_message_fts_state(namespace, backfill_complete, content_version) VALUES (?, 1, 1)
+        ON CONFLICT(namespace) DO UPDATE SET backfill_complete = 1, content_version = 1`).run(namespace);
       this.database.prepare('DELETE FROM raw_message_fts_dirty WHERE namespace = ?').run(namespace);
       return;
     }
-    const dirty = this.database.prepare(`SELECT d.message_id, m.content, m.block_id
+    const dirty = this.database.prepare(`SELECT d.message_id, CAST(m.content AS BLOB) AS content, m.block_id
       FROM raw_message_fts_dirty AS d LEFT JOIN messages AS m ON m.namespace = d.namespace AND m.id = d.message_id
-      WHERE d.namespace = ?`).all(namespace) as Array<{ message_id: string; content: string | null; block_id: string | null }>;
+      WHERE d.namespace = ?`).all(namespace) as Array<{ message_id: string; content: Uint8Array | null; block_id: string | null }>;
     if (dirty.length) this.syncRawSearchIndex(namespace, {
-      upsert: dirty.filter((row) => row.block_id !== null && row.content !== null).map((row) => ({ id: row.message_id, content: row.content! })),
+      upsert: dirty.filter((row) => row.block_id !== null && row.content !== null).map((row) => ({ id: row.message_id, content: Buffer.from(row.content!).toString('utf8') })),
       deleteIds: dirty.filter((row) => row.block_id === null || row.content === null).map((row) => row.message_id),
     });
   }

@@ -659,6 +659,33 @@ describe('rebuildable SQLite background schedule', () => {
     finally { await storage.close(); }
   });
 
+  it('backfills and repairs NUL-containing messages and upgrades incomplete old indexes lazily', async () => {
+    const database = await filename(); const namespace = 'fts-nul';
+    const seed = await StrataGate.open({ database, namespace, blockTurnSize: 1, summarizer: summary });
+    const message = (await seed.appendTurn({ user: 'abc\0needle', assistant: 'saved' })).sealedBlock!.l5Raw[0]!;
+    await seed.close();
+    const db = new DatabaseSync(database);
+    const storage = new SqliteStorage({ filename: database });
+    try {
+      db.exec(`UPDATE raw_message_fts_state SET backfill_complete = 0 WHERE namespace = 'fts-nul'`);
+      expect(storage.searchRawMessageIds(namespace, searchTokens('needle'), 10)).toContain(message.id);
+      db.prepare('UPDATE messages SET content = ? WHERE id = ?').run('abc\0dirtyneedle', message.id);
+      expect(storage.searchRawMessageIds(namespace, searchTokens('dirtyneedle'), 10)).toContain(message.id);
+      // Simulate an old complete index whose dirty repair had already lost the suffix.
+      await storage.close();
+      db.exec('ALTER TABLE raw_message_fts_state DROP COLUMN content_version');
+      db.prepare('DELETE FROM raw_message_fts WHERE namespace = ?').run(namespace);
+      db.prepare('DELETE FROM raw_message_fts_meta WHERE namespace = ?').run(namespace);
+      const upgraded = new SqliteStorage({ filename: database });
+      try {
+        expect(db.prepare('SELECT content_version FROM raw_message_fts_state WHERE namespace = ?').get(namespace)).toEqual({ content_version: 0 });
+        expect(upgraded.searchRawMessageIds(namespace, searchTokens('dirtyneedle'), 10)).toContain(message.id);
+        expect(db.prepare('SELECT backfill_complete, content_version FROM raw_message_fts_state WHERE namespace = ?').get(namespace))
+          .toEqual({ backfill_complete: 1, content_version: 1 });
+      } finally { await upgraded.close(); }
+    } finally { db.close(); await storage.close(); }
+  });
+
   it('leaves large unchanged raw history clean after Event and usage saves; external content and ownership edits remain repairable', async () => {
     const database = await filename(); const namespace = 'fts-history';
     const seed = StrataGate.inMemory({ blockTurnSize: 1, summarizer: summary });
