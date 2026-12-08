@@ -248,11 +248,11 @@ export class DshDreamingSessions implements DreamingHost {
     sources.push(...stored.map(item => item.header).filter(matches))
     const candidates = [...new Set(sources.map(source => source.cwd!))]
     const valid = (await Promise.all(candidates.map(async cwd => {
-      try { const path = await realpath(resolve(cwd)); return (await stat(path)).isDirectory() ? path : null } catch { return null }
-    }))).filter((path): path is string => path !== null)
-    if (allowViewFallback && valid.length) return valid[0]!
+      try { const canonical = await realpath(resolve(cwd)); return (await stat(canonical)).isDirectory() ? { cwd, canonical } : null } catch { return null }
+    }))).filter((entry): entry is { cwd: string; canonical: string } => entry !== null)
+    if (allowViewFallback && valid.length) return valid[0]!.cwd
     if (!allowViewFallback) {
-      const roots = new Set(valid)
+      const roots = new Set(valid.map(entry => entry.canonical))
       if (roots.size === 1) {
         const [root] = roots
         if (root) return root
