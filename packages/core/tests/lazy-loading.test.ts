@@ -34,6 +34,62 @@ afterEach(async () => {
 });
 
 describe('SQLite lazy loading and on-demand hydration', () => {
+  it('preserves NUL-prefixed and NUL-only contents through lazy reads, export, and a full save', async () => {
+    const database = await databasePath();
+    const namespace = 'lazy:nul-content';
+    const expected = ['\0abc', '\0'];
+    const seed = await StrataGate.open({ database, namespace, blockTurnSize: 1, summarizer });
+    const block = (await seed.appendTurn({ user: expected[0]!, assistant: expected[1]! })).sealedBlock!;
+    await seed.close();
+
+    const storage = new SqliteStorage({ filename: database });
+    try {
+      const loaded = (await storage.load(namespace, { lazy: true }))!;
+      expect(loaded.deferredContentMessageIds).toEqual(block.l5Raw.map(m => m.id));
+      expect(loaded.snapshot.blocks[0]!.l5Raw.map(m => m.content)).toEqual(['', '']);
+    } finally { await storage.close(); }
+
+    const reader = await StrataGate.open({ database, namespace, blockTurnSize: 1, summarizer });
+    try {
+      const messages = reader.listBlocks()[0]!.l5Raw;
+      expect(messages.every(m => isDeferred(m, 'content'))).toBe(true);
+      expect(messages[0]!.content).toBe(expected[0]);
+      expect(reader.exportSnapshot().blocks[0]!.l5Raw.map(m => m.content)).toEqual(expected);
+    } finally { await reader.close(); }
+
+    const changed = await StrataGate.open({ database, namespace, blockTurnSize: 2, summarizer });
+    await changed.close();
+    const reopened = await StrataGate.open({ database, namespace, blockTurnSize: 2, summarizer });
+    try { expect(reopened.exportSnapshot().blocks[0]!.l5Raw.map(m => m.content)).toEqual(expected); }
+    finally { await reopened.close(); }
+  });
+
+  it('falls back to a full load for custom adapters without content hydration on open and reload', async () => {
+    const database = await databasePath();
+    const namespace = 'lazy:adapter-content-fallback';
+    const seed = await StrataGate.open({ database, namespace, blockTurnSize: 1, summarizer });
+    await seed.appendTurn({ user: 'original', assistant: 'answer' });
+    await seed.close();
+    const storage = new SqliteStorage({ filename: database });
+    const load = vi.fn(storage.load.bind(storage));
+    const adapter = {
+      load, save: storage.save.bind(storage),
+      loadBlockPayloads: storage.loadBlockPayloads.bind(storage),
+      loadMessageToolCalls: storage.loadMessageToolCalls.bind(storage),
+    };
+    const reader = await StrataGate.openWithStorage({ storage: adapter, namespace, blockTurnSize: 1, summarizer });
+    try {
+      expect(load.mock.calls.map(call => call[1])).toEqual([{ lazy: true }, undefined]);
+      expect(reader.exportSnapshot().blocks[0]!.l5Raw.map(m => m.content)).toEqual(['original', 'answer']);
+      const full = (await storage.load(namespace))!;
+      full.snapshot.blocks[0]!.l5Raw[0]!.content = 'updated';
+      await storage.save(namespace, full.snapshot, full.revision);
+      load.mockClear();
+      expect(await reader.reloadFromStorage()).toBe(true);
+      expect(load.mock.calls.map(call => call[1])).toEqual([{ lazy: true }, undefined]);
+      expect(reader.exportSnapshot().blocks[0]!.l5Raw[0]!.content).toBe('updated');
+    } finally { await reader.close(); await storage.close(); }
+  });
   it('cleans deleted deferred block and message payloads and restores them after a failed mutation', async () => {
     const database = await databasePath();
     const namespace = 'lazy:delete-rollback';

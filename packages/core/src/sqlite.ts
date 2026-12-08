@@ -89,7 +89,7 @@ interface MessageRow {
   thread_id: string | null;
   position: number;
   role: RawMessage['role'];
-  content: string;
+  content: Uint8Array;
   created_at: string;
   tool_calls_json: string | null;
   has_lazy_tool_calls?: number;
@@ -852,12 +852,12 @@ export class SqliteStorage implements StorageAdapter {
     const key = nonEmptyNamespace(namespace);
     const uniqueIds = [...new Set(messageIds)];
     const rows = this.database.prepare(`
-      SELECT id, content
+      SELECT id, CAST(content AS BLOB) AS content
       FROM messages
       WHERE namespace = ? AND id IN (SELECT value FROM json_each(?))
-    `).all(key, JSON.stringify(uniqueIds)) as Array<{ id: string; content: string }>;
+    `).all(key, JSON.stringify(uniqueIds)) as Array<{ id: string; content: Uint8Array }>;
     for (const row of rows) {
-      result.set(row.id, row.content);
+      result.set(row.id, Buffer.from(row.content).toString('utf8'));
     }
     return result;
   }
@@ -941,9 +941,9 @@ export class SqliteStorage implements StorageAdapter {
 
   private hydrateReadMessages(namespace: string, model: AdminReadModel, ids: readonly string[]): void {
     if (!ids.length) return;
-    const rows = this.database.prepare(`SELECT id, thread_id, role, content, created_at, tool_calls_json
+    const rows = this.database.prepare(`SELECT id, thread_id, role, CAST(content AS BLOB) AS content, created_at, tool_calls_json
       FROM messages WHERE namespace = ? AND id IN (SELECT value FROM json_each(?))`).all(namespace, JSON.stringify([...new Set(ids)])) as unknown as MessageRow[];
-    const messages = new Map(rows.map(row => [row.id, { id: row.id, role: row.role, content: row.content, createdAt: row.created_at,
+    const messages = new Map(rows.map(row => [row.id, { id: row.id, role: row.role, content: Buffer.from(row.content).toString('utf8'), createdAt: row.created_at,
       ...(row.thread_id ? { threadId: row.thread_id } : {}),
       ...(row.tool_calls_json ? { toolCalls: parseJson<ToolTrace[]>(row.tool_calls_json, 'messages.tool_calls_json') } : {}) }]));
     model.openTail = model.openTail.map(message => messages.get(message.id) ?? message);
@@ -1004,9 +1004,9 @@ export class SqliteStorage implements StorageAdapter {
         block.l3Condensed = row.l3_condensed; block.l4Readable = row.l4_readable;
         block.l5Raw = [];
       }
-      for (const row of this.database.prepare(`SELECT id, block_id, thread_id, position, role, content, created_at, tool_calls_json
+      for (const row of this.database.prepare(`SELECT id, block_id, thread_id, position, role, CAST(content AS BLOB) AS content, created_at, tool_calls_json
         FROM messages WHERE namespace = ? AND block_id IN (SELECT value FROM json_each(?)) ORDER BY block_id, position`).all(key, JSON.stringify(blockIds)) as unknown as MessageRow[]) {
-        byId.get(row.block_id!)!.l5Raw.push({ id: row.id, role: row.role, content: row.content, createdAt: row.created_at,
+        byId.get(row.block_id!)!.l5Raw.push({ id: row.id, role: row.role, content: Buffer.from(row.content).toString('utf8'), createdAt: row.created_at,
           ...(row.thread_id ? { threadId: row.thread_id } : {}),
           ...(row.tool_calls_json ? { toolCalls: parseJson<ToolTrace[]>(row.tool_calls_json, 'messages.tool_calls_json') } : {}) });
       }
@@ -1039,22 +1039,22 @@ export class SqliteStorage implements StorageAdapter {
       WITH first_users AS (
         SELECT m.id, row_number() OVER (PARTITION BY m.thread_id ORDER BY b.sequence IS NULL, b.sequence, m.position) AS rank
         FROM messages m LEFT JOIN blocks b ON b.namespace = m.namespace AND b.id = m.block_id
-        WHERE m.namespace = ? AND m.role = 'user' AND length(trim(m.content, char(9,10,11,12,13,32,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288,65279))) > 0
+        WHERE m.namespace = ? AND m.role = 'user' AND trim(m.content, char(9,10,11,12,13,32,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288,65279)) != ''
       ) SELECT id, block_id, thread_id, position, role, created_at,
-        CASE WHEN id IN (SELECT id FROM first_users WHERE rank = 1) THEN content
-          WHEN length(trim(content, char(9,10,11,12,13,32,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288,65279))) > 0 THEN '…' ELSE '' END AS content,
+        CAST(CASE WHEN id IN (SELECT id FROM first_users WHERE rank = 1) THEN content
+          WHEN trim(content, char(9,10,11,12,13,32,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288,65279)) != '' THEN '…' ELSE '' END AS BLOB) AS content,
         NULL AS tool_calls_json FROM messages WHERE namespace = ? ORDER BY block_id, position
     `).all(key, key) as unknown as MessageRow[] : lazy ? this.database.prepare(`
       SELECT m.id, m.block_id, m.thread_id, m.position, m.role,
-        ${deferContent ? "CASE WHEN m.block_id IS NOT NULL AND b.processing_status = 'ready' THEN '' ELSE m.content END" : 'm.content'} AS content,
+        CAST(${deferContent ? "CASE WHEN m.block_id IS NOT NULL AND b.processing_status = 'ready' THEN '' ELSE m.content END" : 'm.content'} AS BLOB) AS content,
         m.created_at,
         CASE WHEN m.block_id IS NULL OR b.processing_status != 'ready' THEN m.tool_calls_json ELSE NULL END AS tool_calls_json,
         CASE WHEN m.block_id IS NOT NULL AND b.processing_status = 'ready' AND m.tool_calls_json IS NOT NULL THEN 1 ELSE 0 END AS has_lazy_tool_calls,
-        ${deferContent ? "CASE WHEN m.block_id IS NOT NULL AND b.processing_status = 'ready' AND length(m.content) > 0 THEN 1 ELSE 0 END" : '0'} AS has_lazy_content
+        ${deferContent ? "CASE WHEN m.block_id IS NOT NULL AND b.processing_status = 'ready' AND m.content != '' THEN 1 ELSE 0 END" : '0'} AS has_lazy_content
       FROM messages m LEFT JOIN blocks b ON b.namespace = m.namespace AND b.id = m.block_id
       WHERE m.namespace = ? ORDER BY m.block_id, m.position
     `).all(key) as unknown as MessageRow[] : this.database.prepare(`
-      SELECT id, block_id, thread_id, position, role, content, created_at, tool_calls_json
+      SELECT id, block_id, thread_id, position, role, CAST(content AS BLOB) AS content, created_at, tool_calls_json
       FROM messages WHERE namespace = ? ORDER BY block_id, position
     `).all(key) as unknown as MessageRow[];
     const openTail: RawMessage[] = [];
@@ -1067,7 +1067,7 @@ export class SqliteStorage implements StorageAdapter {
       const message: RawMessage = {
         id: row.id,
         role: row.role,
-        content: row.content,
+        content: Buffer.from(row.content).toString('utf8'),
         createdAt: row.created_at,
         ...(row.thread_id ? { threadId: row.thread_id } : {}),
         ...(row.tool_calls_json ? { toolCalls: parseJson<ToolTrace[]>(row.tool_calls_json, 'messages.tool_calls_json') } : {}),

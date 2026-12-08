@@ -527,7 +527,8 @@ export class StrataGate {
     if (!namespace) throw new TypeError('Storage namespace must not be empty');
     let loaded = await options.storage.load(namespace, { lazy: true });
     if (loaded && ((loaded.deferredBlockPayloadIds?.length && !options.storage.loadBlockPayloads)
-      || (loaded.deferredToolCallMessageIds?.length && !options.storage.loadMessageToolCalls))) {
+      || (loaded.deferredToolCallMessageIds?.length && !options.storage.loadMessageToolCalls)
+      || (loaded.deferredContentMessageIds?.length && !options.storage.loadMessageContents))) {
       loaded = await options.storage.load(namespace);
     }
     const loadedSnapshot = loaded ? normalizeSnapshot(loaded.snapshot, { clone: !loaded.owned }) : null;
@@ -805,7 +806,8 @@ export class StrataGate {
       }
       let loaded = await this.storage.load(this.namespace, { lazy: true });
       if (loaded && ((loaded.deferredBlockPayloadIds?.length && !this.storage.loadBlockPayloads)
-        || (loaded.deferredToolCallMessageIds?.length && !this.storage.loadMessageToolCalls))) {
+        || (loaded.deferredToolCallMessageIds?.length && !this.storage.loadMessageToolCalls)
+        || (loaded.deferredContentMessageIds?.length && !this.storage.loadMessageContents))) {
         loaded = await this.storage.load(this.namespace);
       }
       if (!loaded || (loaded.revision === this.revision && !forceSameRevision)) return false;
