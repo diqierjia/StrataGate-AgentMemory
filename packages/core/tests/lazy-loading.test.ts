@@ -818,4 +818,102 @@ describe('SQLite lazy loading and on-demand hydration', () => {
       } finally { await writer.close(); }
     } finally { await memory.close(); }
   });
+
+  it('settleStaleFailedJobs dismisses stale failed jobs without hydrating deferred block or message payloads', async () => {
+    const database = await databasePath();
+    const namespace = 'lazy-settle-stale-jobs';
+    const bigResult = 'y'.repeat(2_000);
+
+    const writer = await StrataGate.open({ database, namespace, blockTurnSize: 1, summarizer, graphEnabled: true });
+    for (let i = 0; i < 6; i += 1) {
+      await writer.appendTurn({
+        threadId: 'thread-stale',
+        user: `Stale job test message ${i}`,
+        assistant: `Reply ${i}`,
+        assistantToolCalls: [{ name: 'inspect', arguments: { i }, result: bigResult }],
+      });
+    }
+    const readyBlockId = writer.listBlocks()[0]!.id;
+    const snap = writer.exportSnapshot();
+    const now = '2026-04-01T10:00:00+08:00';
+    // Inject a stale failed summaryJob for an already-ready block and a stale failed graphProjectionJob for a missing event
+    snap.summaryJobs = [
+      ...snap.summaryJobs.filter((job) => job.blockId !== readyBlockId),
+      {
+        blockId: readyBlockId,
+        status: 'failed' as const,
+        attempts: 3,
+        lastError: 'old transient error',
+        nextRetryAt: null,
+        updatedAt: now,
+      },
+    ];
+    snap.graphProjectionJobs = [
+      ...snap.graphProjectionJobs,
+      {
+        id: 'graph-job-stale-missing-event',
+        sourceEventIds: ['evt-does-not-exist'],
+        projectorVersion: 1,
+        status: 'failed',
+        attempts: 3,
+        priority: 0,
+        nodeIds: [],
+        edgeIds: [],
+        reason: null,
+        lastError: 'missing event',
+        nextRetryAt: null,
+        createdAt: now,
+        updatedAt: now,
+      },
+    ];
+    await writer.close();
+
+    const seedStorage = new SqliteStorage({ filename: database });
+    try {
+      const loaded = await seedStorage.load(namespace);
+      await seedStorage.save(namespace, snap, loaded!.revision);
+    } finally {
+      await seedStorage.close();
+    }
+
+    const reader = await StrataGate.open({ database, namespace, blockTurnSize: 1, summarizer, graphEnabled: true });
+    try {
+      // Confirm all 6 blocks start with deferred L3/L4, toolCalls, and message contents
+      expect(reader.listBlocks()).toHaveLength(6);
+      expect(reader.listBlocks().every((b) => isDeferred(b, 'l3Condensed') && isDeferred(b, 'l4Readable'))).toBe(true);
+      expect(reader.listBlocks().every((b) => b.l5Raw.some((m) => isDeferred(m, 'toolCalls')))).toBe(true);
+      expect(reader.listBlocks().every((b) => b.l5Raw.every((m) => isDeferred(m, 'content')))).toBe(true);
+
+      // Keep one block hot and the others cold to detect LRU churn as well.
+      reader.hydrateBlock(readyBlockId);
+      const payloadState = () => reader.listBlocks().map(block => ({
+        block: isDeferred(block, 'l3Condensed') && isDeferred(block, 'l4Readable'),
+        tools: block.l5Raw.map(message => isDeferred(message, 'toolCalls')),
+        contents: block.l5Raw.map(message => isDeferred(message, 'content')),
+      }));
+      const before = payloadState();
+
+      const loadBlocks = vi.spyOn(SqliteStorage.prototype, 'loadBlockPayloads');
+      const loadTools = vi.spyOn(SqliteStorage.prototype, 'loadMessageToolCalls');
+      const loadContents = vi.spyOn(SqliteStorage.prototype, 'loadMessageContents');
+
+      // First call dismisses both stale failed jobs
+      const settled = await reader.settleStaleFailedJobs();
+      expect(settled).toBe(2);
+
+      // Neither classification nor dismissal may load cold data or evict the hot block.
+      expect(payloadState()).toEqual(before);
+      expect(await reader.settleStaleFailedJobs()).toBe(0);
+      expect(loadBlocks).not.toHaveBeenCalled();
+      expect(loadTools).not.toHaveBeenCalled();
+      expect(loadContents).not.toHaveBeenCalled();
+      expect(payloadState()).toEqual(before);
+
+      // Verify dismissal persisted cleanly
+      const summaryJob = reader.listSummaryJobs().find((j) => j.blockId === readyBlockId);
+      expect(summaryJob?.dismissedAt).toBeTruthy();
+    } finally {
+      await reader.close();
+    }
+  });
 });
