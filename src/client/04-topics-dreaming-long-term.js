@@ -537,8 +537,10 @@
       const [letterDate, setLetterDate] = React.useState('')
       const [recentRuns, setRecentRuns] = React.useState([])
       const [changesOpen, setChangesOpen] = React.useState(false)
-      const [prefs, setPrefs] = React.useState({ autoEnabled: true, dailyTokenBudget: 5_000_000, dailyLettersEnabled: true })
-      const [usage, setUsage] = React.useState({ reportedTokens: 0, estimatedTokens: 0, effectiveTokens: 0, calls: 0, budget: 5_000_000, budgetExceeded: false })
+      const [prefs, setPrefs] = React.useState({ autoEnabled: true, workspaceAutoEnabled: true, dailyTokenBudget: 5_000_000, dailyLettersEnabled: true })
+      const [workspaceAvailable, setWorkspaceAvailable] = React.useState(true)
+      const [workspaceUnavailableReason, setWorkspaceUnavailableReason] = React.useState('')
+      const [usage, setUsage] = React.useState({ reportedTokens: 0, rawReportedTokens: 0, cacheReadTokens: 0, cacheReadWeight: 0.1, estimatedTokens: 0, effectiveTokens: 0, calls: 0, budget: 5_000_000, budgetExceeded: false })
       const [budgetDraft, setBudgetDraft] = React.useState('500')
       const [budgetDirty, setBudgetDirty] = React.useState(false)
       const [prefBusy, setPrefBusy] = React.useState('')
@@ -570,15 +572,23 @@
         if (value?.settings && typeof value.settings === 'object') {
           const nextPrefs = {
             autoEnabled: value.settings.autoEnabled !== false,
+            workspaceAutoEnabled: value.settings.workspaceAutoEnabled !== false,
             dailyTokenBudget: Number.isFinite(Number(value.settings.dailyTokenBudget)) ? Number(value.settings.dailyTokenBudget) : 5_000_000,
             dailyLettersEnabled: value.settings.dailyLettersEnabled !== false,
           }
           setPrefs(nextPrefs)
           if (!budgetDirty) setBudgetDraft(String(Math.round(nextPrefs.dailyTokenBudget / 10_000)))
         }
+        if (value?.workspaceAvailable !== undefined) {
+          setWorkspaceAvailable(value.workspaceAvailable !== false)
+          setWorkspaceUnavailableReason(typeof value.workspaceUnavailableReason === 'string' ? value.workspaceUnavailableReason : '')
+        }
         if (value?.usage && typeof value.usage === 'object') {
           setUsage({
             reportedTokens: Number(value.usage.reportedTokens || 0),
+            rawReportedTokens: Number(value.usage.rawReportedTokens || 0),
+            cacheReadTokens: Number(value.usage.cacheReadTokens || 0),
+            cacheReadWeight: Number(value.usage.cacheReadWeight ?? 0.1),
             estimatedTokens: Number(value.usage.estimatedTokens || 0),
             effectiveTokens: Number(value.usage.effectiveTokens || 0),
             calls: Number(value.usage.calls || 0),
@@ -683,29 +693,56 @@
         const tokens = Math.round(wan * 10_000)
         void savePrefs('budget', { dailyTokenBudget: tokens }, tokens === 0 ? '已关闭每日 Token 上限' : '每日上限已保存为 ' + Math.round(tokens / 10_000) + ' 万 Token')
       }
+      const sessionArchived = Boolean(run?.sessionArchived) || run?.pauseReason === 'archived'
+      const archivedReason = '整理会话已归档，请先在侧栏取消归档再继续，或终止本轮。'
+      const effectiveReason = paused && sessionArchived
+        ? (run?.reason && /归档/.test(run.reason) ? run.reason : archivedReason)
+        : run?.reason
+      const changesLabel = revertibleCount > 0 ? '撤销改动 (' + revertibleCount + ')' : '改动记录'
       const renderPrefsSection = () => {
         const budget = Number(prefs.dailyTokenBudget || 0)
         const ratio = budget > 0 ? Math.min(100, Math.round((usage.effectiveTokens / budget) * 100)) : 0
         const barTone = usage.budgetExceeded ? 'over' : ratio >= 80 ? 'warn' : ''
         const savedBudgetWan = String(Math.round(budget / 10_000))
+        const usageNotes = []
+        if (usage.cacheReadTokens > 0) usageNotes.push('缓存命中 ' + formatWan(usage.cacheReadTokens) + '已按 ' + usage.cacheReadWeight + ' 倍折算')
+        if (usage.estimatedTokens > 0) usageNotes.push('含估算用量约 ' + formatWan(usage.estimatedTokens))
+        const workspaceAutoDesc = !workspaceAvailable
+          ? '当前工作区目录不存在，已自动跳过整理。'
+          : !prefs.autoEnabled
+            ? '全局自动整理已关闭，需先开启上方全局开关。'
+            : '关闭后仅跳过当前工作区，不影响其他项目。'
         return h('div', { className: 'sg-dreaming-prefs', 'data-testid': 'stratagate-dreaming-settings' },
           h('div', { className: 'sg-dreaming-pref-row' },
             h('div', { className: 'sg-dreaming-pref-copy' },
-              h('span', { className: 'sg-dreaming-pref-label' }, '允许空闲时自动整理（Dreaming）'),
-              h('span', { className: 'sg-dreaming-pref-desc' }, '关闭后永久不再自动启动或重启后自动恢复；仍可随时手动点「立即整理」。')),
+              h('span', { className: 'sg-dreaming-pref-label' }, '自动整理（全局）'),
+              h('span', { className: 'sg-dreaming-pref-desc' }, '关闭后所有工作区都不再自动整理，仍可随时手动点「立即整理」。')),
             h('button', {
               type: 'button',
               className: 'sg-setting-switch',
               role: 'switch',
-              'aria-label': '允许空闲时自动整理（Dreaming）',
+              'aria-label': '自动整理（全局）',
               'aria-checked': prefs.autoEnabled,
               disabled: !statusReady || Boolean(prefBusy),
-              onClick: () => void savePrefs('auto', { autoEnabled: !prefs.autoEnabled }, !prefs.autoEnabled ? '已开启空闲时自动整理' : '已永久关闭自动整理'),
+              onClick: () => void savePrefs('auto', { autoEnabled: !prefs.autoEnabled }, !prefs.autoEnabled ? '已开启全局自动整理' : '已关闭全局自动整理'),
+            })),
+          h('div', { className: 'sg-dreaming-pref-row' },
+            h('div', { className: 'sg-dreaming-pref-copy' },
+              h('span', { className: 'sg-dreaming-pref-label' }, '本工作区自动整理'),
+              h('span', { className: 'sg-dreaming-pref-desc' }, workspaceAutoDesc)),
+            h('button', {
+              type: 'button',
+              className: 'sg-setting-switch',
+              role: 'switch',
+              'aria-label': '本工作区自动整理',
+              'aria-checked': prefs.workspaceAutoEnabled,
+              disabled: !statusReady || Boolean(prefBusy) || !workspaceAvailable,
+              onClick: () => void savePrefs('workspaceAuto', { workspaceAutoEnabled: !prefs.workspaceAutoEnabled }, !prefs.workspaceAutoEnabled ? '已开启本工作区自动整理' : '已关闭本工作区自动整理'),
             })),
           h('div', { className: 'sg-dreaming-pref-row' },
             h('div', { className: 'sg-dreaming-pref-copy' },
               h('span', { className: 'sg-dreaming-pref-label' }, '每日自动来信'),
-              h('span', { className: 'sg-dreaming-pref-desc' }, '每天第一次自动整理完成后写一封。手动整理的结果会在整理会话里汇报。')),
+              h('span', { className: 'sg-dreaming-pref-desc' }, '每天首次自动整理后写一封，手动整理结果在会话内汇报。')),
             h('button', {
               type: 'button',
               className: 'sg-setting-switch',
@@ -718,7 +755,7 @@
           h('div', { className: 'sg-dreaming-pref-row' },
             h('div', { className: 'sg-dreaming-pref-copy' },
               h('span', { className: 'sg-dreaming-pref-label' }, '每日 Token 上限'),
-              h('span', { className: 'sg-dreaming-pref-desc' }, '默认 500 万/天（够每天 1～2 轮增量整理，0 表示不限）；达到上限自动暂停并保留断点。')),
+              h('span', { className: 'sg-dreaming-pref-desc' }, '默认 500 万/天（0 为不限），本地零点重置；缓存命中按 0.1 倍折算。')),
             h('div', { className: 'sg-dreaming-budget-ctrl' },
               h('input', {
                 type: 'number',
@@ -741,15 +778,15 @@
               }, prefBusy === 'budget' ? '保存中…' : '保存'))),
           h('div', { className: 'sg-dreaming-usage', 'data-testid': 'stratagate-dreaming-usage' },
             h('div', { className: 'sg-dreaming-usage-head' },
-              h('span', { className: 'sg-dreaming-pref-label' }, '今日 Dreaming 消耗'),
+              h('span', { className: 'sg-dreaming-pref-label' }, '今日消耗'),
               h('span', { className: 'sg-dreaming-usage-nums' },
                 '已用 ' + formatWan(usage.effectiveTokens) + ' / ' + (budget > 0 ? formatWan(budget) : '不限') + '（' + usage.calls + ' 次调用）')),
             budget > 0 ? h('div', { className: 'sg-dreaming-usage-bar', 'aria-hidden': 'true' },
               h('div', { className: 'sg-dreaming-usage-fill' + (barTone ? ' ' + barTone : ''), style: { width: ratio + '%' } })) : null,
             usage.budgetExceeded
-              ? h('span', { className: 'sg-dreaming-pref-desc' }, '今日已达上限，自动整理已暂停；次日自动恢复或可调高上限。')
-              : usage.estimatedTokens > 0
-                ? h('span', { className: 'sg-dreaming-pref-desc' }, '其中含未返回账单的估算用量约 ' + formatWan(usage.estimatedTokens) + '。')
+              ? h('span', { className: 'sg-dreaming-pref-desc' }, '今日已达上限，已暂停；明日零点自动恢复，或可调高上限。')
+              : usageNotes.length
+                ? h('span', { className: 'sg-dreaming-pref-desc' }, usageNotes.join('，') + '。')
                 : null),
           prefStatus.text ? h('p', { className: 'sg-dreaming-pref-status ' + prefStatus.kind, role: prefStatus.kind === 'failed' ? 'alert' : 'status', 'aria-live': 'polite' }, prefStatus.text) : null)
       }
@@ -775,11 +812,11 @@
         h('div', { className: 'sg-dlg-acts' }, h('button', { type: 'button', className: 'sg-btn ghost', disabled: busy, onClick: () => setConfirmStop(false) }, '继续整理'), h('button', { type: 'button', className: 'sg-btn danger', disabled: busy, onClick: async () => { await control('terminate'); setConfirmStop(false) } }, '终止')))) : null
       if (!settings) {
         const quiet = (name, label, onClick, options = {}) => h('button', { type: 'button', className: 'sg-dreaming-quiet' + (options.iconOnly ? ' sg-dreaming-icon' : options.read ? ' sg-dreaming-read' : ''),
-          disabled: Boolean(busy && !options.read) || options.disabled, onClick, 'aria-label': label, title: options.iconOnly ? label : undefined },
+          disabled: Boolean(busy && !options.read) || options.disabled, onClick, 'aria-label': label, title: options.title || (options.iconOnly ? label : undefined) },
         h(DreamingMark, { name }), options.iconOnly ? null : label)
-        const state = running ? (phaseShort ? '正在整理 · ' + phaseShort : '正在整理') : pausing ? '正在暂停' : '已暂停'
+        const state = running ? (phaseShort ? '正在整理 · ' + phaseShort : '正在整理') : pausing ? '正在暂停' : sessionArchived ? '会话已归档' : '已暂停'
         const letterButton = letterDates.length ? quiet('mail', '读来信', () => setLetterDate(letterDates[0]), { read: true }) : null
-        const changesButton = hasSnapshots ? quiet('undo', revertibleCount > 0 ? '改动与恢复 (' + revertibleCount + ')' : '改动与恢复', () => setChangesOpen(true), { read: true }) : null
+        const changesButton = hasSnapshots ? quiet('undo', changesLabel, () => setChangesOpen(true), { read: true }) : null
         const inlineSecondary = !outstanding ? (letterButton || changesButton) : null
         const stackedLinks = outstanding
           ? [letterButton, changesButton].filter(Boolean)
@@ -792,29 +829,37 @@
                   quiet('moon', state, openSession, { disabled: !run.sessionId || !onOpenDreamingSession }),
                   h('span', { className: 'sg-ov-dreaming-btns' },
                     running ? quiet('pause', '暂停整理', () => control('pause'), { iconOnly: true }) : null,
-                    paused && !run.replanRequired ? quiet('resume', '继续整理', () => control('resume'), { iconOnly: true }) : null,
+                    paused && !run.replanRequired ? quiet('resume', '继续整理', () => control('resume'), {
+                      iconOnly: true,
+                      disabled: sessionArchived || !workspaceAvailable,
+                      title: sessionArchived ? '会话已归档，请先在侧栏取消归档' : !workspaceAvailable ? '工作区目录不存在' : '继续整理',
+                    }) : null,
                     quiet('stop', '终止整理', showStopDialog, { iconOnly: true })))
-                  : quiet('moon', busy === 'start' ? '正在启动…' : '整理记忆', () => control('start'), { disabled: !available || !statusReady })),
+                  : quiet('moon', busy === 'start' ? '正在启动…' : '整理记忆', () => control('start'), {
+                    disabled: !available || !statusReady || !workspaceAvailable,
+                    title: !workspaceAvailable ? (workspaceUnavailableReason || '工作区目录不存在') : undefined,
+                  })),
               inlineSecondary),
             stackedLinks.length ? h('div', { className: 'sg-ov-dreaming-links' }, ...stackedLinks) : null,
-            run?.replanRequired ? h('p', { className: 'sg-dreaming-failure' }, '请终止这次整理后重新开始。') : null, toastMessage, feedback),
+            run?.replanRequired ? h('p', { className: 'sg-dreaming-failure' }, '请终止这次整理后重新开始。') : null,
+            paused && sessionArchived ? h('p', { className: 'sg-dreaming-failure' }, effectiveReason) : null,
+            !workspaceAvailable ? h('p', { className: 'sg-dreaming-failure' }, workspaceUnavailableReason || '工作区目录不存在，无法整理。请先重新打开对应目录。') : null,
+            toastMessage, feedback),
           letterDate ? h(DreamingLetterModal, { namespace, dates: letterDates, date: letterDate, onDate: setLetterDate, onClose: () => setLetterDate(''), onDirectoryChanged }) : null,
           changesModal,
           stopConfirmation)
       }
       if (!outstanding) return renderSettings(h(React.Fragment, null, styles,
-        ['completed', 'terminated'].includes(run?.status) ? h('div', { className: 'sg-dreaming-done' },
-          h('span', { className: 'sg-dreaming-state-pill ' + (run.status === 'completed' ? 'done' : 'paused') }, h('i', { className: 'sg-dreaming-state-dot', 'aria-hidden': 'true' }), run.status === 'completed' ? '已完成' : '已终止'),
-          renderChangesNums(false)) : null,
+        !workspaceAvailable ? h('p', { className: 'sg-dreaming-workspace-warn', role: 'status' }, workspaceUnavailableReason || '工作区目录不存在，无法整理。请先重新打开对应目录。') : null,
         run?.sessionId || hasSnapshots ? h('div', { className: 'sg-dreaming-done-actions' },
-          run?.sessionId ? h('button', { type: 'button', className: 'sg-dreaming-open-letter', disabled: Boolean(busy), onClick: openSession }, '查看上次整理') : null,
-          hasSnapshots ? h('button', { type: 'button', className: 'sg-dreaming-open-letter', 'data-testid': 'stratagate-dreaming-changes-btn', disabled: Boolean(busy), onClick: () => setChangesOpen(true) },
-            revertibleCount > 0 ? '改动与恢复 (' + revertibleCount + ')' : '查看改动快照') : null) : null,
+          run?.sessionId ? h('button', { type: 'button', className: 'sg-dreaming-open-letter', disabled: Boolean(busy), onClick: openSession }, '上次记录') : null,
+          hasSnapshots ? h('button', { type: 'button', className: 'sg-dreaming-open-letter', 'data-testid': 'stratagate-dreaming-changes-btn', disabled: Boolean(busy), onClick: () => setChangesOpen(true) }, changesLabel) : null) : null,
         changesModal,
         toastMessage, feedback),
         h('div', { className: 'sg-dreaming-setting-actions' },
-          h('button', { type: 'button', className: 'sg-save-button sg-dreaming-setting-start', disabled: !!busy || !available || !statusReady, onClick: () => control('start') },
+          h('button', { type: 'button', className: 'sg-save-button sg-dreaming-setting-start', disabled: !!busy || !available || !statusReady || !workspaceAvailable, onClick: () => control('start') },
             busy === 'start' ? '正在启动…' : '立即整理', h('span', { 'aria-hidden': 'true' }, '→'))))
+      const warnReason = sessionArchived || run?.pauseReason === 'blocked' || run?.pauseReason === 'workspace_missing'
       const progressCard = h('aside', { className: 'sg-dreaming ' + (running ? 'running' : 'resting'), 'aria-label': 'Dreaming 记忆整理', 'data-testid': 'stratagate-dreaming' },
         styles,
         toastMessage,
@@ -822,19 +867,24 @@
           h('div', { className: 'sg-dreaming-copy', role: 'status', 'aria-live': 'polite' },
             h('span', { className: 'sg-dreaming-state-pill ' + (running ? 'running' : 'paused') },
               h('i', { className: 'sg-dreaming-state-dot', 'aria-hidden': 'true' }),
-              running ? run.waitingForProjection ? 'Dreaming 正在准备…' : '☾ 正在整理' : pausing ? '⏸ 正在暂停…' : '⏸ 已暂停'),
+              running ? run.waitingForProjection ? 'Dreaming 正在准备…' : '☾ 正在整理' : pausing ? '⏸ 正在暂停…' : sessionArchived ? '⏸ 会话已归档' : '⏸ 已暂停'),
             run.activity ? h('span', null, run.activity) : null),
           h('div', { className: 'sg-dreaming-actions' },
             running || pausing ? h('button', { type: 'button', disabled: busy || pausing, onClick: () => control('pause') }, pausing ? '正在暂停…' : '暂停') : null,
-            paused && !run.replanRequired ? h('button', { type: 'button', disabled: busy, onClick: () => control('resume') }, '继续') : null,
+            paused && !run.replanRequired ? h('button', {
+              type: 'button',
+              disabled: Boolean(busy) || sessionArchived || !workspaceAvailable,
+              title: sessionArchived ? '会话已归档，请先在侧栏取消归档' : !workspaceAvailable ? '工作区目录不存在' : undefined,
+              onClick: () => control('resume'),
+            }, '继续') : null,
             h('button', { type: 'button', className: 'sg-dreaming-stop', disabled: busy, onClick: showStopDialog }, '终止'))),
         run.scope === 'memory' && run.phase ? h(DreamingPhaseBar, { phase: run.phase }) : null,
         renderChangesNums(false),
         h('div', { className: 'sg-dreaming-done-actions' },
-          h('button', { type: 'button', className: 'sg-dreaming-session', disabled: busy || !run.sessionId, onClick: openSession }, run.sessionId ? '打开 Dreaming 会话 ↗' : running || pausing ? '会话准备中…' : '本轮未创建会话'),
-          hasSnapshots ? h('button', { type: 'button', className: 'sg-dreaming-open-letter', 'data-testid': 'stratagate-dreaming-changes-btn', disabled: Boolean(busy), onClick: () => setChangesOpen(true) },
-            revertibleCount > 0 ? '改动与恢复 (' + revertibleCount + ')' : '查看改动快照') : null),
-        run?.reason ? h('p', null, run.reason) : null,
+          h('button', { type: 'button', className: 'sg-dreaming-session', disabled: busy || !run.sessionId, onClick: openSession }, run.sessionId ? '打开会话 ↗' : running || pausing ? '会话准备中…' : '未创建会话'),
+          hasSnapshots ? h('button', { type: 'button', className: 'sg-dreaming-open-letter', 'data-testid': 'stratagate-dreaming-changes-btn', disabled: Boolean(busy), onClick: () => setChangesOpen(true) }, changesLabel) : null),
+        effectiveReason ? h('p', { className: 'sg-dreaming-reason' + (warnReason ? ' is-warn' : '') }, effectiveReason) : null,
+        paused && !workspaceAvailable ? h('p', { className: 'sg-dreaming-reason is-warn' }, workspaceUnavailableReason || '工作区目录不存在，无法整理。请先重新打开对应目录。') : null,
         feedback, changesModal, stopConfirmation)
       return renderSettings(progressCard)
     }

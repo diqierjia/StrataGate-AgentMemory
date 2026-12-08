@@ -69,7 +69,9 @@ export interface DreamingReport {
   finishedAt: number;
   changes: DreamingChangeCounts;
 }
+export type DreamingPauseReason = 'budget' | 'user' | 'idle' | 'replan' | 'auto_disabled' | 'archived' | 'blocked' | 'workspace_missing' | 'error';
 export interface DreamingRun {
+  pauseReason?: DreamingPauseReason;
   failedJobRecovery?: { settled: number; retried: number; recovered: number; remainingFailed: number };
   id: string; policyVersion: number; scope: 'directory' | 'memory';
   phase?: DreamingPhase;
@@ -116,7 +118,7 @@ export type DreamingDirectoryOperation =
 export type DreamingCommand =
   | { kind: 'start'; owner: string; allowedEventIds?: string[]; discovery?: DreamingDiscovery; trigger?: 'manual' | 'automatic' }
   | { kind: 'resume'; id: string; owner: string; trigger?: 'manual' | 'automatic' }
-  | { kind: 'pause'; id: string; reason?: string }
+  | { kind: 'pause'; id: string; reason?: string; pauseReason?: DreamingPauseReason }
   | { kind: 'terminate'; id: string }
   | { kind: 'heartbeat' | 'prepare'; id: string; owner: string; epoch: number }
   | { kind: 'finish-unit'; id: string; owner: string; epoch: number; letterTimeZone?: string }
@@ -127,7 +129,7 @@ export type DreamingCommand =
   | { kind: 'apply'; id: string; owner: string; epoch: number; operations: DreamingDirectoryOperation[]; topicId?: string; topicVersion?: string }
   | { kind: 'memory-write'; id: string; owner: string; epoch: number }
   | { kind: 'set-letter'; id: string; owner: string; epoch: number; letter: DreamingDiaryLetter }
-  | { kind: 'suspend'; id: string; owner: string; epoch: number; reason: string; replanRequired?: boolean; interrupted?: boolean };
+  | { kind: 'suspend'; id: string; owner: string; epoch: number; reason: string; pauseReason?: DreamingPauseReason; replanRequired?: boolean; interrupted?: boolean };
 
 export function dreamingTopicVersion(topic: unknown): string {
   return createHash('sha256').update(JSON.stringify(topic)).digest('hex');
@@ -169,7 +171,7 @@ function planUnits(state: MemoryTopicState, sources: Map<string, EventCard>): Dr
 }
 
 function requireReplan(run: DreamingRun): DreamingRun {
-  run.status = 'paused'; run.leaseUntil = null; run.activity = '需要重新开始'; run.replanRequired = true;
+  run.status = 'paused'; run.leaseUntil = null; run.activity = '需要重新开始'; run.replanRequired = true; run.pauseReason = 'replan';
   run.reason = '目录或来源在整理期间发生变化，请终止本轮后重新开始；已保存的修改会保留，继续本轮无法解除冲突';
   return structuredClone(run);
 }
@@ -207,12 +209,17 @@ export function updateDreaming(state: MemoryTopicState, events: readonly EventCa
   if (!run || run.id !== command.id) throw new Error('Unknown Dreaming run');
   if (command.kind === 'terminate') {
     if (run.status === 'completed' || run.status === 'terminated') return structuredClone(run);
-    run.status = 'terminated'; run.epoch++; run.leaseUntil = null; run.activity = '已终止'; run.updatedAt = now;
+    run.status = 'terminated'; delete run.pauseReason; run.epoch++; run.leaseUntil = null; run.activity = '已终止'; run.updatedAt = now;
     return structuredClone(run);
   }
   if (command.kind === 'pause') {
+    if (run.status === 'paused' && command.pauseReason) {
+      run.pauseReason = command.pauseReason; if (command.reason !== undefined) run.reason = command.reason; run.updatedAt = now;
+      return structuredClone(run);
+    }
     if (run.status === 'running' || (run.status === 'pausing' && command.reason !== undefined)) {
       run.status = 'pausing';
+      run.pauseReason = command.pauseReason ?? 'user';
       run.activity = '正在暂停，等待当前步骤结束';
       if (command.reason !== undefined) run.reason = command.reason;
       run.updatedAt = now;
@@ -234,7 +241,7 @@ export function updateDreaming(state: MemoryTopicState, events: readonly EventCa
       }
     }
     run.tokenLimit = null;
-    run.status = 'running'; run.owner = command.owner; run.epoch++; run.reason = null;
+    run.status = 'running'; delete run.pauseReason; run.owner = command.owner; run.epoch++; run.reason = null;
     if (command.trigger) run.trigger = command.trigger;
     delete run.interrupted;
     if (run.scope === 'memory') run.waitingForProjection = state.jobs.some(job => job.status === 'running' && Date.parse(job.leaseUntil ?? job.updatedAt) > Date.parse(now));
@@ -266,6 +273,7 @@ export function updateDreaming(state: MemoryTopicState, events: readonly EventCa
   if (command.kind === 'suspend' || (run.status === 'pausing' && command.kind !== 'checkpoint')) {
     run.status = 'paused'; run.leaseUntil = null; run.activity = '已暂停';
     run.reason = command.kind === 'suspend' ? command.reason : (run.reason ?? null);
+    if (command.kind === 'suspend' && (command.replanRequired || command.pauseReason)) run.pauseReason = command.replanRequired ? 'replan' : command.pauseReason!;
     if (command.kind === 'suspend' && command.replanRequired) run.replanRequired = true;
     if (command.kind === 'suspend' && command.interrupted) run.interrupted = true;
     return structuredClone(run);
@@ -276,7 +284,7 @@ export function updateDreaming(state: MemoryTopicState, events: readonly EventCa
       if (!finalUsage) {
         run.idleModelSteps = (run.idleModelSteps ?? 0) + 1;
         if (run.idleModelSteps >= 8) {
-          run.status = 'paused'; run.leaseUntil = null; run.activity = '已暂停'; run.reason = '连续模型步骤没有有效工具进展，断点已保存';
+          run.status = 'paused'; run.pauseReason = 'idle'; run.leaseUntil = null; run.activity = '已暂停'; run.reason = '连续模型步骤没有有效工具进展，断点已保存';
           return structuredClone(run);
         }
       }
@@ -300,7 +308,7 @@ export function updateDreaming(state: MemoryTopicState, events: readonly EventCa
     }
     delete run.waitingForProjection; delete run.pendingAllowedEventIds;
     if (!run.units.length) {
-      run.status = 'completed'; run.leaseUntil = null; run.activity = '暂无可整理的目录章节';
+      run.status = 'completed'; delete run.pauseReason; run.leaseUntil = null; run.activity = '暂无可整理的目录章节';
       return structuredClone(run);
     }
   }
@@ -497,7 +505,7 @@ export function updateDreaming(state: MemoryTopicState, events: readonly EventCa
     run.activity = command.trace.tool === 'dreaming_search' ? '正在检索记忆' : command.trace.tool === 'dreaming_read' ? '正在查阅来源' : '正在整理目录';
     if (run.status === 'pausing' || run.idleCalls >= DREAMING_IDLE_CALL_LIMIT) {
       run.status = 'paused'; run.leaseUntil = null; run.activity = '已暂停';
-      if (run.idleCalls >= DREAMING_IDLE_CALL_LIMIT) run.reason = '连续调用没有有效进展，断点已保存';
+      if (run.idleCalls >= DREAMING_IDLE_CALL_LIMIT) { run.pauseReason = 'idle'; run.reason = '连续调用没有有效进展，断点已保存'; }
     }
   } else if (command.kind === 'apply') {
     const expectedTopicVersion = run.scope === 'memory' ? command.topicVersion : run.topicVersion;
@@ -749,7 +757,7 @@ export function updateDreaming(state: MemoryTopicState, events: readonly EventCa
     run.cursor++; run.topicVersion = null; run.evidenceVersions = {}; run.trace = [];
     run.idleCalls = 0; run.idleModelSteps = 0;
     run.batchWriteStart = run.changedBatches;
-    if (run.cursor === run.units.length) { run.status = 'completed'; run.leaseUntil = null; run.activity = '本轮整理完成'; }
+    if (run.cursor === run.units.length) { run.status = 'completed'; delete run.pauseReason; run.leaseUntil = null; run.activity = '本轮整理完成'; }
   }
   return structuredClone(run);
 }

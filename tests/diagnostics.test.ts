@@ -2,15 +2,52 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { createRequire } from 'node:module'
 import type { StreamChunk } from '@deepseek-ai/dsh-llm'
-import { describe, expect, it } from 'vitest'
-import { DiagnosticsRecorder, diagnosticText, observeModelStream } from '../src/diagnostics.js'
+import { describe, expect, it, vi } from 'vitest'
+import { DiagnosticsRecorder, diagnosticText, formatLocalDay, observeModelStream } from '../src/diagnostics.js'
 
 const scope = { namespace: 'test:one', stage: 'extractor' as const }
 const route = { provider: 'test', model: 'test' }
 async function consume(stream: AsyncIterable<StreamChunk>) { const chunks = []; for await (const chunk of stream) chunks.push(chunk); return chunks }
 
 describe('local operational diagnostics', () => {
+  it('discounts legacy daily cache reads before and after merging new usage', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'diagnostics-legacy-'))
+    const filename = join(directory, 'memory.db')
+    const recorder = new DiagnosticsRecorder(filename)
+    try {
+      recorder.todayStageUsage('dreamingStep')
+      const db = new DatabaseSync(filename)
+      const version = String(createRequire(import.meta.url)('../package.json').version)
+      db.prepare('INSERT INTO stratagate_dsh_diagnostic_daily VALUES (?, ?, ?, ?, ?, ?)').run(
+        'legacy', formatLocalDay(Date.now()), 'dreamingStep', '', version,
+        JSON.stringify({ totalTokens: 1000, cacheReadTokens: 800, modelCalls: 1 }),
+      )
+      expect(recorder.todayStageUsage('dreamingStep')).toMatchObject({ reportedTokens: 280, rawReportedTokens: 1000, cacheReadTokens: 800 })
+      recorder.record({ namespace: 'legacy', stage: 'dreamingStep' }, { totalTokens: 120, inputTokens: 10, outputTokens: 10, cacheReadTokens: 100, modelCalls: 1 })
+      expect(recorder.todayStageUsage('dreamingStep').reportedTokens).toBe(310)
+      recorder.flush()
+      expect(recorder.todayStageUsage('dreamingStep')).toMatchObject({ reportedTokens: 310, rawReportedTokens: 1120, cacheReadTokens: 900, calls: 2 })
+      db.close()
+    } finally { recorder.close(); await rm(directory, { recursive: true, force: true }) }
+  })
+  it('weights cached reads per call and uses the same local day before and after flushing', () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date(2026, 11, 8, 23, 30))
+    const recorder = new DiagnosticsRecorder(':memory:')
+    try {
+      const dreaming = { namespace: 'proj:a', stage: 'dreamingStep' as const }
+      recorder.record(dreaming, { modelCalls: 1, inputTokens: 100, outputTokens: 20, cacheWriteTokens: 10, cacheReadTokens: 1000, totalTokens: 1130 })
+      recorder.record(dreaming, { modelCalls: 1, inputTokens: 10, outputTokens: 5, totalTokens: 30 })
+      const expected = { day: formatLocalDay(Date.now()), reportedTokens: 260, rawReportedTokens: 1160, cacheReadTokens: 1000, cacheReadWeight: 0.1, effectiveTokens: 260, calls: 2 }
+      expect(recorder.todayStageUsage('dreamingStep')).toMatchObject(expected)
+      recorder.flush()
+      expect(recorder.todayStageUsage('dreamingStep')).toMatchObject(expected)
+      expect(recorder.todayStageUsage('dreamingStep', { now: new Date(2026, 11, 9, 0, 1).getTime() }).effectiveTokens).toBe(0)
+      expect(recorder.todayStageUsage('dreamingStep', { now: new Date(2026, 11, 8, 0, 1).getTime() }).effectiveTokens).toBe(260)
+    } finally { recorder.close(); vi.useRealTimers() }
+  })
   it('passes chunks unchanged and counts cache and reasoning without double billing', async () => {
     const recorder = new DiagnosticsRecorder(':memory:')
     const chunks: StreamChunk[] = [

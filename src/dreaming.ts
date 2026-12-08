@@ -599,7 +599,7 @@ export function dreamingStatus(run?: DreamingRun, snapshots: readonly DreamingEv
   const legacyBoundary = run.status === 'paused' && run.tokenLimit != null && /消耗边界/.test(run.reason ?? '')
   const phase = run.scope === 'memory' ? (run.phase ?? (run.status === 'completed' ? 'prune' : 'orient')) : null
   return { id: run.id, sessionId: run.sessionId ?? null, status: interrupted ? 'paused' : run.status, scope: run.scope,
-    phase,
+    phase, pauseReason: run.pauseReason,
     activity: interrupted || run.status === 'paused'
       ? run.scope === 'memory' ? '已暂停，进度已保存'
         : run.replanRequired ? '需要重新开始；后台目录整理等待本轮终止' : '已暂停；后台目录整理等待本轮继续或终止'

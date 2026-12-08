@@ -169,7 +169,7 @@ export function updateDreamingMemory(state: MemoryTopicState, run: DreamingRun, 
     }
     if (run.status === 'pausing' || run.idleCalls >= 11) {
       run.status = 'paused'; run.leaseUntil = null; run.activity = '已暂停';
-      if (run.idleCalls >= 11) run.reason = '相同工具及结果连续重复，没有有效进展；已保存断点';
+      if (run.idleCalls >= 11) { run.pauseReason = 'idle'; run.reason = '相同工具及结果连续重复，没有有效进展；已保存断点'; }
     }
   } else if (command.kind === 'finish-unit') {
     if (run.status === 'pausing') {
@@ -180,7 +180,7 @@ export function updateDreamingMemory(state: MemoryTopicState, run: DreamingRun, 
     delete run.lastToolSignature;
     if (run.cursor >= run.units.length) {
       run.phase = 'prune';
-      run.status = 'completed'; run.leaseUntil = null; run.activity = '本轮整理完成';
+      run.status = 'completed'; delete run.pauseReason; run.leaseUntil = null; run.activity = '本轮整理完成';
       state.dreamingWatermark = { ...run.discoveryVersions };
       if (run.trigger === 'automatic' && command.letterTimeZone) {
         const finishedAt = Date.parse(run.updatedAt);

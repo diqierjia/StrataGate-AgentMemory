@@ -107,6 +107,9 @@ export interface DreamingHost {
   run(namespace: string, run: DreamingRun, signal: AbortSignal): Promise<void>
   open(namespace: string, run: DreamingRun): Promise<string>
   close(): Promise<void>
+  checkWorkspace?(namespace: string): Promise<{ available: boolean; cwd?: string; reason?: string }>
+  isSessionArchived?(sessionId: string): boolean | undefined
+  archiveSession?(sessionId: string): Promise<void>
 }
 type ClaimedDreamingCommand = Extract<DreamingCommand, { owner: string; epoch: number }>
 export type DreamingOperation = ClaimedDreamingCommand extends infer T ? T extends ClaimedDreamingCommand ? Omit<T, 'id' | 'owner' | 'epoch'> : never : never
@@ -123,7 +126,7 @@ function formatTokenWan(tokens: number): string {
   return `${tokens}`
 }
 const DREAMING_REPLAN_REASON = '目录或来源在整理期间发生变化，请终止本轮后重新开始；已保存的修改会保留，继续本轮无法解除冲突'
-const DREAMING_AUTO_DISABLED_REASON = '已关闭自动整理，已暂停并保留断点'
+const DREAMING_AUTO_DISABLED_REASON = '已关闭自动整理，已暂停并保留断点。'
 const DREAMING_AUTO_WATCH_MS = 1_000
 
 export { estimateTokens }
@@ -2930,6 +2933,40 @@ export class StrataGateRuntime {
     }
   }
 
+  private async automaticDreamingNamespaces(): Promise<string[]> {
+    const namespaces = await this.adminNamespaces()
+    const activity = new Map<string, string>()
+    try {
+      if (this.config.database === ':memory:' || !existsSync(this.config.database)) throw new Error('No file database')
+      const db = new DatabaseSync(this.config.database, { readOnly: true })
+      try {
+      for (const [table, column] of [['messages', 'created_at'], ['blocks', 'created_at'], ['events', 'updated_at'], ['memory_spaces', 'updated_at']] as const) {
+        const columns = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>
+        if (!columns.some(c => c.name === 'namespace') || !columns.some(c => c.name === column)) continue
+        const rows = db.prepare(`SELECT namespace, MAX(${column}) AS latest FROM ${table} GROUP BY namespace`).all() as Array<{ namespace: string; latest: string | null }>
+        for (const row of rows) if (row.latest && row.latest > (activity.get(row.namespace) ?? '')) activity.set(row.namespace, row.latest)
+      }
+      } finally { db.close() }
+    } catch {
+      activity.clear()
+      for (const namespace of namespaces) {
+        const snapshot = await this.adminSnapshot(namespace)
+        if (!snapshot) continue
+        const timestamps = [
+          ...snapshot.blocks.map(block => block.createdAt),
+          ...snapshot.blocks.flatMap(block => block.l5Raw.map(message => message.createdAt)),
+          ...snapshot.openTail.map(message => message.createdAt),
+          ...snapshot.events.map(event => event.updatedAt),
+        ]
+        for (const timestamp of timestamps) if (timestamp && timestamp > (activity.get(namespace) ?? '')) activity.set(namespace, timestamp)
+      }
+    }
+    const lastAuto = new Map<string, string>()
+    for (const namespace of namespaces) lastAuto.set(namespace, (await this.adminSnapshot(namespace))?.memoryTopicState?.lastAutoDreamingAt ?? '')
+    return namespaces.sort((a, b) => (activity.get(b) ?? '').localeCompare(activity.get(a) ?? '')
+      || (lastAuto.get(a) ?? '').localeCompare(lastAuto.get(b) ?? '') || a.localeCompare(b))
+  }
+
   private workspaceLabel(namespace: string): string {
     return this.adminWorkspaceName(namespace) ?? namespace
   }
@@ -3258,12 +3295,17 @@ export class StrataGateRuntime {
     const recentRuns = [...grouped.values()]
       .map(group => ({ ...group, items: group.items.sort((left, right) => left.seq - right.seq) }))
       .sort((left, right) => right.createdAt.localeCompare(left.createdAt))
+    const workspace = await this.dreamingHost?.checkWorkspace?.(namespace)
+    const status = dreamingStatus(run, snapshots) as Record<string, unknown> | null
+    const settings = this.dreamingSettings()
     return {
       namespace,
-      run: dreamingStatus(run, snapshots),
+      run: status && { ...status, sessionArchived: run?.sessionId ? this.dreamingHost?.isSessionArchived?.(run.sessionId) : undefined },
+      workspaceAvailable: workspace?.available ?? true,
+      ...(workspace?.reason ? { workspaceUnavailableReason: workspace.reason } : {}),
       recentRuns,
       letterDates: this.letterStore()?.dates(namespace) ?? [],
-      settings: this.dreamingSettings(),
+      settings: { ...settings, workspaceAutoEnabled: !settings.disabledNamespaces.includes(namespace) },
       usage: this.dreamingDailyUsage(),
     }
   }
@@ -3288,13 +3330,18 @@ export class StrataGateRuntime {
   }
 
   formatDreamingBudgetReason(effectiveTokens: number, budget: number): string {
-    return `今日 Dreaming Token 已达上限（已用约 ${formatTokenWan(effectiveTokens)} / 上限 ${formatTokenWan(budget)}），已暂停并保留断点`
+    return `今日已达上限（约 ${formatTokenWan(effectiveTokens)} / ${formatTokenWan(budget)}），明日零点自动恢复。`
   }
 
-  dreamingAutoStopReason(run: Pick<DreamingRun, 'trigger'>): string | null {
+  isWorkspaceAutoDreamingEnabled(namespace: string): boolean {
+    return !this.dreamingSettings().disabledNamespaces.includes(namespace)
+  }
+
+  dreamingAutoStopReason(run: Pick<DreamingRun, 'trigger'>, namespace?: string): string | null {
     if (run.trigger === 'automatic' && !this.dreamingSettings().autoEnabled) {
       return DREAMING_AUTO_DISABLED_REASON
     }
+    if (run.trigger === 'automatic' && namespace && !this.isWorkspaceAutoDreamingEnabled(namespace)) return '本工作区已关闭自动整理，已暂停并保留断点。'
     return null
   }
 
@@ -3314,6 +3361,11 @@ export class StrataGateRuntime {
     if (!settings.autoEnabled) {
       this.abortLocalDreamingRuns('automatic', DREAMING_AUTO_DISABLED_REASON)
     }
+    for (const namespace of settings.disabledNamespaces) {
+      if (this.dreamingRunTriggers.get(namespace) !== 'automatic') continue
+      const controller = this.dreamingControllers.get(namespace)
+      if (controller && !controller.signal.aborted) controller.abort(new Error('本工作区已关闭自动整理，已暂停并保留断点。'))
+    }
     if (!settings.dailyLettersEnabled) {
       this.dailyLetterController?.abort(new Error('已关闭每日自动来信'))
     }
@@ -3329,6 +3381,7 @@ export class StrataGateRuntime {
     filter: 'automatic' | 'all'
     reason: string
     includeNamespace?: string
+    pauseReason: 'auto_disabled' | 'budget'
   }): Promise<void> {
     const stoppedTasks = this.abortLocalDreamingRuns(options.filter, options.reason)
     const namespaces = new Set<string>([
@@ -3344,7 +3397,7 @@ export class StrataGateRuntime {
       if (options.filter === 'automatic' && current.trigger !== 'automatic') continue
       await this.retryExternalImportWrite(
         targetNamespace,
-        memory => memory.dreaming({ kind: 'pause', id: current.id, reason: options.reason }),
+        memory => memory.dreaming({ kind: 'pause', id: current.id, reason: options.reason, pauseReason: options.pauseReason }),
       ).catch(() => {})
       const controller = this.dreamingControllers.get(targetNamespace)
       if (controller && !controller.signal.aborted) {
@@ -3366,11 +3419,17 @@ export class StrataGateRuntime {
     }
   }
 
-  async adminUpdateDreamingSettings(namespace: string, patch: Partial<DreamingSettings>): Promise<unknown> {
+  async adminUpdateDreamingSettings(namespace: string, patch: Partial<DreamingSettings> & { workspaceAutoEnabled?: boolean }): Promise<unknown> {
     if (this.closed) throw new Error('Runtime is closed')
     const snapshot = await this.adminSnapshot(namespace)
     if (!snapshot) throw new Error('Unknown memory namespace')
     const sanitized: Partial<DreamingSettings> = {}
+    if (patch.workspaceAutoEnabled !== undefined) {
+      if (typeof patch.workspaceAutoEnabled !== 'boolean') throw new Error('workspaceAutoEnabled 必须是布尔值')
+      const disabled = new Set(this.dreamingSettings().disabledNamespaces)
+      if (patch.workspaceAutoEnabled) disabled.delete(namespace); else disabled.add(namespace)
+      sanitized.disabledNamespaces = [...disabled]
+    }
     if (patch.autoEnabled !== undefined) {
       if (typeof patch.autoEnabled !== 'boolean') throw new Error('autoEnabled 必须是布尔值')
       sanitized.autoEnabled = patch.autoEnabled
@@ -3401,8 +3460,17 @@ export class StrataGateRuntime {
       await this.pauseActiveDreamingNamespaces({
         filter: 'automatic',
         reason: DREAMING_AUTO_DISABLED_REASON,
+        pauseReason: 'auto_disabled',
         includeNamespace: namespace,
       })
+    }
+    if (patch.workspaceAutoEnabled === false) {
+      const current = (await this.adminSnapshot(namespace))?.memoryTopicState?.dreaming
+      if (current?.trigger === 'automatic' && ['running', 'pausing'].includes(current.status)) {
+        const reason = '本工作区已关闭自动整理，已暂停并保留断点。'
+        await this.retryExternalImportWrite(namespace, memory => memory.dreaming({ kind: 'pause', id: current.id, reason, pauseReason: 'auto_disabled' }))
+        this.dreamingControllers.get(namespace)?.abort(new Error(reason))
+      }
     }
     if (sanitized.dailyTokenBudget !== undefined && saved.dailyTokenBudget > 0) {
       const budget = this.dreamingDailyUsage()
@@ -3410,6 +3478,7 @@ export class StrataGateRuntime {
         await this.pauseActiveDreamingNamespaces({
           filter: 'all',
           reason: this.formatDreamingBudgetReason(budget.effectiveTokens, budget.budget),
+          pauseReason: 'budget',
           includeNamespace: namespace,
         })
       }
@@ -3557,16 +3626,23 @@ export class StrataGateRuntime {
       })
     if (!idle()) return
     this.lastDreamingIdleCheck = now
-    for (const namespace of await this.adminNamespaces()) {
+    for (const namespace of await this.automaticDreamingNamespaces()) {
       if (!idle()) return
+      if (!this.isWorkspaceAutoDreamingEnabled(namespace)) continue
+      if ((await this.dreamingHost?.checkWorkspace?.(namespace))?.available === false) continue
       const existing = (await this.adminSnapshot(namespace))?.memoryTopicState?.dreaming
-      if (existing?.scope === 'memory' && (existing.status === 'paused' && existing.interrupted
+      if (existing?.sessionId && ['running', 'paused', 'pausing'].includes(existing.status)
+        && this.dreamingHost?.isSessionArchived?.(existing.sessionId) === true) continue
+      const recoverablePause = existing?.status === 'paused' && (existing.interrupted === true && (existing.pauseReason === undefined || existing.pauseReason === 'error') || existing.pauseReason === 'budget'
+        || (existing.pauseReason === undefined && existing.trigger === 'automatic' && typeof existing.reason === 'string' && /已达上限/.test(existing.reason)))
+      if (existing?.scope === 'memory' && (recoverablePause
         || existing.status === 'running' && existing.leaseUntil && Date.parse(existing.leaseUntil) <= now)) {
         const resumed = await this.retryExternalImportWrite(namespace, memory => memory.dreaming({
           kind: 'resume', id: existing.id, owner: this.dreamingOwner,
         }))
-        if (!this.dreamingSettings().autoEnabled) {
-          await this.dreamingMutate(namespace, resumed, { kind: 'suspend', reason: DREAMING_AUTO_DISABLED_REASON }).catch(() => {})
+        const stop = this.dreamingAutoStopReason(resumed, namespace)
+        if (stop) {
+          await this.dreamingMutate(namespace, resumed, { kind: 'suspend', reason: stop, pauseReason: 'auto_disabled' }).catch(() => {})
           return
         }
         this.startDreaming(namespace, resumed)
@@ -3585,8 +3661,9 @@ export class StrataGateRuntime {
       if (run) {
         await this.retryExternalImportWrite(namespace, memory => memory.recordDreamingFailedJobRecovery(run.id, this.dreamingOwner, run.epoch, recovery))
         this.pendingAutomaticRecovery.delete(namespace)
-        if (!this.dreamingSettings().autoEnabled) {
-          await this.dreamingMutate(namespace, run, { kind: 'suspend', reason: DREAMING_AUTO_DISABLED_REASON }).catch(() => {})
+        const stop = this.dreamingAutoStopReason(run, namespace)
+        if (stop) {
+          await this.dreamingMutate(namespace, run, { kind: 'suspend', reason: stop, pauseReason: 'auto_disabled' }).catch(() => {})
           return
         }
         this.startDreaming(namespace, run)
@@ -3619,9 +3696,9 @@ export class StrataGateRuntime {
     const run = await this.dreamingRun(namespace, id)
     if (expectedCursor !== undefined && expectedCursor !== run.cursor) return { error: '整理任务已变化。请根据最新任务继续。' }
     if (!['running', 'pausing'].includes(run.status) || (expectedEpoch !== undefined && expectedEpoch !== run.epoch)) throw new Error('Dreaming claim changed')
-    const autoStopReason = this.dreamingAutoStopReason(run)
+    const autoStopReason = this.dreamingAutoStopReason(run, namespace)
     if (autoStopReason) {
-      await this.dreamingMutate(namespace, run, { kind: 'suspend', reason: autoStopReason }).catch(() => {})
+      await this.dreamingMutate(namespace, run, { kind: 'suspend', reason: autoStopReason, pauseReason: 'auto_disabled' }).catch(() => {})
       throw new Error(autoStopReason)
     }
     let result: unknown
@@ -3657,7 +3734,7 @@ export class StrataGateRuntime {
           ...(typeof action.args.version === 'string' ? { expectedVersion: action.args.version } : {}),
           beforePublish: async () => {
             const current = await this.dreamingRun(namespace, id)
-            const currentStop = this.dreamingAutoStopReason(current)
+            const currentStop = this.dreamingAutoStopReason(current, namespace)
             if (currentStop) throw new Error(currentStop)
             if (current.owner !== this.dreamingOwner || current.epoch !== run.epoch || current.status !== 'running'
               || !current.leaseUntil || Date.parse(current.leaseUntil) <= Date.now()) throw new Error('本轮已暂停或终止，笔记未写入。')
@@ -3749,6 +3826,19 @@ export class StrataGateRuntime {
 
   async adminDreamingControl(namespace: string, action: string, id?: string): Promise<unknown> {
     if (this.closed) throw new Error('Runtime is closed')
+    if (action === 'start') {
+      const workspace = await this.dreamingHost?.checkWorkspace?.(namespace)
+      if (workspace?.available === false) throw new Error(workspace.reason ?? '工作区目录不存在，无法整理。请先重新打开对应目录。')
+    }
+    if (action === 'resume' && id) {
+      const current = await this.dreamingRun(namespace, id)
+      if (current.sessionId && this.dreamingHost?.isSessionArchived?.(current.sessionId) === true) {
+        await this.retryExternalImportWrite(namespace, memory => memory.dreaming({ kind: 'pause', id, pauseReason: 'archived', reason: '整理会话已归档，请先在侧栏取消归档再继续，或终止本轮。' }))
+        return this.adminDreamingStatus(namespace)
+      }
+      const workspace = await this.dreamingHost?.checkWorkspace?.(namespace)
+      if (workspace?.available === false) throw new Error(workspace.reason ?? '工作区目录不存在，无法整理。请先重新打开对应目录。')
+    }
     if (this.dreamingScope === 'directory' && (action === 'start' || action === 'resume') && [...this.dreamingRuns.keys()].some(key => key !== namespace)) {
       throw new Error('另一个记忆空间正在 Dreaming，请等待完成或先暂停它')
     }
@@ -3768,7 +3858,16 @@ export class StrataGateRuntime {
     if (!run) throw new Error('Dreaming did not start')
     if (recovery && run.status === 'running') await this.retryExternalImportWrite(namespace, memory =>
       memory.recordDreamingFailedJobRecovery(run.id, this.dreamingOwner, run.epoch, recovery))
-    if (action === 'terminate') this.dreamingControllers.get(namespace)?.abort(new Error('用户已终止本轮 Dreaming'))
+    if (action === 'terminate') {
+      this.dreamingControllers.get(namespace)?.abort(new Error('用户已终止本轮 Dreaming'))
+      if (run.sessionId) {
+        const sessionId = run.sessionId
+        const archive = () => this.dreamingHost?.archiveSession?.(sessionId).catch(() => {})
+        const running = this.dreamingRuns.get(namespace)
+        if (running) void running.then(archive, archive)
+        else await archive()
+      }
+    }
     if ((action === 'start' || action === 'resume') && run.status === 'running') this.startDreaming(namespace, run)
     if (action === 'terminate') this.wakeBackgroundWorker()
     return this.adminDreamingStatus(namespace)
@@ -3786,7 +3885,7 @@ export class StrataGateRuntime {
     const previous = this.dreamingRuns.get(namespace)
     if (previous) {
       void previous.then(() => {
-        if (!this.closed && !this.dreamingAutoStopReason(initial)) this.startDreaming(namespace, initial)
+        if (!this.closed && !this.dreamingAutoStopReason(initial, namespace)) this.startDreaming(namespace, initial)
       })
       return
     }
@@ -3805,7 +3904,8 @@ export class StrataGateRuntime {
     const suspendIfActive = async (reason: string, interrupted = false): Promise<void> => {
       const latest = await this.dreamingRun(namespace, initial.id).catch(() => undefined)
       if (!latest || latest.epoch !== claim.epoch || !['running', 'pausing'].includes(latest.status)) return
-      await mutate({ kind: 'suspend', ...claim, reason, ...(interrupted ? { interrupted: true } : {}) }).catch(() => {})
+      const pauseReason = /已达上限/.test(reason) ? 'budget' : /关闭自动整理/.test(reason) ? 'auto_disabled' : latest.pauseReason
+      await mutate({ kind: 'suspend', ...claim, reason, ...(pauseReason ? { pauseReason } : {}), ...(interrupted ? { interrupted: true } : {}) }).catch(() => {})
     }
     let renewing = false
     const heartbeat = setInterval(() => {
@@ -3814,7 +3914,7 @@ export class StrataGateRuntime {
       void mutate({ kind: 'heartbeat', ...claim }).then(run => {
         if (run.status === 'completed') clearInterval(heartbeat)
         else {
-          const stopReason = this.dreamingAutoStopReason(run)
+          const stopReason = this.dreamingAutoStopReason(run, namespace)
           if (stopReason) controller.abort(new Error(stopReason))
         }
       }).catch(() => controller.abort(new Error('Dreaming 任务认领已变化'))).finally(() => { renewing = false })
@@ -3824,16 +3924,15 @@ export class StrataGateRuntime {
       ? setInterval(() => {
           if (controller.signal.aborted) return
           try {
-            if (!this.dreamingSettings().autoEnabled) {
-              controller.abort(new Error(DREAMING_AUTO_DISABLED_REASON))
-            }
+            const reason = this.dreamingAutoStopReason(initial, namespace)
+            if (reason) controller.abort(new Error(reason))
           } catch {}
         }, DREAMING_AUTO_WATCH_MS)
       : undefined
     autoWatch?.unref?.()
     const task = (async () => {
       try {
-        const initialStop = this.dreamingAutoStopReason(initial)
+        const initialStop = this.dreamingAutoStopReason(initial, namespace)
         if (initialStop) {
           await suspendIfActive(initialStop)
           return
@@ -3842,7 +3941,7 @@ export class StrataGateRuntime {
         while (ready.waitingForProjection && !controller.signal.aborted) {
           ready = await mutate({ kind: 'prepare', ...claim })
           if (ready.status !== 'running') return
-          const waitingStop = this.dreamingAutoStopReason(ready)
+          const waitingStop = this.dreamingAutoStopReason(ready, namespace)
           if (waitingStop) {
             await suspendIfActive(waitingStop)
             return
@@ -3863,28 +3962,28 @@ export class StrataGateRuntime {
         while (!this.closed && !controller.signal.aborted) {
           const run = await mutate({ kind: 'prepare', ...claim })
           if (run.status !== 'running') return
-          const prePayloadStop = this.dreamingAutoStopReason(run)
+          const prePayloadStop = this.dreamingAutoStopReason(run, namespace)
           if (prePayloadStop) {
-            await mutate({ kind: 'suspend', ...claim, reason: prePayloadStop })
+            await mutate({ kind: 'suspend', ...claim, reason: prePayloadStop, pauseReason: 'auto_disabled' })
             return
           }
           const { memory, owned } = await this.openAdminMemory(namespace)
           let payload: unknown
           try { await this.refreshExternalImportMemory(namespace, memory); payload = dreamingPayload(memory, run, this.config.dailyNotesTimeZone ?? 'Asia/Shanghai') }
           finally { if (owned) await memory.close() }
-          const preCallStop = this.dreamingAutoStopReason(run)
+          const preCallStop = this.dreamingAutoStopReason(run, namespace)
           if (preCallStop) {
-            await mutate({ kind: 'suspend', ...claim, reason: preCallStop })
+            await mutate({ kind: 'suspend', ...claim, reason: preCallStop, pauseReason: 'auto_disabled' })
             return
           }
           const estimatedInput = estimateTokens(JSON.stringify(payload))
           const budgetStatus = this.dreamingDailyUsage(estimatedInput)
           if (budgetStatus.budgetExceeded) {
-            await mutate({ kind: 'suspend', ...claim, reason: this.formatDreamingBudgetReason(budgetStatus.effectiveTokens, budgetStatus.budget) })
+            await mutate({ kind: 'suspend', ...claim, reason: this.formatDreamingBudgetReason(budgetStatus.effectiveTokens, budgetStatus.budget), pauseReason: 'budget' })
             return
           }
           const action = await this.models.runDetached(`dreaming:${run.id}`, () => this.models.dreamingStep(payload), controller.signal, namespace)
-          const postCallStop = this.dreamingAutoStopReason(run)
+          const postCallStop = this.dreamingAutoStopReason(run, namespace)
           if (controller.signal.aborted || postCallStop) {
             await suspendIfActive(
               this.closed ? '宿主已关闭，进度已保存' : (postCallStop ?? abortReasonText() ?? '任务已暂停，进度已保存'),
