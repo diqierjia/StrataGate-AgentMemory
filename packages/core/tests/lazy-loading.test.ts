@@ -45,6 +45,7 @@ describe('SQLite lazy loading and on-demand hydration', () => {
     try {
       const internal = reader as unknown as {
         blocks: Array<typeof removed>;
+        deferredContentMessageIds: Set<string>;
         markRawMessagesDeleted(ids: Set<string>): void;
         commitMutation(fn: () => void): Promise<void>;
       };
@@ -58,9 +59,12 @@ describe('SQLite lazy loading and on-demand hydration', () => {
       const restored = reader.listBlocks().find(block => block.id === removed.id)!;
       expect(isDeferred(restored, 'l3Condensed')).toBe(true);
       expect(restored.l5Raw.some(message => isDeferred(message, 'toolCalls'))).toBe(true);
+      expect(restored.l5Raw.every(message => internal.deferredContentMessageIds.has(message.id))).toBe(true);
       save.mockRestore();
       await internal.commitMutation(remove);
+      expect(removed.l5Raw.every(message => !internal.deferredContentMessageIds.has(message.id))).toBe(true);
       const snapshot = reader.exportSnapshot();
+      expect(snapshot.blocks[0]!.l5Raw.map(message => message.content)).toEqual(kept.l5Raw.map(message => message.content));
       expect(snapshot.blocks.map(block => block.id)).toEqual([kept.id]);
       expect(snapshot.blocks[0]!.l3Condensed).toBe(kept.l3Condensed);
       expect(snapshot.blocks[0]!.l4Readable).toBe(kept.l4Readable);
@@ -88,6 +92,23 @@ describe('SQLite lazy loading and on-demand hydration', () => {
       expect(restored.l3Condensed).toBe(original.l3Condensed);
       expect(restored.l4Readable).toBe(original.l4Readable);
       expect(restored.l5Raw.find(message => message.role === 'assistant')!.toolCalls).toEqual(original.l5Raw.find(message => message.role === 'assistant')!.toolCalls);
+    } finally { await reader.close(); }
+  });
+  it('prunes removed content IDs even when other deferred sets are empty', async () => {
+    const database = await databasePath();
+    const namespace = 'lazy:content-prune';
+    const writer = await StrataGate.open({ database, namespace, blockTurnSize: 1, summarizer });
+    const kept = (await writer.appendTurn({ user: 'kept content', assistant: 'kept answer' })).sealedBlock!;
+    const removed = (await writer.appendTurn({ user: 'deleted content', assistant: 'deleted answer' })).sealedBlock!;
+    await writer.close();
+    const reader = await StrataGate.open({ database, namespace, blockTurnSize: 1, summarizer });
+    try {
+      const internal = reader as unknown as { blocks: Array<typeof removed>; deferredBlockPayloadIds: Set<string>; deferredToolCallMessageIds: Set<string>; deferredContentMessageIds: Set<string>; hydrateBlockPayloads(ids: string[]): void; hydrateMessageToolCalls(ids: string[]): void; commitMutation(fn: () => void): Promise<void> };
+      internal.hydrateBlockPayloads([...internal.deferredBlockPayloadIds]);
+      internal.hydrateMessageToolCalls([...internal.deferredToolCallMessageIds]);
+      await internal.commitMutation(() => { internal.blocks.splice(internal.blocks.findIndex(block => block.id === removed.id), 1); });
+      expect(removed.l5Raw.every(message => !internal.deferredContentMessageIds.has(message.id))).toBe(true);
+      expect(reader.exportSnapshot().blocks[0]!.l5Raw.map(message => message.content)).toEqual(kept.l5Raw.map(message => message.content));
     } finally { await reader.close(); }
   });
   it('does not overwrite content when hydration fails during open-time settings save', async () => {
