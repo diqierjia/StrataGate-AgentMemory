@@ -108,8 +108,8 @@ interface BlockRow {
   l0_tags_json: string;
   l1_summary: string;
   l2_keypoints_json: string;
-  l3_condensed: string;
-  l4_readable: string;
+  l3_condensed: Uint8Array;
+  l4_readable: Uint8Array;
   pointer_current_level: number;
   surface_current_level?: number;
   pointer_anchor_level: number;
@@ -118,6 +118,12 @@ interface BlockRow {
   last_lifted_by: 'user' | 'agent' | null;
   processing_status: MemoryBlock['processingStatus'];
 }
+
+// node:sqlite truncates TEXT results at NUL. Read transcript payloads as UTF-8 bytes.
+const blockPayloadColumns = 'CAST(l3_condensed AS BLOB) AS l3_condensed, CAST(l4_readable AS BLOB) AS l4_readable';
+const blockMetadataColumns = `id, thread_id, sequence, start_turn, end_turn, created_at, processing_status, should_extract,
+  l0_title, l0_tags_json, l1_summary, l2_keypoints_json, pointer_current_level, surface_current_level,
+  pointer_anchor_level, pointer_anchor_block_position, last_lifted_at, last_lifted_by`;
 
 interface EventRow {
   id: string;
@@ -770,6 +776,7 @@ function encodedRawSearchTokens(content: string): string {
 }
 
 export class SqliteStorage implements StorageAdapter {
+  readonly supportsDeferredChanges = true;
   private readonly graphPolicy: ((namespace: string) => GraphRuntimePolicy) | undefined;
   private static readonly workListeners = new Map<string, Set<() => void>>();
   private readonly filename: string;
@@ -819,12 +826,12 @@ export class SqliteStorage implements StorageAdapter {
     const key = nonEmptyNamespace(namespace);
     const uniqueIds = [...new Set(blockIds)];
     const rows = this.database.prepare(`
-      SELECT id, l3_condensed, l4_readable
+      SELECT id, ${blockPayloadColumns}
       FROM blocks
       WHERE namespace = ? AND id IN (SELECT value FROM json_each(?))
-    `).all(key, JSON.stringify(uniqueIds)) as Array<{ id: string; l3_condensed: string; l4_readable: string }>;
+    `).all(key, JSON.stringify(uniqueIds)) as unknown as Pick<BlockRow, 'id' | 'l3_condensed' | 'l4_readable'>[];
     for (const row of rows) {
-      result.set(row.id, { l3Condensed: row.l3_condensed, l4Readable: row.l4_readable });
+      result.set(row.id, { l3Condensed: Buffer.from(row.l3_condensed).toString('utf8'), l4Readable: Buffer.from(row.l4_readable).toString('utf8') });
     }
     return result;
   }
@@ -954,9 +961,8 @@ export class SqliteStorage implements StorageAdapter {
   private hydrateReadBlocks(namespace: string, model: AdminReadModel, ids: readonly string[]): void {
     if (!ids.length) return;
     const byId = new Map(model.blocks.map(block => [block.id, block]));
-    for (const row of this.database.prepare('SELECT id, l3_condensed, l4_readable FROM blocks WHERE namespace = ? AND id IN (SELECT value FROM json_each(?))').all(namespace, JSON.stringify(ids)) as Array<{ id: string; l3_condensed: string; l4_readable: string }>) {
-      const block = byId.get(row.id)!;
-      block.l3Condensed = row.l3_condensed; block.l4Readable = row.l4_readable;
+    for (const [id, payload] of this.loadBlockPayloads(namespace, ids)) {
+      Object.assign(byId.get(id)!, payload);
     }
     this.hydrateReadMessages(namespace, model, ids.flatMap(id => byId.get(id)?.l5Raw.map(message => message.id) ?? []));
   }
@@ -993,7 +999,7 @@ export class SqliteStorage implements StorageAdapter {
       const failedSummaries = new Set(model.summaryJobs.filter(job => job.status === 'failed' && (job.attempts >= 3 || job.nextRetryAt === null)).map(job => job.blockId));
       const total = threadId ? model.blocks.filter(block => block.threadId === threadId && !skippedSummaries.has(block.id) && (block.l5Raw.length || failedSummaries.has(block.id))).length : 0;
       const byId = new Map(model.blocks.map(block => [block.id, block]));
-      for (const row of this.database.prepare(`SELECT * FROM blocks WHERE namespace = ? AND id IN (SELECT value FROM json_each(?))`).all(key, JSON.stringify(blockIds)) as unknown as BlockRow[]) {
+      for (const row of this.database.prepare(`SELECT ${blockMetadataColumns}, ${blockPayloadColumns} FROM blocks WHERE namespace = ? AND id IN (SELECT value FROM json_each(?))`).all(key, JSON.stringify(blockIds)) as unknown as BlockRow[]) {
         const block = byId.get(row.id)!;
         if (row.l0_title) {
           block.shouldExtract = Boolean(row.should_extract);
@@ -1002,7 +1008,8 @@ export class SqliteStorage implements StorageAdapter {
           block.l1Summary = row.l1_summary;
           block.l2Keypoints = parseJson<string[]>(row.l2_keypoints_json, 'blocks.l2_keypoints_json');
         }
-        block.l3Condensed = row.l3_condensed; block.l4Readable = row.l4_readable;
+        block.l3Condensed = Buffer.from(row.l3_condensed).toString('utf8');
+        block.l4Readable = Buffer.from(row.l4_readable).toString('utf8');
         block.l5Raw = [];
       }
       for (const row of this.database.prepare(`SELECT id, block_id, thread_id, position, role, CAST(content AS BLOB) AS content, created_at, tool_calls_json
@@ -1081,20 +1088,11 @@ export class SqliteStorage implements StorageAdapter {
       }
     }
 
-    const blockRows = this.database.prepare(navigation ? `
-      SELECT id, thread_id, sequence, start_turn, end_turn, created_at, processing_status, should_extract,
-        l0_title, l0_tags_json, l1_summary, l2_keypoints_json,
-        '' AS l3_condensed, '' AS l4_readable, pointer_current_level, surface_current_level,
-        pointer_anchor_level, pointer_anchor_block_position, last_lifted_at, last_lifted_by
-      FROM blocks WHERE namespace = ? ORDER BY sequence` : lazy ? `
-      SELECT id, thread_id, sequence, start_turn, end_turn, created_at, processing_status, should_extract,
-        l0_title, l0_tags_json, l1_summary, l2_keypoints_json,
-        CASE WHEN processing_status = 'ready' THEN '' ELSE l3_condensed END AS l3_condensed,
-        CASE WHEN processing_status = 'ready' THEN '' ELSE l4_readable END AS l4_readable,
-        pointer_current_level, surface_current_level,
-        pointer_anchor_level, pointer_anchor_block_position, last_lifted_at, last_lifted_by
-      FROM blocks WHERE namespace = ? ORDER BY sequence` : `
-      SELECT * FROM blocks WHERE namespace = ? ORDER BY sequence
+    const payloadColumns = navigation ? "X'' AS l3_condensed, X'' AS l4_readable" : lazy ? `
+      CASE WHEN processing_status = 'ready' THEN X'' ELSE CAST(l3_condensed AS BLOB) END AS l3_condensed,
+      CASE WHEN processing_status = 'ready' THEN X'' ELSE CAST(l4_readable AS BLOB) END AS l4_readable` : blockPayloadColumns;
+    const blockRows = this.database.prepare(`
+      SELECT ${blockMetadataColumns}, ${payloadColumns} FROM blocks WHERE namespace = ? ORDER BY sequence
     `).all(key) as unknown as BlockRow[];
     const deferredBlockPayloadIds = lazy
       ? blockRows.filter((row) => row.processing_status === 'ready').map((row) => row.id)
@@ -1116,8 +1114,8 @@ export class SqliteStorage implements StorageAdapter {
       } : row.should_extract ? {
         shouldExtract: true,
       } : {}),
-      l3Condensed: row.l3_condensed,
-      l4Readable: row.l4_readable,
+      l3Condensed: Buffer.from(row.l3_condensed).toString('utf8'),
+      l4Readable: Buffer.from(row.l4_readable).toString('utf8'),
       l5Raw: messagesByBlock.get(row.id) ?? [],
       pointerCurrentLevel: row.pointer_current_level as BlockLevel,
       surfaceCurrentLevel: (row.surface_current_level ?? row.pointer_current_level) as BlockLevel,

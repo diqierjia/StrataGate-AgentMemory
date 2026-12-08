@@ -26,6 +26,22 @@ const summarizer: BlockSummarizer = async (messages) => ({
   l2Keypoints: [`Keypoint for ${messages[0]?.id ?? 'empty'}`],
 });
 
+async function coldHistory() {
+  const database = await databasePath();
+  const namespace = 'lazy:cold-history';
+  const options = { database, namespace, blockTurnSize: 1, summarizer, maxHydratedBlockPayloads: 0, maxHydratedMessagePayloads: 0 };
+  const storage = new SqliteStorage({ filename: database });
+  let nextId = 0;
+  const memory = await StrataGate.openWithStorage({ ...options, storage, idFactory: prefix => `${prefix}_${++nextId}` });
+  for (const label of ['first', 'second']) {
+    await memory.appendTurn({ threadId: label, user: `question ${label}`, assistant: `answer ${label}`,
+      assistantToolCalls: [{ name: 'read', arguments: { label }, result: `result ${label}` }] });
+  }
+  const durable = async () => (await storage.load(namespace))!.snapshot;
+  const original = await durable();
+  return { memory, storage, options, original, durable };
+}
+
 afterEach(async () => {
   vi.restoreAllMocks();
   while (tempDirs.length > 0) {
@@ -565,4 +581,241 @@ describe('SQLite lazy loading and on-demand hydration', () => {
       await reader.close();
     }
   }, 30_000);
+
+  it('enforces bounded LRU hydration caps across long-running reads, post-export reclamation, and newly sealed blocks without data loss', async () => {
+    const database = await databasePath();
+    const namespace = 'lazy:lru';
+    const makeTools = (idx: number): ToolTrace[] => [
+      { name: 'read_file', arguments: { idx }, result: `tool-result-${idx}` },
+    ];
+
+    // 1. Long-running writer sealing 12 blocks with tight LRU caps (max 3 blocks, max 4 messages)
+    const writer = await StrataGate.open({
+      database,
+      namespace,
+      blockTurnSize: 1,
+      summarizer,
+      maxHydratedBlockPayloads: 3,
+      maxHydratedMessagePayloads: 4,
+    });
+    const blockIds: string[] = [];
+    for (let i = 0; i < 12; i += 1) {
+      const sealed = (await writer.appendTurn({
+        threadId: `t-${i % 3}`,
+        user: `User message ${i}`,
+        assistant: `Assistant reply ${i}`,
+        assistantToolCalls: makeTools(i),
+      })).sealedBlock!;
+      blockIds.push(sealed.id);
+    }
+    try {
+      // Cold blocks sealed earlier in the same session are automatically evicted back to deferred getters
+      const hydratedBlocksNow = writer.listBlocks().filter((b) => !isDeferred(b, 'l3Condensed'));
+      const hydratedContentMsgsNow = writer.listBlocks().flatMap((b) => b.l5Raw).filter((m) => !isDeferred(m, 'content'));
+      const hydratedToolMsgsNow = writer.listBlocks().flatMap((b) => b.l5Raw).filter((m) => !isDeferred(m, 'toolCalls') && m.role === 'assistant');
+      expect(hydratedBlocksNow.length).toBeLessThanOrEqual(3);
+      expect(hydratedContentMsgsNow.length).toBeLessThanOrEqual(4);
+      expect(hydratedToolMsgsNow.length).toBeLessThanOrEqual(4);
+
+      // Evicted oldest block (block 0) still transparently re-hydrates on demand with exact data
+      const oldest = writer.listBlocks().find((b) => b.id === blockIds[0])!;
+      expect(isDeferred(oldest, 'l3Condensed')).toBe(true);
+      expect(isDeferred(oldest.l5Raw[0]!, 'content')).toBe(true);
+      expect(oldest.l3Condensed).toContain('User message 0');
+      expect(oldest.l5Raw[0]!.content).toBe('User message 0');
+      expect(oldest.l5Raw[1]!.toolCalls).toEqual(makeTools(0));
+
+      // exportSnapshot hydrates everything for the clone, then immediately reclaims cold payloads back to LRU bounds
+      const exported = writer.exportSnapshot();
+      expect(exported.blocks).toHaveLength(12);
+      for (let i = 0; i < 12; i += 1) {
+        const expBlock = exported.blocks[i]!;
+        expect(expBlock.l3Condensed).toContain(`User message ${i}`);
+        expect(expBlock.l5Raw[0]!.content).toBe(`User message ${i}`);
+        expect(expBlock.l5Raw[1]!.toolCalls).toEqual(makeTools(i));
+      }
+      expect(writer.listBlocks().filter((b) => !isDeferred(b, 'l3Condensed')).length).toBeLessThanOrEqual(3);
+      expect(writer.listBlocks().flatMap((b) => b.l5Raw).filter((m) => !isDeferred(m, 'content')).length).toBeLessThanOrEqual(4);
+
+      // Appending another turn after eviction preserves all 12 previous blocks intact in SQLite
+      await writer.appendTurn({ threadId: 't-new', user: 'After eviction', assistant: 'Still intact' });
+    } finally {
+      await writer.close();
+    }
+
+    // Full SQLite check confirms zero data loss across all 13 blocks
+    const verifyStorage = new SqliteStorage({ filename: database });
+    try {
+      const full = (await verifyStorage.load(namespace))!.snapshot;
+      expect(full.blocks).toHaveLength(13);
+      for (let i = 0; i < 12; i += 1) {
+        expect(full.blocks[i]!.l3Condensed).toContain(`User message ${i}`);
+        expect(full.blocks[i]!.l5Raw[0]!.content).toBe(`User message ${i}`);
+        expect(full.blocks[i]!.l5Raw[1]!.toolCalls).toEqual(makeTools(i));
+      }
+    } finally {
+      await verifyStorage.close();
+    }
+  });
+
+  it('restores evicted history after failed undo and preserves it on retry', async () => {
+    const { memory, storage, original, durable } = await coldHistory();
+    try {
+      const imported = await memory.importExternalMemory({ text: 'Imported fact',
+        extractor: async () => ({ candidates: [{ title: 'Import', summary: 'Imported fact' }] }),
+        decider: async () => ({ action: 'ADD', confidence: 1 }) });
+      const before = await durable();
+      const cold = memory.listBlocks()[0]!;
+      expect(isDeferred(cold, 'l3Condensed')).toBe(true);
+      vi.spyOn(storage, 'saveChanges').mockImplementationOnce(async () => {
+        memory.hydrateBlock(cold.id);
+        expect(memory.evictColdPayloads()).toEqual({ blocks: 0, contents: 0, toolCalls: 0 });
+        throw new Error('undo save failed');
+      });
+      await expect(memory.undoExternalMemoryImport(imported.sourceBlockId)).rejects.toThrow('undo save failed');
+      expect(await durable()).toEqual(before);
+      expect(isDeferred(memory.listBlocks()[0]!, 'l3Condensed')).toBe(true);
+      const loadBlocks = vi.spyOn(storage, 'loadBlockPayloads');
+      await memory.undoExternalMemoryImport(imported.sourceBlockId);
+      expect(loadBlocks).not.toHaveBeenCalled();
+      expect((await durable()).blocks).toEqual(original.blocks);
+    } finally { await memory.close(); }
+  });
+
+  it('keeps cold baselines aligned across adjacent block and settings writes', async () => {
+    const { memory, storage, original, durable } = await coldHistory();
+    try {
+      const [first, second] = memory.listBlocks();
+      const loadBlocks = vi.spyOn(storage, 'loadBlockPayloads');
+      const loadContents = vi.spyOn(storage, 'loadMessageContents');
+      second!.l0Title = 'updated title';
+      await memory.setBlockDecayLambda(0.55);
+      expect(loadBlocks.mock.calls.map(([, ids]) => ids)).toEqual([[second!.id]]);
+      expect(loadContents).not.toHaveBeenCalled();
+      expect(isDeferred(first!, 'l4Readable')).toBe(true);
+      const saved = await durable();
+      expect(saved.blockDecayLambda).toBe(0.55);
+      expect(saved.blocks).toEqual([original.blocks[0], { ...original.blocks[1], l0Title: 'updated title' }]);
+    } finally { await memory.close(); }
+  });
+
+  it('fences competing edits and reloads the winning cold payloads', async () => {
+    const { memory, options, original, durable } = await coldHistory();
+    const peer = await StrataGate.open(options);
+    try {
+      const writers = [memory, peer];
+      const stale = writers.map(writer => writer.listBlocks()[1]!);
+      const writes = writers.map((writer, i) => {
+        const block = writer.listBlocks()[0]!;
+        block.l3Condensed = `edit ${i}`;
+        block.l5Raw[1]!.content = `reply ${i}`;
+        writer.evictColdPayloads();
+        return writer.setBlockDecayLambda(0.51 + i);
+      });
+      const outcomes = await Promise.allSettled(writes);
+      expect(outcomes.filter(result => result.status === 'fulfilled')).toHaveLength(1);
+      const winner = outcomes.findIndex(result => result.status === 'fulfilled');
+      const loser = writers[1 - winner]!;
+      const expected = structuredClone(original.blocks);
+      expected[0]!.l3Condensed = `edit ${winner}`;
+      expected[0]!.l5Raw[1]!.content = `reply ${winner}`;
+      expect((await durable()).blocks).toEqual(expected);
+      expect(await loser.reloadFromStorage()).toBe(true);
+      expect(() => stale[1 - winner]!.l4Readable).toThrow('Stale deferred block reference');
+      expect(loser.exportSnapshot().blocks).toEqual(expected);
+      await loser.setBlockDecayLambda(0.75);
+      expect((await durable()).blocks).toEqual(expected);
+    } finally { await peer.close(); await memory.close(); }
+  });
+
+  it('preserves edits made while a SQLite save is awaiting acknowledgement', async () => {
+    const { memory, storage, durable, original } = await coldHistory();
+    try {
+      const block = memory.listBlocks()[0]!;
+      const save = storage.saveChanges.bind(storage);
+      vi.spyOn(storage, 'saveChanges').mockImplementationOnce(async (...args) => {
+        const revision = await save(...args);
+        block.l3Condensed = 'late edit';
+        block.l5Raw[1]!.content = 'late reply';
+        block.l5Raw[1]!.toolCalls = [{ name: 'late', result: 'pending' }];
+        return revision;
+      });
+      await memory.setBlockDecayLambda(0.51);
+      expect((await durable()).blocks).toEqual(original.blocks);
+      expect(block.l3Condensed).toBe('late edit');
+      expect(block.l5Raw[1]!.content).toBe('late reply');
+      await memory.setBlockDecayLambda(0.52);
+      const expected = structuredClone(original.blocks);
+      expected[0]!.l3Condensed = 'late edit';
+      Object.assign(expected[0]!.l5Raw[1]!, { content: 'late reply', toolCalls: [{ name: 'late', result: 'pending' }] });
+      expect((await durable()).blocks).toEqual(expected);
+    } finally { await memory.close(); }
+  });
+
+  it('rehydrates and edits cold rows with exact timestamps, tools and NUL payloads', async () => {
+    const { memory, original, durable } = await coldHistory();
+    try {
+      const block = memory.listBlocks()[0]!;
+      const expected = original.blocks[0]!;
+      block.l3Condensed = expected.l3Condensed = '\0摘要';
+      block.l4Readable = expected.l4Readable = '前\0后';
+      await memory.setBlockDecayLambda(0.51);
+      expect(isDeferred(block, 'l4Readable')).toBe(true);
+      expect(memory.hydrateBlock(block.id)).toEqual(expected);
+      expect(isDeferred(block.l5Raw[1]!, 'content')).toBe(false);
+      expect(isDeferred(block.l5Raw[1]!, 'toolCalls')).toBe(false);
+      memory.evictColdPayloads();
+      const edit = { content: '\0new reply', createdAt: '2026-12-08T12:34:56.789+08:00', toolCalls: [{ name: 'edit', result: 'saved' }] };
+      Object.assign(block.l5Raw[1]!, edit);
+      Object.assign(expected.l5Raw[1]!, edit);
+      block.l0Title = expected.l0Title = 'edited title';
+      memory.evictColdPayloads();
+      await memory.setBlockDecayLambda(0.52);
+      expect((await durable()).blocks).toEqual(original.blocks);
+      expect(memory.exportSnapshot().blocks).toEqual(original.blocks);
+    } finally { await memory.close(); }
+  });
+
+  it('reclaims after export and keeps repeated snapshots detached across saves', async () => {
+    const { memory, storage, original, durable } = await coldHistory();
+    try {
+      vi.spyOn(storage, 'loadMessageContents').mockReturnValueOnce(new Map());
+      expect(() => memory.exportSnapshot()).toThrow('Missing deferred message content');
+      expect(memory.listBlocks().every(block => isDeferred(block, 'l3Condensed'))).toBe(true);
+      const exported = memory.exportSnapshot();
+      expect(exported).toEqual(original);
+      for (const block of memory.listBlocks()) {
+        expect(isDeferred(block, 'l4Readable')).toBe(true);
+        expect(block.l5Raw.every(message => isDeferred(message, 'content'))).toBe(true);
+        expect(isDeferred(block.l5Raw[1]!, 'toolCalls')).toBe(true);
+      }
+      exported.blocks[0]!.l3Condensed = '';
+      exported.blocks[0]!.l5Raw[1]!.toolCalls!.length = 0;
+      expect(memory.exportSnapshot()).toEqual(original);
+      await memory.setBlockDecayLambda(0.51);
+      const saved = await durable();
+      expect(saved.blocks).toEqual(original.blocks);
+      expect(memory.exportSnapshot()).toEqual(saved);
+    } finally { await memory.close(); }
+  });
+
+  it('hydrates cold rows for adapters that implement saveChanges with a full snapshot write', async () => {
+    const { memory, storage, options, original, durable } = await coldHistory();
+    try {
+      const adapter = {
+        load: storage.load.bind(storage), save: storage.save.bind(storage),
+        loadBlockPayloads: storage.loadBlockPayloads.bind(storage),
+        loadMessageToolCalls: storage.loadMessageToolCalls.bind(storage),
+        loadMessageContents: storage.loadMessageContents.bind(storage),
+        saveChanges: (...[namespace, , snapshot, revision]: Parameters<SqliteStorage['saveChanges']>) =>
+          storage.save(namespace, snapshot, revision),
+      };
+      const writer = await StrataGate.openWithStorage({ ...options, storage: adapter });
+      try {
+        expect(isDeferred(writer.listBlocks()[0]!, 'l4Readable')).toBe(true);
+        await writer.setBlockDecayLambda(0.51);
+        expect((await durable()).blocks).toEqual(original.blocks);
+      } finally { await writer.close(); }
+    } finally { await memory.close(); }
+  });
 });

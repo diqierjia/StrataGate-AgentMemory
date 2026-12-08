@@ -287,6 +287,8 @@ export interface StorageAdapter {
     expectedRevision: number, rawMessageIndexDelta?: RawMessageIndexDelta,
     leaseGuards?: readonly DerivationLeaseGuard[], graphEpoch?: number,
   ): Promise<number>;
+  /** saveChanges writes only changed rows and can omit unchanged historical payloads from both snapshots. */
+  readonly supportsDeferredChanges?: boolean;
   commitRecords?(namespace: string, expectedRevision: number, mutation: RecordMutation): Promise<RecordMutationResult>;
   /** Renew only the still-owned running attempt, without loading memory history. */
   renewDerivationLease?(
