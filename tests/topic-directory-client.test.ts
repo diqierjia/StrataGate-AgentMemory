@@ -252,14 +252,14 @@ describe('Dreaming directory controls', () => {
     expect(confirmTree.text).not.toContain('批。')
   })
 
-  it('persists Dreaming auto-run, daily letters, and daily token budget settings', async () => {
-    let state = { autoEnabled: true, dailyTokenBudget: 5_000_000, dailyLettersEnabled: true }
+  it('persists Dreaming auto-run, workspace auto-run, daily letters, and daily token budget settings', async () => {
+    let state = { autoEnabled: true, workspaceAutoEnabled: true, dailyTokenBudget: 5_000_000, dailyLettersEnabled: true }
     const client = clientRenderer(true, async (url: string, init?: { method?: string; body?: string }) => {
       if (url.includes('action=settings') && init?.method === 'POST') {
         state = { ...state, ...JSON.parse(init.body || '{}') }
-        return { ok: true, status: 200, json: async () => ({ settings: state, usage: { date: '2026-11-24', effectiveTokens: 1_250_000, calls: 6, budget: state.dailyTokenBudget, budgetExceeded: false } }) }
+        return { ok: true, status: 200, json: async () => ({ settings: state, workspaceAvailable: true, usage: { day: '2026-11-24', effectiveTokens: 1_250_000, cacheReadTokens: 4_600_000, cacheReadWeight: 0.1, calls: 6, budget: state.dailyTokenBudget, budgetExceeded: false } }) }
       }
-      return { ok: true, status: 200, json: async () => ({ run: null, available: true, settings: state, usage: { date: '2026-11-24', effectiveTokens: 1_250_000, calls: 6, budget: state.dailyTokenBudget, budgetExceeded: false } }) }
+      return { ok: true, status: 200, json: async () => ({ run: null, available: true, workspaceAvailable: true, settings: state, usage: { day: '2026-11-24', effectiveTokens: 1_250_000, cacheReadTokens: 4_600_000, cacheReadWeight: 0.1, calls: 6, budget: state.dailyTokenBudget, budgetExceeded: false } }) }
     })
     const props = { namespace: 'test', active: true, available: true, settings: true }
     client.render(client.DreamingPanel, props)
@@ -267,12 +267,19 @@ describe('Dreaming directory controls', () => {
     await client.flush()
     let tree = client.render(client.DreamingPanel, props)
     expect(tree.text).toContain('已用 125 万 / 500 万（6 次调用）')
-    const autoSwitch = find(tree, node => node.props['aria-label'] === '允许空闲时自动整理（Dreaming）')[0]!
+    expect(tree.text).toContain('缓存命中 460 万已按 0.1 倍折算')
+    const autoSwitch = find(tree, node => node.props['aria-label'] === '自动整理（全局）')[0]!
     expect(autoSwitch.props['aria-checked']).toBe(true)
     await autoSwitch.props.onClick()
     await client.flush()
     tree = client.render(client.DreamingPanel, props)
-    expect(find(tree, node => node.props['aria-label'] === '允许空闲时自动整理（Dreaming）')[0]!.props['aria-checked']).toBe(false)
+    expect(find(tree, node => node.props['aria-label'] === '自动整理（全局）')[0]!.props['aria-checked']).toBe(false)
+    const wsSwitch = find(tree, node => node.props['aria-label'] === '本工作区自动整理')[0]!
+    expect(wsSwitch.props['aria-checked']).toBe(true)
+    await wsSwitch.props.onClick()
+    await client.flush()
+    tree = client.render(client.DreamingPanel, props)
+    expect(find(tree, node => node.props['aria-label'] === '本工作区自动整理')[0]!.props['aria-checked']).toBe(false)
     const lettersSwitch = find(tree, node => node.props['aria-label'] === '每日自动来信')[0]!
     await lettersSwitch.props.onClick()
     await client.flush()
@@ -285,7 +292,80 @@ describe('Dreaming directory controls', () => {
     await client.flush()
     tree = client.render(client.DreamingPanel, props)
     expect(tree.text).toContain('已用 125 万 / 800 万（6 次调用）')
-    expect(state).toEqual({ autoEnabled: false, dailyTokenBudget: 8_000_000, dailyLettersEnabled: false })
+    expect(state).toEqual({ autoEnabled: false, workspaceAutoEnabled: false, dailyTokenBudget: 8_000_000, dailyLettersEnabled: false })
+  })
+
+  it('auto-collapses completed and terminated runs while keeping concise history and revert links', async () => {
+    const recentRuns = [{ runId: 'run-done', createdAt: '2026-12-08T01:00:00.000Z', revertibleCount: 2, totalCount: 2, items: [] }]
+    for (const status of ['completed', 'terminated'] as const) {
+      const client = clientRenderer(true, async () => ({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          run: { id: 'run-done', sessionId: 'stratagate-dreaming:run-done', status, scope: 'memory', changes: { editedEvents: 2, deletedEvents: 0, experiences: 1, items: [] } },
+          recentRuns,
+          workspaceAvailable: true,
+          settings: { autoEnabled: true, workspaceAutoEnabled: true, dailyTokenBudget: 5_000_000, dailyLettersEnabled: true },
+          usage: { day: '2026-12-08', effectiveTokens: 0, calls: 0, budget: 5_000_000, budgetExceeded: false },
+        }),
+      }))
+      const props = { namespace: 'test', active: true, available: true, settings: true }
+      client.render(client.DreamingPanel, props)
+      client.flushTimers(0)
+      await client.flush()
+      const tree = client.render(client.DreamingPanel, props)
+      expect(find(tree, node => node.props.className === 'sg-dreaming-done')).toHaveLength(0)
+      expect(buttons(tree, '上次记录')).toHaveLength(1)
+      expect(buttons(tree, '撤销改动 (2)')).toHaveLength(1)
+    }
+  })
+
+  it('disables resume and surfaces an inline archived notice when the paused Dreaming session is archived', async () => {
+    const pausedArchived = {
+      id: 'dream-arch',
+      sessionId: 'stratagate-dreaming:dream-arch',
+      status: 'paused',
+      scope: 'memory',
+      phase: 'gather',
+      sessionArchived: true,
+      pauseReason: 'archived',
+      reason: '整理会话已归档，请先在侧栏取消归档再继续，或终止本轮。',
+      changes: { editedEvents: 1, deletedEvents: 0, experiences: 0, items: [] },
+    }
+    const client = clientRenderer(false, async () => ({ ok: true, status: 200, json: async () => ({ run: pausedArchived, workspaceAvailable: true }) }))
+    const settingsTree = client.render(client.DreamingPanel, { namespace: 'test', initialRun: pausedArchived, active: true, available: true, settings: true })
+    expect(settingsTree.text).toContain('⏸ 会话已归档')
+    expect(settingsTree.text).toContain('请先在侧栏取消归档再继续')
+    expect(buttons(settingsTree, '继续')[0]!.props.disabled).toBe(true)
+    expect(buttons(settingsTree, '终止')[0]!.props.disabled).toBeFalsy()
+
+    const overviewTree = client.render(client.DreamingPanel, { namespace: 'test', initialRun: pausedArchived, active: true, available: true, settings: false })
+    expect(overviewTree.text).toContain('会话已归档')
+    expect(overviewTree.text).toContain('请先在侧栏取消归档再继续')
+    const overviewResume = find(overviewTree, node => node.type === 'button' && node.props['aria-label'] === '继续整理')[0]!
+    expect(overviewResume.props.disabled).toBe(true)
+  })
+
+  it('disables start and shows an inline workspace notice when the workspace directory is missing', async () => {
+    const client = clientRenderer(true, async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        run: null,
+        workspaceAvailable: false,
+        workspaceUnavailableReason: '工作区目录不存在，无法整理。请先重新打开对应目录。',
+        settings: { autoEnabled: true, workspaceAutoEnabled: true, dailyTokenBudget: 5_000_000, dailyLettersEnabled: true },
+        usage: { day: '2026-12-08', effectiveTokens: 0, calls: 0, budget: 5_000_000, budgetExceeded: false },
+      }),
+    }))
+    const props = { namespace: 'test', active: true, available: true, settings: true }
+    client.render(client.DreamingPanel, props)
+    client.flushTimers(0)
+    await client.flush()
+    const tree = client.render(client.DreamingPanel, props)
+    expect(tree.text).toContain('工作区目录不存在，无法整理')
+    expect(find(tree, node => node.type === 'button' && node.props.className?.includes('sg-dreaming-setting-start'))[0]!.props.disabled).toBe(true)
+    expect(find(tree, node => node.props['aria-label'] === '本工作区自动整理')[0]!.props.disabled).toBe(true)
   })
 
   it('opens archived letters on request during an independent Dreaming run', async () => {

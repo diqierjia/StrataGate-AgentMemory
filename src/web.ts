@@ -2324,6 +2324,7 @@ export async function handleAdminRequest(runtime: StrataGateRuntime, req: WebReq
             autoEnabled?: boolean
             dailyTokenBudget?: number
             dailyLettersEnabled?: boolean
+            workspaceAutoEnabled?: boolean
           }))
           return
         }

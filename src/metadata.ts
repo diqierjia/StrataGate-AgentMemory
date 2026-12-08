@@ -19,6 +19,7 @@ export interface DreamingSettings {
   autoEnabled: boolean
   dailyTokenBudget: number
   dailyLettersEnabled: boolean
+  disabledNamespaces: string[]
 }
 
 type DreamingSettingsListener = (settings: DreamingSettings) => void
@@ -36,7 +37,10 @@ export function normalizeDreamingSettings(raw?: Partial<DreamingSettings> | null
   const dailyTokenBudget = typeof budget === 'number' && Number.isFinite(budget)
     ? Math.max(0, Math.min(MAX_DREAMING_DAILY_TOKEN_BUDGET, Math.floor(budget)))
     : DEFAULT_DREAMING_DAILY_TOKEN_BUDGET
-  return { autoEnabled, dailyTokenBudget, dailyLettersEnabled }
+  const disabledNamespaces = Array.isArray(raw?.disabledNamespaces)
+    ? [...new Set(raw.disabledNamespaces.filter((value): value is string => typeof value === 'string'))].sort()
+    : []
+  return { autoEnabled, dailyTokenBudget, dailyLettersEnabled, disabledNamespaces }
 }
 
 /** Read Dreaming automation & daily budget settings without migrating a read-only database. */

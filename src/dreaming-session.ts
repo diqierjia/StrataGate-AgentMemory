@@ -3,7 +3,7 @@ import type { Agent, AgentHandle } from '@deepseek-ai/dsh-agent'
 import { createUserMessage, type ContentBlock, type UserMessage } from '@deepseek-ai/dsh-llm'
 import type { SessionId, SessionHeader } from '@deepseek-ai/dsh-session'
 import { realpathSync } from 'node:fs'
-import { realpath } from 'node:fs/promises'
+import { realpath, stat } from 'node:fs/promises'
 import { dirname, isAbsolute, relative, resolve } from 'node:path'
 import * as DshTools from '@deepseek-ai/dsh-tools'
 import type { ParameterSchemaSpec } from '@deepseek-ai/dsh-tools'
@@ -117,6 +117,7 @@ function workspacePathAllowed(root: string, path: unknown): boolean {
   }
 }
 interface Binding { namespace: string; id: string; agent: Agent; handle?: AgentHandle; finalStep: boolean;
+  blocked?: boolean;
   workspaceRoot?: string | undefined;
   reporting?: boolean; error?: string;
   scope: DreamingRun['scope'];
@@ -135,6 +136,25 @@ export class DshDreamingSessions implements DreamingHost {
   private readonly bindings = new Map<string, Binding>()
   private readonly attaching = new Map<string, Promise<Binding>>()
   private disposed = false
+  isSessionArchived(sessionId: string): boolean | undefined {
+    const registry = this.ctx.get('workspaceRegistry') as { archivedSessionIds?: unknown } | undefined
+    return Array.isArray(registry?.archivedSessionIds) ? registry.archivedSessionIds.includes(sessionId) : undefined
+  }
+  async archiveSession(sessionId: string): Promise<void> {
+    const registry = this.ctx.get('workspaceRegistry') as { archiveSession?: (id: string) => Promise<void> } | undefined
+    if (!registry?.archiveSession || this.isSessionArchived(sessionId) === true) return
+    try {
+      const binding = this.bindings.get(sessionId)
+      await binding?.handle?.dispose()
+      this.bindings.delete(sessionId)
+      await registry.archiveSession(sessionId)
+    } catch { /* Archiving must not prevent completion. */ }
+  }
+  async checkWorkspace(namespace: string): Promise<{ available: boolean; cwd?: string; reason?: string }> {
+    if (!this.runtime.isWorkspaceNamespace(namespace)) return { available: true }
+    try { return { available: true, cwd: await this.workspaceCwd(namespace) } }
+    catch { return { available: false, reason: '工作区目录不存在，无法整理。请先重新打开对应目录。' } }
+  }
   private sessions(): Context['sessions'] {
     const sessions = this.ctx.get('sessions') as Context['sessions'] | undefined
     if (!sessions) throw new Error('当前宿主未提供 Session 服务，Dreaming 已暂停')
@@ -191,9 +211,6 @@ export class DshDreamingSessions implements DreamingHost {
       try {
         if (live && !live.session.header.cwd) throw new Error('此旧 Dreaming 会话缺少工作区路径，请终止本轮后重新开始；已保存的目录修改会保留')
         const options = this.modelOptions()
-        // Persist the intended identity first. A crash between creation and
-        // binding must not leave an orphan conversation that cannot resume.
-        if (!run.sessionId) await this.runtime.dreamingMutate(namespace, run, { kind: 'bind-session', sessionId: id })
         if (live) setup(live.ctx, live)
         else {
           const persistence = this.ctx.get('sessionPersistence') as { stat?(id: SessionId): Promise<{ header?: SessionHeader } | undefined> } | undefined
@@ -206,6 +223,7 @@ export class DshDreamingSessions implements DreamingHost {
           binding.handle = handle
         }
         if (!binding) throw new Error('Unable to attach Dreaming session')
+        if (!run.sessionId) await this.runtime.dreamingMutate(namespace, run, { kind: 'bind-session', sessionId: id })
         const title = this.ctx.get('sessionTitle') as { rename(session: Agent['session'], title: string): Promise<void> } | undefined
         if (title?.rename && !run.sessionId) await title.rename(binding.agent.session, 'Dreaming · 记忆整理')
         this.bindings.set(id, binding)
@@ -213,6 +231,7 @@ export class DshDreamingSessions implements DreamingHost {
       } catch (error) {
         this.bindings.delete(id)
         await binding?.handle?.dispose().catch(() => {})
+        if (!run.sessionId) await this.archiveSession(id)
         throw error
       }
     })().finally(() => this.attaching.delete(id))
@@ -225,14 +244,15 @@ export class DshDreamingSessions implements DreamingHost {
       && this.runtime.namespaceFor({ id: header.id, header }) === namespace
     const sources = this.sessions().list().map(session => session.header).filter(matches)
     const persistence = this.ctx.get('sessionPersistence') as { list?(): Promise<Array<{ header: SessionHeader }>> } | undefined
-    if (!sources.length || !allowViewFallback) {
-      const stored = persistence?.list ? await persistence.list() : []
-      sources.push(...stored.map(item => item.header).filter(matches))
-    }
-    if (allowViewFallback && sources.length) return sources[0]!.cwd!
+    const stored = persistence?.list ? await persistence.list() : []
+    sources.push(...stored.map(item => item.header).filter(matches))
+    const candidates = [...new Set(sources.map(source => source.cwd!))]
+    const valid = (await Promise.all(candidates.map(async cwd => {
+      try { const path = await realpath(resolve(cwd)); return (await stat(path)).isDirectory() ? path : null } catch { return null }
+    }))).filter((path): path is string => path !== null)
+    if (allowViewFallback && valid.length) return valid[0]!
     if (!allowViewFallback) {
-      const candidates = [...new Set(sources.map(source => source.cwd!))]
-      const roots = new Set(await Promise.all(candidates.map(cwd => realpath(resolve(cwd)).catch(() => null))))
+      const roots = new Set(valid)
       if (roots.size === 1) {
         const [root] = roots
         if (root) return root
@@ -241,10 +261,13 @@ export class DshDreamingSessions implements DreamingHost {
     }
     // Global and imported spaces use a host address for viewing only.
     if (!this.runtime.isWorkspaceNamespace(namespace)) return resolve(process.cwd())
-    throw new Error('未找到本目录所属会话的工作区路径，请先打开该工作区的普通会话后重试')
+    throw new Error('工作区目录不存在，无法整理。请先重新打开对应目录。')
   }
 
   private install(scoped: Context, binding: Binding): void {
+    scoped.on('session/event', (session, event) => {
+      if (String(session.id) === String(binding.agent.id) && event.type === 'turn/end' && event.data.reason.kind === 'blocked') binding.blocked = true
+    })
     this.runtime.trackDiagnosticSession(String(binding.agent.id), binding.namespace)
     if (typeof scoped.tools.restrict !== 'function' || typeof scoped.tools.guard !== 'function'
       || typeof DshTools.parameterSchemaSpecToJsonSchema !== 'function'
@@ -346,7 +369,7 @@ export class DshDreamingSessions implements DreamingHost {
       let run = await this.runtime.dreamingRun(binding.namespace, binding.id)
       if (run.status === 'completed' && binding.finalStep) {
         binding.finalStep = false
-        if (this.runtime.dreamingAutoStopReason(run)) {
+        if (this.runtime.dreamingAutoStopReason(run, binding.namespace)) {
           this.keepDirections(binding, _payload.messages)
           return { kind: 'reject' }
         }
@@ -360,10 +383,10 @@ export class DshDreamingSessions implements DreamingHost {
       }
       if (!['running', 'pausing'].includes(run.status)) { this.keepDirections(binding, _payload.messages); return { kind: 'reject' } }
       if (binding.epoch !== undefined && run.epoch !== binding.epoch) { this.keepDirections(binding, _payload.messages); return { kind: 'reject' } }
-      const autoStopReason = this.runtime.dreamingAutoStopReason(run)
+      const autoStopReason = this.runtime.dreamingAutoStopReason(run, binding.namespace)
       if (autoStopReason) {
         binding.error = autoStopReason
-        await this.runtime.dreamingMutate(binding.namespace, run, { kind: 'suspend', reason: autoStopReason })
+        await this.runtime.dreamingMutate(binding.namespace, run, { kind: 'suspend', reason: autoStopReason, pauseReason: 'auto_disabled' })
         this.keepDirections(binding, _payload.messages)
         return { kind: 'reject' }
       }
@@ -421,11 +444,11 @@ export class DshDreamingSessions implements DreamingHost {
       if (String(options.sessionId) !== String(binding.agent.id)) { yield* next(); return }
       if (options.purpose === 'compaction') {
         const current = await runtime.dreamingRun(binding.namespace, binding.id)
-        const compactionStop = runtime.dreamingAutoStopReason(current)
+        const compactionStop = runtime.dreamingAutoStopReason(current, binding.namespace)
         if (compactionStop) {
           binding.error = compactionStop
           if (current.status === 'running' || current.status === 'pausing') {
-            await runtime.dreamingMutate(binding.namespace, current, { kind: 'suspend', reason: compactionStop })
+            await runtime.dreamingMutate(binding.namespace, current, { kind: 'suspend', reason: compactionStop, pauseReason: 'auto_disabled' })
           }
           throw new Error(compactionStop)
         }
@@ -434,11 +457,11 @@ export class DshDreamingSessions implements DreamingHost {
       }
       await binding.accounting
       const run = await runtime.dreamingRun(binding.namespace, binding.id)
-      const autoStopReason = runtime.dreamingAutoStopReason(run)
+      const autoStopReason = runtime.dreamingAutoStopReason(run, binding.namespace)
       if (autoStopReason) {
         binding.error = autoStopReason
         if (run.status === 'running' || run.status === 'pausing') {
-          await runtime.dreamingMutate(binding.namespace, run, { kind: 'suspend', reason: autoStopReason })
+          await runtime.dreamingMutate(binding.namespace, run, { kind: 'suspend', reason: autoStopReason, pauseReason: 'auto_disabled' })
         }
         throw new Error(autoStopReason)
       }
@@ -450,7 +473,7 @@ export class DshDreamingSessions implements DreamingHost {
         const reason = runtime.formatDreamingBudgetReason(budgetStatus.effectiveTokens, budgetStatus.budget)
         binding.error = reason
         if (run.status === 'running' || run.status === 'pausing') {
-          await runtime.dreamingMutate(binding.namespace, run, { kind: 'suspend', reason })
+          await runtime.dreamingMutate(binding.namespace, run, { kind: 'suspend', reason, pauseReason: 'budget' })
         }
         throw new Error(reason)
       }
@@ -485,11 +508,11 @@ export class DshDreamingSessions implements DreamingHost {
       if (String(payload.agent.id) !== String(binding.agent.id)) return next()
       await binding.accounting
       const current = await this.runtime.dreamingRun(binding.namespace, binding.id)
-      const autoStopReason = this.runtime.dreamingAutoStopReason(current)
+      const autoStopReason = this.runtime.dreamingAutoStopReason(current, binding.namespace)
       if (autoStopReason) {
         binding.error = autoStopReason
         if (current.status === 'running' || current.status === 'pausing') {
-          await this.runtime.dreamingMutate(binding.namespace, current, { kind: 'suspend', reason: autoStopReason })
+          await this.runtime.dreamingMutate(binding.namespace, current, { kind: 'suspend', reason: autoStopReason, pauseReason: 'auto_disabled' })
         }
         return undefined
       }
@@ -508,10 +531,10 @@ export class DshDreamingSessions implements DreamingHost {
       signal.throwIfAborted()
       const run = await this.runtime.dreamingRun(binding.namespace, binding.id)
       if (run.status !== 'running' || run.epoch !== binding.epoch) return
-      const autoStopReason = this.runtime.dreamingAutoStopReason(run)
+      const autoStopReason = this.runtime.dreamingAutoStopReason(run, binding.namespace)
       if (autoStopReason) {
         binding.error = autoStopReason
-        await this.runtime.dreamingMutate(binding.namespace, run, { kind: 'suspend', reason: autoStopReason })
+        await this.runtime.dreamingMutate(binding.namespace, run, { kind: 'suspend', reason: autoStopReason, pauseReason: 'auto_disabled' })
         return
       }
       if (!binding.error && (run.idleModelSteps ?? 0) < TOOLLESS_STEP_LIMIT) {
@@ -546,6 +569,7 @@ export class DshDreamingSessions implements DreamingHost {
       binding.agent.cancel({ kind: 'hook', reason }, { keepInbox: true })
     }
     delete binding.error
+    delete binding.blocked
     if (signal.aborted) {
       abort()
       const current = await this.runtime.dreamingRun(namespace, initial.id).catch(() => undefined)
@@ -553,6 +577,7 @@ export class DshDreamingSessions implements DreamingHost {
         await this.runtime.dreamingMutate(namespace, current, {
           kind: 'suspend',
           reason: abortReasonText() ?? current.reason ?? '会话已停止，进度保留；可以继续',
+          ...((current.pauseReason ?? (/已达上限/.test(abortReasonText() ?? '') ? 'budget' : /关闭自动整理/.test(abortReasonText() ?? '') ? 'auto_disabled' : undefined)) ? { pauseReason: current.pauseReason ?? (/已达上限/.test(abortReasonText() ?? '') ? 'budget' as const : 'auto_disabled' as const) } : {}),
           ...(current.scope === 'memory' && current.status === 'running' && /宿主已关闭/.test(String(signal.reason)) ? { interrupted: true } : {}),
         })
       }
@@ -566,16 +591,19 @@ export class DshDreamingSessions implements DreamingHost {
       await binding.accounting
       let run = await this.runtime.dreamingRun(namespace, initial.id)
       if (run.epoch === initial.epoch && (run.status === 'running' || run.status === 'pausing')) run = await this.runtime.dreamingMutate(namespace, run,
-        { kind: 'suspend', reason: binding.error ?? abortReasonText() ?? run.reason ?? '会话已停止，进度保留；可以继续',
+        { kind: 'suspend', reason: binding.blocked ? (this.isSessionArchived(String(binding.agent.id)) === true ? '整理会话已归档，请先在侧栏取消归档再继续，或终止本轮。' : '宿主阻止了本次继续，请打开会话查看原因或终止本轮。') : binding.error ?? abortReasonText() ?? run.reason ?? '会话已停止，进度保留；可以继续',
+          ...(binding.blocked ? { pauseReason: this.isSessionArchived(String(binding.agent.id)) === true ? 'archived' as const : 'blocked' as const } : { pauseReason: run.pauseReason ?? (/已达上限/.test(abortReasonText() ?? '') ? 'budget' as const : /关闭自动整理/.test(abortReasonText() ?? '') ? 'auto_disabled' as const : 'error' as const) }),
           ...(run.scope === 'memory' && run.status === 'running' && signal.aborted && /宿主已关闭/.test(String(signal.reason)) ? { interrupted: true } : {}) })
       if (run.epoch === initial.epoch && run.status === 'paused') binding.agent.session.append('user/message', createUserMessage({ source: dshMessageSource('notice'),
         content: [{ type: 'text', text: `Dreaming 已暂停：${run.reason ?? '已到达安全暂停点'}。已检查 ${run.cursor}/${run.units.length} 批，已保存 ${run.changedBatches} 次目录修改。${run.replanRequired ? '请从目录页终止本轮后重新开始。' : '可以从目录页继续或终止。'}` }] }), { surfaceOp: 'append' })
       await this.sessions().flush(binding.agent.session)
+      if (run.status === 'completed' && run.sessionId) await this.archiveSession(run.sessionId)
     } finally { signal.removeEventListener('abort', abort) }
   }
 
   async open(namespace: string, run: DreamingRun): Promise<string> {
     if (!run.sessionId) throw new Error('Dreaming 会话正在创建，请稍后重试')
+    if (this.isSessionArchived(run.sessionId) === true) return run.sessionId
     const binding = await this.attach(namespace, run)
     if (!binding.agent.session.header.cwd) throw new Error('此旧 Dreaming 会话缺少工作区路径，无法在宿主中查看；请终止本轮后重新开始，已保存的目录修改会保留')
     await this.sessions().flush(binding.agent.session)

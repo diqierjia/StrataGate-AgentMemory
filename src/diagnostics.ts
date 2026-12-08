@@ -5,10 +5,20 @@ import type { GenerateOptions, StreamChunk, TokenUsage } from '@deepseek-ai/dsh-
 import { estimateTokens } from '@diqier/stratagate'
 
 const DAY = 86_400_000
+export const DREAMING_CACHE_READ_WEIGHT = 0.1
+export function formatLocalDay(ms: number): string {
+  const date = new Date(ms)
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
+}
 const VERSION = (() => { try { return String(createRequire(import.meta.url)('../package.json').version) } catch { return 'unknown' } })()
 export const DIAGNOSTIC_STAGES = ['summarizer', 'extractor', 'projector', 'graphProjector', 'topicProjector', 'externalMemoryExtractor', 'externalMemoryDecider', 'profileMaintenance', 'dreamingStep', 'dailyLetter', 'eventDuplicateDecider', 'chat', 'ingestion', 'autoContext', 'directory', 'tools', 'frontend', 'retrieval'] as const
 export type DiagnosticStage = typeof DIAGNOSTIC_STAGES[number]
 type Counters = Record<string, number>
+const legacyWeighted = (counters: Counters): number => {
+  const reported = counters.totalTokens ?? ((counters.inputTokens ?? 0) + (counters.outputTokens ?? 0))
+  const discountable = Math.min(reported, counters.cacheReadTokens ?? 0)
+  return reported - discountable + Math.round(discountable * DREAMING_CACHE_READ_WEIGHT)
+}
 export interface DiagnosticScope {
   namespace: string
   stage: DiagnosticStage
@@ -20,6 +30,10 @@ export interface DiagnosticScope {
 
 export interface StageDailyUsage {
   day: string
+  cacheReadTokens: number
+  cacheReadWeight: number
+  rawReportedTokens: number
+  timeZone: string
   reportedTokens: number
   estimatedTokens: number
   effectiveTokens: number
@@ -102,6 +116,11 @@ export class DiagnosticsRecorder {
   record(scope: DiagnosticScope, counters: Counters, options: { model?: string; error?: unknown } = {}): void {
     if (this.closed) return
     const bounded = Object.fromEntries(Object.entries(counters).filter(([, n]) => Number.isFinite(n) && n >= 0))
+    const raw = bounded.totalTokens ?? ((bounded.inputTokens ?? 0) + (bounded.outputTokens ?? 0) + (bounded.cacheReadTokens ?? 0) + (bounded.cacheWriteTokens ?? 0))
+    bounded.dreamingRawReportedTokens = raw
+    bounded.dreamingReportedTokens = bounded.inputTokens !== undefined && bounded.outputTokens !== undefined && bounded.cacheReadTokens !== undefined
+      ? bounded.inputTokens + bounded.outputTokens + (bounded.cacheWriteTokens ?? 0) + Math.round(bounded.cacheReadTokens * DREAMING_CACHE_READ_WEIGHT)
+      : bounded.totalTokens ?? ((bounded.inputTokens ?? 0) + (bounded.outputTokens ?? 0))
     this.pending.push({ id: `diag_${randomUUID()}`, at: new Date().toISOString(), namespace: scope.namespace,
       stage: scope.stage, model: diagnosticText(options.model ?? '', 160), version: VERSION,
       counters: bounded, ...(scope.taskId ? { taskId: scope.taskId } : {}),
@@ -136,9 +155,14 @@ export class DiagnosticsRecorder {
         const put = db.prepare('INSERT OR REPLACE INTO stratagate_dsh_diagnostic_daily VALUES (?, ?, ?, ?, ?, ?)')
         const insert = db.prepare('INSERT INTO stratagate_dsh_diagnostic_records VALUES (?, ?, ?, ?)')
         for (const item of this.pending) {
-          const keys = [item.namespace, item.at.slice(0, 10), item.stage, item.model, item.version]
+          const keys = [item.namespace, formatLocalDay(Date.parse(item.at)), item.stage, item.model, item.version]
           const row = get.get(...keys) as { counters_json: string } | undefined
           const counters = row ? JSON.parse(row.counters_json) as Counters : {}
+          if (row && counters.dreamingReportedTokens === undefined) {
+            const legacy = counters.totalTokens ?? ((counters.inputTokens ?? 0) + (counters.outputTokens ?? 0))
+            counters.dreamingReportedTokens = legacyWeighted(counters)
+            counters.dreamingRawReportedTokens = legacy
+          }
           for (const [key, value] of Object.entries(item.counters)) counters[key] = (counters[key] ?? 0) + value
           put.run(...keys, JSON.stringify(counters))
           insert.run(item.id, item.at, item.namespace, JSON.stringify(item))
@@ -154,8 +178,8 @@ export class DiagnosticsRecorder {
 
   snapshot(namespace: string, options: { id?: string; offset?: number; details?: boolean } = {}) {
     this.flush()
-    const today = new Date().toISOString().slice(0, 10)
-    // Seven UTC calendar days, including today. Daily rollups use the same bounds.
+    const today = formatLocalDay(Date.now())
+    // Seven local calendar days, including today.
     const since = new Date(Date.parse(today) - 6 * DAY).toISOString().slice(0, 10)
     const totals: Counters = {}
     const stages: Record<string, Counters> = {}
@@ -228,7 +252,7 @@ export class DiagnosticsRecorder {
     const chatTokens = stages.chat?.totalTokens ?? 0
     const backgroundTokens = (totals.totalTokens ?? 0) - chatTokens
     const totalsComplete = available && !corruptRollups && !this.dropped && totals.modelCalls && totals.totalTokenCalls === totals.modelCalls && !this.pending.length && rows.length <= 2000
-    return { schemaVersion: 1, generatedAt: new Date().toISOString(), since, through: today, timezone: 'UTC', startedAt,
+    return { schemaVersion: 1, generatedAt: new Date().toISOString(), since, through: today, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'local', startedAt,
       coverage: { available, corruptRollups, corruptRecords, processStartedAt: this.startedAt, pendingRecords: this.pending.length, droppedRecords: this.dropped, writeFailures: this.writeFailures,
         rollupTruncated: rows.length > 2000, historicalBackfill: false, rawRetentionDays: 7, rollupRetentionDays: 90,
         totalChatCostRatio: null, netSavings: null,
@@ -243,15 +267,19 @@ export class DiagnosticsRecorder {
   }
 
   todayStageUsage(stage: DiagnosticStage, options: { namespace?: string; now?: number } = {}): StageDailyUsage {
-    const day = new Date(options.now ?? Date.now()).toISOString().slice(0, 10)
+    const day = formatLocalDay(options.now ?? Date.now())
     let reportedTokens = 0
+    let rawReportedTokens = 0
+    let cacheReadTokens = 0
     let estimatedTokens = 0
     let calls = 0
     const accumulate = (counters: Counters): void => {
       const reported = counters.totalTokens !== undefined
         ? counters.totalTokens
         : (counters.inputTokens ?? 0) + (counters.outputTokens ?? 0)
-      reportedTokens += reported
+      reportedTokens += counters.dreamingReportedTokens ?? legacyWeighted(counters)
+      rawReportedTokens += counters.dreamingRawReportedTokens ?? reported
+      cacheReadTokens += counters.cacheReadTokens ?? 0
       estimatedTokens += counters.estimatedTotalTokens ?? 0
       calls += counters.modelCalls ?? 0
     }
@@ -270,12 +298,16 @@ export class DiagnosticsRecorder {
       }
     } catch { /* Best effort when diagnostics storage is unavailable. */ }
     for (const item of this.pending) {
-      if (item.stage !== stage || item.at.slice(0, 10) !== day) continue
+      if (item.stage !== stage || formatLocalDay(Date.parse(item.at)) !== day) continue
       if (options.namespace && item.namespace !== options.namespace) continue
       accumulate(item.counters)
     }
     return {
       day,
+      cacheReadTokens,
+      cacheReadWeight: DREAMING_CACHE_READ_WEIGHT,
+      rawReportedTokens,
+      timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'local',
       reportedTokens,
       estimatedTokens,
       effectiveTokens: reportedTokens + estimatedTokens,
