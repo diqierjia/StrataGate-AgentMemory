@@ -22,6 +22,7 @@ import { registerAdminRoutes } from './web.js'
 import { assertCompatibleDshRuntime, assertDshHostContract } from './dsh-compatibility.js'
 import { installRetrievalFinalization } from './retrieval-finalization.js'
 import { migrateLegacyCitationSessions } from './legacy-session.js'
+import { protectPromptLiterals } from './prompt-context-literal.js'
 import type {} from '@deepseek-ai/dsh-agent-default-model'
 import type {} from '@deepseek-ai/cordis-plugin-loader'
 import type {} from '@deepseek-ai/dsh-agent'
@@ -205,6 +206,11 @@ export async function apply(ctx: Context, config: StrataGateConfig): Promise<() 
     const assembled = await next()
     if (context.agent?.session && runtime.isDreamingSession(context.agent.session)) return assembled
     const contexts = [...assembled.contexts]
+    const finalize = () => {
+      const protectedContexts = protectPromptLiterals(contexts.slice(assembled.contexts.length), assembled.variables)
+      const allContexts = [...assembled.contexts, ...protectedContexts.entries]
+      return protectedContexts.variables ? { ...assembled, contexts: allContexts, variables: protectedContexts.variables } : { ...assembled, contexts: allContexts }
+    }
     try {
       const profile = runtime.renderProfileContext()
       if (profile) contexts.push({ name: 'stratagate:persistent-profile', text: profile })
@@ -213,7 +219,7 @@ export async function apply(ctx: Context, config: StrataGateConfig): Promise<() 
       throw error
     }
     const session = context.agent?.session
-    if (!session) return { ...assembled, contexts }
+    if (!session) return finalize()
     // Open/cache Memory through Auto Context first so cold directory navigation
     // reuses the active space. Keep the directory first in the injected prompt.
     let autoMemory: { name: string; text: string } | undefined
@@ -239,7 +245,7 @@ export async function apply(ctx: Context, config: StrataGateConfig): Promise<() 
       sections: assembled.sections.filter(({ name }) => name.startsWith('tool:stratagate-')),
       contexts: contexts.filter(({ name }) => name.startsWith('stratagate:')), tools: toolSchemas,
     })))
-    return { ...assembled, contexts }
+    return finalize()
   })
   installRetrievalFinalization(ctx, runtime)
   registerMemoryTools(ctx, runtime)

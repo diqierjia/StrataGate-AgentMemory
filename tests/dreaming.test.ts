@@ -1109,14 +1109,14 @@ describe('directory Dreaming persistence and source-only tools', () => {
     await seedQuotes(f, '证据'.repeat(4000))
     const runtime = runtimeFor(f.database, async () => { throw new Error('legacy') })
     runtime.updatePersistentProfile('preferredLanguage', '简体中文', 'user_explicit')
-    runtime.updatePersistentProfile('standingInstructions', '整理目录时保留来源和不确定性。', 'user_explicit')
+    runtime.updatePersistentProfile('standingInstructions', '整理目录时保留来源和不确定性。 {{foo}}', 'user_explicit')
     const observed: Array<{ expected: number; consumed: number; hasTask: boolean; hasPolicy: boolean; hasProfile: boolean }> = []
     const ctx = await nativeHost(runtime, f.directory, async function* (options) {
       const status = await runtime.adminDreamingStatus(f.namespace) as any
       const text = JSON.stringify(options.messages)
       observed.push({ expected: estimateTokens(JSON.stringify({ messages: options.messages, tools: options.tools ?? [] })),
         consumed: status.run.estimatedTokens, hasTask: text.includes('currentDirectoryTask'), hasPolicy: text.includes('directory-maintenance Agent'),
-        hasProfile: text.includes('Preferred answer language: 简体中文') && text.includes('整理目录时保留来源和不确定性。') })
+        hasProfile: text.includes('Preferred answer language: 简体中文') && text.includes('整理目录时保留来源和不确定性。 {{foo}}') })
       if (observed.length === 1) yield* nativeCall('dreaming_finish', {})
       else { yield { type: 'text-delta', index: 0, text: '完成。' }; yield { type: 'finish', reason: { kind: 'stop' } } }
     })
