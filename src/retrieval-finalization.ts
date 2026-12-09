@@ -7,7 +7,7 @@ import type { StrataGateRuntime } from './runtime.js'
 
 interface Recovery {
   turn: number
-  phase: 'closing' | 'awaiting-answer' | 'answer-complete'
+  phase: 'closing' | 'awaiting-answer' | 'answer-complete' | 'degraded'
   pending: Set<string>
   remainingStops: number
   answerAttempts: number
@@ -29,15 +29,17 @@ function isCompleteAnswer(data: Extract<SessionEvent, { type: 'assistant/message
   return true
 }
 
-function answerFailure(): Error {
-  return new Error(`StrataGate final answer recovery failed after ${MAX_ANSWER_ATTEMPTS} attempts: no complete non-empty user-visible answer was confirmed. Retry the turn.`)
-}
-
 const FINAL_ANSWER_INSTRUCTION = 'Resume the original real user request in this turn, not the plugin instructions. All omitted memory receipts have now been handled. Now produce the complete final user-facing answer as the last assistant text. If you already gave the answer before the receipts, restate it in full, preserving its supported facts, conclusions, and requested deliverables; do not merely refer to the earlier answer. Use only evidence actually adopted for that answer. Do not perform new retrieval or other tool work. Do not report batch closure, evidence-use bookkeeping, unresolvedBatchIds, or other StrataGate internal status; these are not the user\'s answer.'
 
 /** Recover within the existing turn; never synthesize assistant log events. */
 export function installRetrievalFinalization(ctx: Context, runtime: StrataGateRuntime): void {
   const recoveries = new WeakMap<Session, Recovery>()
+  const degrade = (session: Session, recovery: Recovery, reason: string) => {
+    const phase = recovery.phase
+    const abandoned = runtime.abandonPendingBatches(session)
+    recovery.phase = 'degraded'
+    ctx.logger.warn(`stratagate-memory retrieval finalization degraded: session=${String(session.id)} turn=${recovery.turn} phase=${phase} reason=${reason} abandoned=${JSON.stringify(abandoned)} answerAttempts=${recovery.answerAttempts} remainingStops=${recovery.remainingStops}`)
+  }
   const steer = (agent: Agent, text: string) => agent.steer(createUserMessage({
     content: [{ type: 'text', text }],
     source: dshMessageSource('instructions'),
@@ -46,39 +48,50 @@ export function installRetrievalFinalization(ctx: Context, runtime: StrataGateRu
     if (signal?.aborted) return
     const pending = runtime.pendingBatchIds(agent.session)
     const recovery = recoveries.get(agent.session)
+    if (recovery?.phase === 'degraded') {
+      if (pending.length) degrade(agent.session, recovery, 'new-pending-after-degradation')
+      return
+    }
     if (pending.length === 0) {
       if (!recovery) return
       // Another stop listener may still steer. Keep confirmation until turn/end
       // so a later admitted step must produce its own complete final answer.
       if (recovery.phase === 'answer-complete') return
-      if (recovery.answerAttempts >= MAX_ANSWER_ATTEMPTS) throw answerFailure()
+      if (recovery.answerAttempts >= MAX_ANSWER_ATTEMPTS) { degrade(agent.session, recovery, 'answer-attempts-exhausted'); return }
       steer(agent, FINAL_ANSWER_INSTRUCTION)
       return
     }
     if (recovery && recovery.phase !== 'closing') {
-      throw new Error('StrataGate final answer recovery created a new retrieval batch; final answer cannot be confirmed.')
+      degrade(agent.session, recovery, 'new-batch-during-answer'); return
     }
-    // A model that ignores cleanup must fail visibly rather than loop forever.
-    if (recovery && (recovery.remainingStops === 0 || ![...recovery.pending].some((id) => !pending.includes(id)))) {
-      throw new Error('StrataGate retrieval cleanup made no progress; unresolved batches remain. Retry the turn to complete memory_record_use.')
+    // Bound cleanup even if the model keeps retrieving without settling batches.
+    if (recovery && recovery.remainingStops === 0) {
+      degrade(agent.session, recovery, 'cleanup-stops-exhausted'); return
+    }
+    if (recovery && ![...recovery.pending].some((id) => !pending.includes(id))) {
+      degrade(agent.session, recovery, 'cleanup-no-progress'); return
     }
     recoveries.set(agent.session, { turn, phase: 'closing', pending: new Set(pending), remainingStops: recovery ? recovery.remainingStops - 1 : pending.length, answerAttempts: 0 })
-    steer(agent, `StrataGate retrieval batches are still unresolved: ${pending.join(', ')}. Before answering, close every one with memory_record_use using its batch_id and exactly the evidence_refs actually adopted for the user answer, or [] if none were used. Non-empty refs still require that batch's sufficient memory_assess; do not reinforce evidence merely because it was retrieved. This is only the evidence-processing phase. Do not write a final answer or a batch-status explanation yet. After all receipts succeed, you will receive an instruction to produce the complete user answer again.`)
+    steer(agent, `StrataGate unresolved retrieval batches (assessment null means not assessed): ${JSON.stringify(runtime.pendingBatches(agent.session))}. For each batch: if its evidence is sufficient and will actually be used in the answer, complete any necessary memory_assess and call memory_record_use with batch_id and the actually adopted evidence_refs; do not repeat retrieval. If the batch was not adopted or its evidence is insufficient, close it directly with evidence_refs: []. Answer honestly using existing reliable information and express uncertainty where facts cannot be confirmed. This is the evidence-processing phase; after receipts you will be instructed to produce the complete answer.`)
   })
 
   ctx.on('system-prompt/assemble', async (_assembly, context, next) => {
     const assembled = await next()
     const recovery = context.agent && recoveries.get(context.agent.session)
     if (!recovery || !context.agent || context.signal?.aborted) return assembled
+    if (recovery.phase === 'degraded') {
+      if (runtime.needsRecordUse(context.agent.session)) degrade(context.agent.session, recovery, 'new-pending-after-degradation')
+      return assembled
+    }
     // Assembly runs after the entire tool step settles, including parallel calls.
     // Do not transition on an individual tools/result: a later call may create a batch.
     if (runtime.needsRecordUse(context.agent.session)) {
-      if (recovery.phase !== 'closing') throw new Error('StrataGate final answer recovery created a new retrieval batch; final answer cannot be confirmed.')
+      if (recovery.phase !== 'closing') degrade(context.agent.session, recovery, 'new-batch-during-answer')
       return assembled
     }
     // Do not admit another request after an exhausted failed answer, including
     // tool-call output or other steering that bypassed the stop boundary.
-    if (recovery.phase !== 'answer-complete' && recovery.answerAttempts >= MAX_ANSWER_ATTEMPTS) throw answerFailure()
+    if (recovery.phase !== 'answer-complete' && recovery.answerAttempts >= MAX_ANSWER_ATTEMPTS) { degrade(context.agent.session, recovery, 'answer-attempts-exhausted'); return assembled }
     // The answer step cannot create another batch. The following turn regains tools.
     return { ...assembled, tools: [], contexts: [...assembled.contexts, { name: 'stratagate:final-answer-recovery', text: FINAL_ANSWER_INSTRUCTION }] }
   })
@@ -87,6 +100,8 @@ export function installRetrievalFinalization(ctx: Context, runtime: StrataGateRu
     if (!recovery) return
     if (event.type === 'turn/end' && event.data.turn === recovery.turn) {
       recoveries.delete(session)
+    } else if (recovery.phase === 'degraded') {
+      return
     } else if (event.type === 'step/start' && event.data.turn === recovery.turn) {
       if (recovery.phase === 'closing' && runtime.needsRecordUse(session)) return
       // Count admitted steps, never diagnostics/prompt assemblies. Every later

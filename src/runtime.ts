@@ -161,7 +161,7 @@ interface RetrievalBatch {
   id: string
   sequence: number
   refs: Map<string, EvidenceTarget>
-  status: 'unresolved' | 'recorded'
+  status: 'unresolved' | 'recorded' | 'abandoned'
   assessment?: RetrievalAssessment
 }
 
@@ -1768,6 +1768,31 @@ export class StrataGateRuntime {
 
   pendingBatchIds(session: Session): string[] {
     return this.unresolvedBatchIds(session)
+  }
+
+  pendingBatches(session: Session): Array<{ batchId: string; evidenceRefs: string[]; assessment: { sufficiency: string; adoptedRefs: string[] } | null }> {
+    return [...(this.batches.get(String(session.id))?.values() ?? [])]
+      .filter(batch => batch.status === 'unresolved')
+      .map(batch => ({ batchId: batch.id, evidenceRefs: [...batch.refs.keys()], assessment: batch.assessment
+        ? { sufficiency: batch.assessment.verdict, adoptedRefs: [...batch.assessment.evidenceRefs] } : null }))
+  }
+
+  abandonPendingBatches(session: Session): string[] {
+    const key = String(session.id)
+    const batches = this.batches.get(key)
+    const abandoned: string[] = []
+    for (const batch of batches?.values() ?? []) {
+      if (batch.status === 'unresolved') {
+        batch.status = 'abandoned'
+        abandoned.push(batch.id)
+      }
+    }
+    if (abandoned.includes(this.latestBatchIds.get(key) ?? '')) {
+      const latest = [...(batches?.values() ?? [])].reverse().find(batch => batch.status !== 'abandoned')
+      if (latest) this.latestBatchIds.set(key, latest.id)
+      else this.latestBatchIds.delete(key)
+    }
+    return abandoned
   }
 
   async flush(): Promise<void> {
@@ -5259,8 +5284,9 @@ export class StrataGateRuntime {
     const selectedId = batchId?.trim() || this.latestBatchIds.get(key)
     const sessionBatches = this.batches.get(key)
     const batch = selectedId ? sessionBatches?.get(selectedId) : undefined
+    if (batch?.status === 'abandoned') throw new Error(`${operation}: Batch ${batch.id} was abandoned and cannot be used.`)
     if (batch) return batch
-    const availableBatchIds = [...(sessionBatches?.keys() ?? [])]
+    const availableBatchIds = [...(sessionBatches?.values() ?? [])].filter(batch => batch.status !== 'abandoned').map(batch => batch.id)
     const unresolvedBatchIds = this.unresolvedBatchIds(session)
     const requested = batchId?.trim()
       ? `Unknown retrieval batch: ${batchId.trim()}.`
