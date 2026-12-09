@@ -7,7 +7,7 @@ import SessionProjections from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
 import type { StrataGate } from '@diqier/stratagate'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { dshMessageSource } from '../src/dsh-compatibility.js'
 import type { DshModelBridge } from '../src/llm.js'
 import { installRetrievalFinalization } from '../src/retrieval-finalization.js'
@@ -25,12 +25,12 @@ type Batch = { batchId: string; evidenceRefs: string[] }
 
 class ScriptedModel extends LlmAdapter {
   requests: GenerateOptions[] = []
-  constructor(readonly replies: Array<(request: GenerateOptions) => Reply>) { super() }
+  constructor(readonly replies: Array<(request: GenerateOptions) => Reply | Promise<Reply>>) { super() }
   async *stream(request: GenerateOptions): AsyncIterable<StreamChunk> {
     this.requests.push(request)
     const next = this.replies.shift()
     if (!next) throw new Error('Unexpected extra model step')
-    const reply = next(request)
+    const reply = await next(request)
     if (reply.reasoning !== undefined) yield { type: 'reasoning-delta', index: 0, text: reply.reasoning }
     if (reply.text !== undefined) yield { type: 'text-delta', index: reply.reasoning === undefined ? 0 : 1, text: reply.text }
     for (const [index, call] of (reply.calls ?? []).entries()) {
@@ -49,7 +49,7 @@ function batches(request: GenerateOptions): Batch[] {
   })
 }
 
-async function harness(replies: Array<(request: GenerateOptions) => Reply>) {
+async function harness(replies: Array<(request: GenerateOptions) => Reply | Promise<Reply>>) {
   const ctx = new Context()
   await ctx.plugin(SessionStore)
   await ctx.plugin(SessionProjections)
@@ -172,15 +172,29 @@ describe('retrieval finalization through the real DSH agent loop', () => {
     } finally { await host.close() }
   })
 
-  it('fails without looping if a model ignores cleanup and preserves unresolved batches', async () => {
-    const host = await harness([retrieve, () => ({ text: '回答。' }), () => ({ text: '仍然没有调用工具。' })])
+  it('degrades without looping or polluting usage if a model ignores cleanup', async () => {
+    const host = await harness([retrieve, () => ({ text: '回答。' }), (request) => {
+      const batch = batches(request)[0]!
+      expect(request.tools?.some(tool => tool.name === 'memory_search_events')).toBe(true)
+      expect(JSON.stringify(request.messages)).toContain(batch.batchId)
+      expect(JSON.stringify(request.messages)).toContain(batch.evidenceRefs[0])
+      expect(JSON.stringify(request.messages)).toContain('assessment')
+      return { text: '仍然没有调用工具。' }
+    }])
     try {
       host.agent.followup(createUserMessage({ content: [{ type: 'text', text: '检查项目' }], source: { kind: 'user' } }))
       await host.agent.whenIdle()
       expect(host.adapter.requests).toHaveLength(3)
-      expect(host.runtime.pendingBatchIds(host.agent.session)).toHaveLength(1)
+      expect(host.runtime.pendingBatchIds(host.agent.session)).toHaveLength(0)
+      expect(host.memory.exportSnapshot().usageReceipts).toHaveLength(0)
+      expect(host.memory.listEvents().find(({ id }) => id === host.event.id)?.weight.mentionCount).toBe(1)
       const end = [...host.agent.session.snapshotEvents()].reverse().find((event) => event.type === 'turn/end')
-      expect(end).toMatchObject({ data: { reason: { kind: 'error', error: { message: expect.stringContaining('cleanup made no progress') } } } })
+      expect(end).toMatchObject({ data: { reason: { kind: 'completed' } } })
+      host.adapter.replies.push(retrieve, record(false), () => ({ text: '下一轮正常。' }))
+      host.agent.followup(createUserMessage({ content: [{ type: 'text', text: '继续' }], source: { kind: 'user' } }))
+      await host.agent.whenIdle()
+      expect(host.adapter.replies).toHaveLength(0)
+      expect(host.memory.exportSnapshot().usageReceipts).toHaveLength(1)
     } finally { await host.close() }
   })
 
@@ -206,6 +220,122 @@ describe('retrieval finalization through the real DSH agent loop', () => {
       const lastAssistant = [...host.agent.session.snapshotEvents()].reverse().find((event) => event.type === 'assistant/message')!
       expect(lastAssistant.type === 'assistant/message' && lastAssistant.data.message.content).toEqual([{ type: 'text', text: answer }])
       expect(host.memory.listEvents().find(({ id }) => id === host.event.id)?.weight.mentionCount).toBe(2)
+    } finally { await host.close() }
+  })
+
+  it('abandons all batches when cleanup keeps retrieving without settling', async () => {
+    const host = await harness([retrieve, () => ({ text: '回答。' }), retrieve, () => ({ text: '再次回答。' })])
+    try {
+      host.agent.followup(createUserMessage({ content: [{ type: 'text', text: '检查项目' }], source: { kind: 'user' } }))
+      await host.agent.whenIdle()
+      expect(host.adapter.requests).toHaveLength(4)
+      expect(host.runtime.pendingBatchIds(host.agent.session)).toEqual([])
+      expect(host.memory.exportSnapshot().usageReceipts).toHaveLength(0)
+      expect(host.memory.listEvents().find(({ id }) => id === host.event.id)?.weight.mentionCount).toBe(1)
+      expect([...host.agent.session.snapshotEvents()].reverse().find(event => event.type === 'turn/end')).toMatchObject({ data: { reason: { kind: 'completed' } } })
+    } finally { await host.close() }
+  })
+
+  it('stays degraded when another listener steers the same turn', async () => {
+    const host = await harness([retrieve, () => ({ text: '回答。' }), () => ({ text: '未结算。' }), retrieve, () => ({ text: '后续回复。' })])
+    let steered = false
+    host.ctx.on('agent/turn-stopping', () => {
+      if (steered || host.adapter.requests.length !== 3) return
+      steered = true
+      host.agent.steer(createUserMessage({ source: dshMessageSource('instructions'), content: [{ type: 'text', text: '继续' }] }))
+    })
+    try {
+      host.agent.followup(createUserMessage({ content: [{ type: 'text', text: '检查项目' }], source: { kind: 'user' } }))
+      await host.agent.whenIdle()
+      expect(host.adapter.requests).toHaveLength(5)
+      expect(host.runtime.pendingBatchIds(host.agent.session)).toEqual([])
+      expect(host.memory.exportSnapshot().usageReceipts).toHaveLength(0)
+      expect([...host.agent.session.snapshotEvents()].reverse().find(event => event.type === 'turn/end')).toMatchObject({ data: { reason: { kind: 'completed' } } })
+    } finally { await host.close() }
+  })
+
+  it.each(['assembly', 'stop'] as const)('abandons a new answer-phase batch at the %s boundary and recovers next turn', async (boundary) => {
+    let newBatch: Batch | undefined
+    const host = await harness([retrieve, () => ({ text: '已有可见回复。' }), record(false), async () => {
+      newBatch = await host.runtime.searchEvents(host.agent.session, 'SQLite') as Batch
+      if (boundary === 'assembly') await host.ctx.systemPrompt.assemble({ agent: host.agent })
+      return { text: '回答阶段回复。' }
+    }])
+    const warn = vi.spyOn(host.ctx.logger, 'warn')
+    try {
+      host.agent.followup(createUserMessage({ content: [{ type: 'text', text: '检查项目' }], source: { kind: 'user' } }))
+      await host.agent.whenIdle()
+      expect(host.adapter.requests).toHaveLength(4)
+      expect(host.runtime.pendingBatchIds(host.agent.session)).toEqual([])
+      await expect(host.runtime.recordUse(host.agent.session, 'late', [], newBatch!.batchId)).rejects.toThrow('abandoned')
+      expect(host.memory.exportSnapshot().usageReceipts).toHaveLength(1)
+      const events = host.agent.session.snapshotEvents()
+      expect(JSON.stringify(events.filter(event => event.type === 'assistant/message'))).toContain('已有可见回复。')
+      expect([...events].reverse().find(event => event.type === 'turn/end')).toMatchObject({ data: { reason: { kind: 'completed' } } })
+      const warnings = JSON.stringify(warn.mock.calls)
+      expect(warnings).toContain('new-batch-during-answer')
+      expect(warnings).not.toContain('The project selected SQLite.')
+      host.adapter.replies.push((request) => {
+        expect(request.tools?.some(tool => tool.name === 'memory_search_events')).toBe(true)
+        return { text: '下一轮正常。' }
+      })
+      host.agent.followup(createUserMessage({ content: [{ type: 'text', text: '继续' }], source: { kind: 'user' } }))
+      await host.agent.whenIdle()
+      expect(host.adapter.replies).toHaveLength(0)
+    } finally { warn.mockRestore(); await host.close() }
+  })
+
+  it('stops when repeated settlement and retrieval exhaust the cleanup budget', async () => {
+    const replaceBatch = (request: GenerateOptions): Reply => ({ calls: [
+      { name: 'memory_record_use', args: { batch_id: batches(request).at(-1)!.batchId, evidence_refs: [] } },
+      { name: 'memory_search_events', args: { query: 'SQLite' } },
+    ] })
+    const host = await harness([retrieve, () => ({ text: '已有回复。' }), replaceBatch, () => ({ text: '继续清理。' }), replaceBatch, () => ({ text: '再次清理。' })])
+    const warn = vi.spyOn(host.ctx.logger, 'warn')
+    try {
+      host.agent.followup(createUserMessage({ content: [{ type: 'text', text: '检查项目' }], source: { kind: 'user' } }))
+      await host.agent.whenIdle()
+      expect(host.adapter.requests).toHaveLength(6)
+      expect(host.runtime.pendingBatchIds(host.agent.session)).toEqual([])
+      expect(host.memory.exportSnapshot().usageReceipts).toHaveLength(2)
+      expect(JSON.stringify(warn.mock.calls)).toContain('cleanup-stops-exhausted')
+      const finalBatch = batches(host.adapter.requests.at(-1)!).at(-1)!
+      await expect(host.runtime.recordUse(host.agent.session, 'late', [], finalBatch.batchId)).rejects.toThrow('abandoned')
+      expect([...host.agent.session.snapshotEvents()].reverse().find(event => event.type === 'turn/end')).toMatchObject({ data: { reason: { kind: 'completed' } } })
+    } finally { warn.mockRestore(); await host.close() }
+  })
+
+  it('stays degraded when another listener steers after three incomplete answers', async () => {
+    const host = await harness([retrieve, () => ({ text: '已有回复。' }), record(false), () => ({}), () => ({}), () => ({}), (request) => {
+      expect(request.tools?.some(tool => tool.name === 'memory_search_events')).toBe(true)
+      return { text: '其他监听器要求的回复。' }
+    }])
+    let steered = false
+    host.ctx.on('agent/turn-stopping', () => {
+      if (steered || host.adapter.requests.length !== 6) return
+      steered = true
+      host.agent.steer(createUserMessage({ source: dshMessageSource('instructions'), content: [{ type: 'text', text: '继续' }] }))
+    })
+    const warn = vi.spyOn(host.ctx.logger, 'warn')
+    try {
+      host.agent.followup(createUserMessage({ content: [{ type: 'text', text: '检查项目' }], source: { kind: 'user' } }))
+      await host.agent.whenIdle()
+      expect(host.adapter.requests).toHaveLength(7)
+      expect(JSON.stringify(warn.mock.calls)).toContain('answer-attempts-exhausted')
+      expect([...host.agent.session.snapshotEvents()].reverse().find(event => event.type === 'turn/end')).toMatchObject({ data: { reason: { kind: 'completed' } } })
+    } finally { warn.mockRestore(); await host.close() }
+  })
+
+  it('preserves user cancellation during cleanup', async () => {
+    const host = await harness([retrieve, () => ({ text: '已有回复。' }), () => {
+      host.agent.cancel({ kind: 'user' })
+      return { text: '被取消的回复。' }
+    }])
+    try {
+      host.agent.followup(createUserMessage({ content: [{ type: 'text', text: '检查项目' }], source: { kind: 'user' } }))
+      await host.agent.whenIdle()
+      expect([...host.agent.session.snapshotEvents()].reverse().find(event => event.type === 'turn/end')).toMatchObject({ data: { reason: { kind: 'aborted' } } })
+      expect(host.memory.exportSnapshot().usageReceipts).toHaveLength(0)
     } finally { await host.close() }
   })
 
@@ -257,7 +387,7 @@ describe('retrieval finalization through the real DSH agent loop', () => {
     } finally { await host.close() }
   })
 
-  it.each(incompleteAnswers)('fails explicitly after three $name attempts without an infinite steer', async ({ reply }) => {
+  it.each(incompleteAnswers)('degrades after three $name attempts without an infinite steer', async ({ reply }) => {
     const host = await harness([retrieve, () => ({ text: '请提供项目配置。' }), record(false), ...Array.from({ length: 3 }, () => (request: GenerateOptions): Reply => {
       expect(request.tools ?? []).toEqual([])
       return reply
@@ -269,7 +399,7 @@ describe('retrieval finalization through the real DSH agent loop', () => {
       expect(host.adapter.replies).toHaveLength(0)
       expect(host.runtime.pendingBatchIds(host.agent.session)).toEqual([])
       const end = [...host.agent.session.snapshotEvents()].reverse().find((event) => event.type === 'turn/end')!
-      expect(end).toMatchObject({ data: { reason: { kind: 'error', error: { message: expect.stringContaining('final answer recovery failed after 3 attempts') } } } })
+      expect(end).toMatchObject({ data: { reason: { kind: reply.finish === 'max-tokens' ? 'max-tokens' : 'completed' } } })
       host.adapter.replies.push((request) => {
         expect(request.tools?.some((tool) => tool.name === 'memory_search_events')).toBe(true)
         return { text: '失败后的下一轮正常回复。' }

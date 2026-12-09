@@ -66,6 +66,40 @@ function turnEvents(turn = 1): SessionEvent[] {
 }
 
 describe('DSH runtime ingestion', () => {
+  it('snapshots and abandons only unresolved batches without changing usage', async () => {
+    const runtime = new StrataGateRuntime({ database: ':memory:', namespaceMode: 'session', namespacePrefix: 'test', globalNamespace: 'global', blockTurnSize: 1, blockDecayLambda: 0.3, ingestSubagents: false, maxOutputTokens: 2048 }, fakeModels)
+    const other = { ...session, id: 'other-session' } as Session
+    try {
+      const memory = await (runtime as unknown as { space(value: Session): Promise<StrataGate> }).space(session)
+      const block = (await memory.appendTurn({ user: 'secret source text', assistant: 'done', threadId: 'old' })).sealedBlock!
+      const event = await memory.addEvent({ title: 'test decision', summary: 'secret source text', sourceBlockId: block.id, sourceMessageIds: [block.l5Raw[0]!.id] })
+      type Batch = { batchId: string; evidenceRefs: string[] }
+      const recorded = await runtime.searchEvents(session, 'decision') as Batch
+      await runtime.recordUse(session, 'recorded', [], recorded.batchId)
+      const first = await runtime.searchEvents(session, 'decision') as Batch
+      const second = await runtime.searchEvents(session, 'decision') as Batch
+      const foreign = await runtime.searchEvents(other, 'decision') as Batch
+      await runtime.assess(session, { verdict: 'sufficient', evidence_refs: first.evidenceRefs, fit: 'match', missing: '', next_strategy: 'answer' }, first.batchId)
+      const snapshot = runtime.pendingBatches(session)
+      expect(snapshot).toEqual([
+        { batchId: first.batchId, evidenceRefs: first.evidenceRefs, assessment: { sufficiency: 'sufficient', adoptedRefs: first.evidenceRefs } },
+        { batchId: second.batchId, evidenceRefs: second.evidenceRefs, assessment: null },
+      ])
+      expect(JSON.stringify(snapshot)).not.toContain('secret source text')
+      const before = memory.exportSnapshot().usageReceipts
+      const weight = memory.listEvents().find(item => item.id === event.id)!.weight
+      expect(runtime.abandonPendingBatches(session)).toEqual([first.batchId, second.batchId])
+      expect(runtime.abandonPendingBatches(session)).toEqual([])
+      expect(runtime.pendingBatchIds(other)).toEqual([foreign.batchId])
+      expect(runtime.needsRecordUse(session)).toBe(false)
+      expect(memory.exportSnapshot().usageReceipts).toEqual(before)
+      expect(memory.listEvents().find(item => item.id === event.id)!.weight).toEqual(weight)
+      await expect(runtime.assess(session, { verdict: 'wrong', evidence_refs: [], fit: '', missing: '', next_strategy: 'answer' }, first.batchId)).rejects.toThrow('abandoned')
+      await expect(runtime.recordUse(session, 'old', [], second.batchId)).rejects.toThrow('abandoned')
+      await expect(runtime.recordUse(session, 'default', [])).rejects.toThrow('already recorded')
+      await expect(runtime.recordUse(session, 'unknown', [], 'missing')).rejects.toThrow(`Available batches: ${JSON.stringify([recorded.batchId])}.`)
+    } finally { await runtime.close() }
+  })
   it('lists history and exports immediately after undoing a lazy external import', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'stratagate-undo-lazy-'))
     const config = { database: join(directory, 'memory.db'), namespaceMode: 'global', namespacePrefix: 'dsh', globalNamespace: 'global', blockTurnSize: 1, blockDecayLambda: 0.3, ingestSubagents: false, maxOutputTokens: 2048 } as const
