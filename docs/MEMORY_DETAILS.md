@@ -147,7 +147,8 @@ The persistent Profile stores user information that should remain available acro
 | --- | --- | --- |
 | “Use Chinese by default from now on” | Persistent Profile | Automatically supplied across sessions after being set |
 | “This project has switched to pnpm” | Event memory | Recalled or retrieved for relevant questions |
-| “Keep this answer brief” | Current conversation | Applies to this answer |
+| “Speak plainly from now on” | Profile `responsePreferences` | Automatically supplied across sessions after being set |
+| “Speak plainly this time” | Current conversation | Applies only to this answer; no durable storage |
 
 The word “remember” alone does not determine where information belongs. Explicit user requests to change the Profile can be applied directly. Inferred Profile changes require the agent to state the proposed field and value and obtain user consent. See the [DeepSeek Harness guide](DSH.md) for fields, location selection, and character budgets.
 

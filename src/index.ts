@@ -72,9 +72,12 @@ Memory use:
 
 Memory writing:
 
-- Choose by scope rather than the word "remember": memory_profile_update updates always-on global Profile fields; ${agentMemoryEnabled ? 'memory_remember records durable facts, decisions, preferences, or corrections surfaced when relevant; ' : 'active agent recording (memory_remember) is disabled; '}memory_update_event edits or replaces existing Events and memory_forget forgets an Event${dailyEnabled ? '; memory_daily_write keeps dated ongoing work logs across sessions' : ''}. Store each piece of information in one place by default, and skip transient single-turn details.
-- Authorization boundary: updating Profile fields (memory_profile_update) or modifying, replacing, or forgetting existing memories (${agentMemoryEnabled ? 'memory_remember with replacement target IDs, ' : ''}memory_update_event, memory_forget) requires explicit user authorization (a direct user request or explicit user confirmation of a proposed change).
-- Profile fields (preferredLanguage, reasoningLanguage, defaultLocation, homeCity, currentCity, etc.) are independent and persist until updated or cleared; never copy or infer across independent fields${agentMemoryEnabled ? ', and do not use memory_remember to bypass Profile authorization' : ''}.${agentMemoryEnabled ? `\n- Record one self-contained, grounded fact per memory_remember call; never record speculation, secrets, credentials, or ${dailyEnabled ? 'ongoing work progress (use memory_daily_write)' : 'transient task state'}.` : ''}`,
+- Storage layers and tools:
+  - memory_profile_update: updates a Persistent Profile field automatically injected into every conversation without retrieval (names, languages, locations, responsePreferences, standingInstructions, userBackground, longTermGoals, persistentNotes).
+  - ${agentMemoryEnabled ? `memory_remember: stores a durable Event (one self-contained fact, decision, topic/project-specific preference, or correction) surfaced only via retrieval when relevant; omit speculation, secrets, credentials, and ${dailyEnabled ? 'ongoing work progress' : 'transient task state'}.` : 'Active agent recording (memory_remember) is disabled.'}
+  - memory_update_event / memory_forget: edit, replace, or forget existing Events.${dailyEnabled ? '\n  - memory_daily_write: records dated cross-workspace logs for ongoing work across sessions.' : ''}
+- Authorization boundary: updating Profile fields (memory_profile_update) or modifying, replacing, or forgetting existing memories (${agentMemoryEnabled ? 'memory_remember with replacement target IDs, ' : ''}memory_update_event, memory_forget) requires explicit user authorization (a direct user request or explicit confirmation of a proposed change)${agentMemoryEnabled ? '; do not use memory_remember to bypass Profile authorization' : ''}.
+- Profile fields (preferredLanguage, reasoningLanguage, defaultLocation, homeCity, currentCity, etc.) are independent and persist until updated or cleared. Each piece of information normally belongs in one layer; single-turn details need no durable storage.`,
   ]
   if (dailyEnabled) {
     sections.push(`Daily notes:

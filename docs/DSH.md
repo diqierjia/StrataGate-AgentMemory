@@ -112,7 +112,7 @@ Every explicit retrieval creates an independent batch. All batches must complete
 
 ### Agent-recorded memory
 
-Choose by scope: `memory_profile_update` changes a global Persistent Profile field supplied to every future conversation without retrieval; `memory_remember` stores an Event surfaced when relevant, such as a project-specific preference or a past decision. A one-turn request needs neither. The word "remember" does not select a tool, and the same information should normally be stored in one place. An inferred Profile change still requires the consent specified by that tool.
+Choose by scope: `memory_profile_update` changes a global Persistent Profile field supplied to every future conversation without retrieval; `memory_remember` stores an Event surfaced when relevant, such as a project-specific preference or a past decision. For example, “Speak plainly from now on” belongs in `responsePreferences`; “Speak plainly this time” needs no durable storage. The word "remember" does not select a tool, and the same information should normally be stored in one place. An inferred Profile change still requires the consent specified by that tool.
 
 `memory_remember` lets the agent record facts proactively: context-specific user preferences or
 corrections, decisions, and durable project facts when they need to be recalled in relevant situations.
