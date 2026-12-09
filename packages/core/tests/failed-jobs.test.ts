@@ -98,4 +98,95 @@ describe('failure notice persistence', () => {
     state.graphProjectionJobs = [failed]; event.status = 'archived';
     expect(staleFailedJobs(state)).toEqual([{ kind: 'graph-projection', id: 'old' }]);
   });
+
+  it('evaluates multi-version and multi-event graph coverage identically across mixed projector versions', () => {
+    const events = [
+      { id: 'e1', status: 'active' },
+      { id: 'e2', status: 'active' },
+      { id: 'e3', status: 'active' },
+    ];
+    const completed = [
+      // e1 covered at v1 up to Jan 10, and at v2 up to Jan 05, and at v3 up to Jan 06
+      { id: 'c1', status: 'completed', sourceEventIds: ['e1'], projectorVersion: 1, updatedAt: '2026-01-10T00:00:00Z' },
+      { id: 'c2', status: 'completed', sourceEventIds: ['e1'], projectorVersion: 2, updatedAt: '2026-01-05T00:00:00Z' },
+      { id: 'c3', status: 'completed', sourceEventIds: ['e1', 'e2'], projectorVersion: 3, updatedAt: '2026-01-06T00:00:00Z' },
+    ];
+    const failed = [
+      // Covered by c1 (v1 >= v1, Jan 10 > Jan 08)
+      { id: 'f-v1-covered', status: 'failed', sourceEventIds: ['e1'], projectorVersion: 1, updatedAt: '2026-01-08T00:00:00Z' },
+      // Covered by c3 (v3 >= v2, Jan 06 > Jan 05) even though c2 at v2 is equal timestamp
+      { id: 'f-v2-covered-by-v3', status: 'failed', sourceEventIds: ['e1', 'e2'], projectorVersion: 2, updatedAt: '2026-01-05T00:00:00Z' },
+      // NOT covered: v2 needs >= v2 and > Jan 06 (c1 is only v1; c2/c3 are <= Jan 06)
+      { id: 'f-v2-not-covered', status: 'failed', sourceEventIds: ['e1'], projectorVersion: 2, updatedAt: '2026-01-06T00:00:00Z' },
+      // NOT covered: higher projectorVersion v4 has no completed job
+      { id: 'f-v4-not-covered', status: 'failed', sourceEventIds: ['e1'], projectorVersion: 4, updatedAt: '2026-01-01T00:00:00Z' },
+      // NOT covered: e1 is covered but e3 is not
+      { id: 'f-partial-not-covered', status: 'failed', sourceEventIds: ['e1', 'e3'], projectorVersion: 1, updatedAt: '2026-01-01T00:00:00Z' },
+      // Already dismissed failed job should be skipped
+      { id: 'f-dismissed', status: 'failed', dismissedAt: '2026-01-11T00:00:00Z', sourceEventIds: ['e1'], projectorVersion: 1, updatedAt: '2026-01-01T00:00:00Z' },
+    ];
+    const state = { blocks: [], summaryJobs: [], extractionJobs: [], events, agentEvents: [], graphProjectionJobs: [...completed, ...failed] } as any;
+    expect(staleFailedJobs(state)).toEqual([
+      { kind: 'graph-projection', id: 'f-v1-covered' },
+      { kind: 'graph-projection', id: 'f-v2-covered-by-v3' },
+    ]);
+  });
+
+  it('matches the original scan for version, timestamp, event and dismissal boundaries', () => {
+    const versions = [undefined, null, 0, -100, 1, 1e15, Infinity, -Infinity, NaN];
+    const times = ['2026-01-01', '2026-01-02', '2026-01-03'];
+    for (const failedVersion of versions) for (const completedVersion of versions) for (const time of times) {
+      const events = [{ id: 'e', status: 'active' }, { id: 's', status: 'superseded' }, { id: 'archived', status: 'archived' }];
+      const completed = { id: 'c', status: 'completed', sourceEventIds: ['e', 's'], projectorVersion: completedVersion, updatedAt: time, targetId: 'other', scope: 'other' };
+      const failures = [
+        { id: 'f', status: 'failed', sourceEventIds: ['e', 's', 'archived'], projectorVersion: failedVersion, updatedAt: '2026-01-02', targetId: 'target', scope: 'scope' },
+        { id: 'partial', status: 'failed', sourceEventIds: ['e', 'missing-active'], projectorVersion: failedVersion, updatedAt: '2026-01-02' },
+        { id: 'empty', status: 'failed', sourceEventIds: [], projectorVersion: failedVersion, updatedAt: '2026-01-02' },
+        { id: 'dismissed', status: 'failed', dismissedAt: 'yes', sourceEventIds: [], projectorVersion: failedVersion, updatedAt: '2026-01-02' },
+      ];
+      const jobs = [completed, ...failures];
+      const ids = new Set([...events, { id: 'missing-active', status: 'active' }].filter(e => e.status === 'active' || e.status === 'superseded').map(e => e.id));
+      const expected = failures.filter(job => {
+        if (job.dismissedAt) return false;
+        const live = job.sourceEventIds.filter(id => ids.has(id));
+        const covered = new Set(jobs.filter(other => other.status === 'completed' && other.updatedAt > job.updatedAt && (other.projectorVersion as any) >= (job.projectorVersion as any)).flatMap(other => other.sourceEventIds));
+        return !live.length || live.every(id => covered.has(id));
+      }).map(job => ({ kind: 'graph-projection', id: job.id }));
+      const state = { blocks: [], summaryJobs: [], extractionJobs: [], events: [...events, { id: 'missing-active', status: 'active' }], agentEvents: [], graphProjectionJobs: jobs } as any;
+      expect(staleFailedJobs(state)).toEqual(expected);
+      state.events = [];
+      expect(staleFailedJobs(state)).toEqual(failures.filter(job => !job.dismissedAt).map(job => ({ kind: 'graph-projection', id: job.id })));
+    }
+  });
+
+  it('scales linearly across thousands of graph projection jobs', () => {
+    const events = Array.from({ length: 2_500 }, (_, i) => ({ id: `evt-${i}`, status: 'active' }));
+    const graphProjectionJobs: any[] = [];
+    for (let i = 0; i < 2_500; i += 1) {
+      graphProjectionJobs.push({
+        id: `failed-${i}`,
+        status: 'failed',
+        sourceEventIds: [`evt-${i}`],
+        projectorVersion: 1,
+        updatedAt: '2026-01-01T00:00:00Z',
+      });
+      if (i % 2 === 0) {
+        graphProjectionJobs.push({
+          id: `completed-${i}`,
+          status: 'completed',
+          sourceEventIds: [`evt-${i}`],
+          projectorVersion: 1,
+          updatedAt: '2026-01-02T00:00:00Z',
+        });
+      }
+    }
+    const state = { blocks: [], summaryJobs: [], extractionJobs: [], events, agentEvents: [], graphProjectionJobs } as any;
+    const start = performance.now();
+    const stale = staleFailedJobs(state);
+    const elapsedMs = performance.now() - start;
+    expect(stale).toHaveLength(1_250);
+    expect(stale[0]).toEqual({ kind: 'graph-projection', id: 'failed-0' });
+    expect(stale.at(-1)).toEqual({ kind: 'graph-projection', id: 'failed-2498' });
+    expect(elapsedMs).toBeLessThan(1_000);
+  });
 });
