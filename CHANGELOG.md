@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.2
+
+- 优化常驻画像（`memory_profile_update`）与长期事件记忆（`memory_remember`）的系统协议与工具契约（#236）：将 `Memory writing` 重构为信息优先的分层机制说明，明确常驻画像每次会话自动注入（列出 `responsePreferences`、`standingInstructions` 等全部 12 个字段及其语义、整字段替换与清空契约），而 `memory_remember` 仅在相关情境经检索召回（限定特定话题/项目偏好等）；同步为 `memory_search_experiences` 与 `memory_get_blocks` 补齐 `batchId` / Evidence Gate 机制说明，并更新对应文档与回归单测。
+
 ## 0.4.1
 
 - 优化检索收口恢复流程并改为优雅降级防炸轮（#235）：在 `closing` 阶段直接把未结算批次快照（`batchId`、可用 `evidenceRefs` 与当前评估状态）与清晰收口路径提供给模型，同时保留检索工具；为未结算批次新增独立 `abandoned` 终态，放弃时不伪造回执、不修改已登记批次与采用统计且不阻塞下一轮；将 `agent/turn-stopping` 与 `system-prompt/assemble` 中全部 5 处主动 `throw` 改为 `degraded` 优雅收口并记录轻量无正文诊断，保留已有回复与宿主取消语义。

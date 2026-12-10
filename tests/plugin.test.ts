@@ -15,9 +15,43 @@ import { StrataGate } from '@diqier/stratagate'
 import { SqliteStorage } from '@diqier/stratagate/sqlite'
 import { describe, expect, it, vi, type MockInstance } from 'vitest'
 import * as plugin from '../src/index.js'
-import { AGENT_FEEDBACK_ENABLED } from '../src/tools.js'
+import { AGENT_FEEDBACK_ENABLED, registerMemoryTools } from '../src/tools.js'
+import { PROFILE_FIELDS } from '../packages/core/src/profile.js'
 
 describe('DSH plugin composition', () => {
+  it.each([[false, false], [false, true], [true, false], [true, true]])('renders exact memory-writing protocol for daily=%s agent=%s', (daily, agent) => {
+    const writing = plugin.memoryProtocol(daily, 3, true, true, agent).split('Memory writing:\n\n')[1]!.split('\n\nDaily notes:')[0]
+    expect(writing).toBe(`- Storage layers and tools:
+  - memory_profile_update: updates a Persistent Profile field automatically injected into every conversation without retrieval (names, languages, locations, responsePreferences, standingInstructions, userBackground, longTermGoals, persistentNotes).
+  - ${agent ? `memory_remember: stores a durable Event (one self-contained fact, decision, topic/project-specific preference, or correction) surfaced only via retrieval when relevant; omit speculation, secrets, credentials, and ${daily ? 'ongoing work progress' : 'transient task state'}.` : 'Active agent recording (memory_remember) is disabled.'}
+  - memory_update_event / memory_forget: edit, replace, or forget existing Events.${daily ? '\n  - memory_daily_write: records dated cross-workspace logs for ongoing work across sessions.' : ''}
+- Authorization boundary: updating Profile fields (memory_profile_update) or modifying, replacing, or forgetting existing memories (${agent ? 'memory_remember with replacement target IDs, ' : ''}memory_update_event, memory_forget) requires explicit user authorization (a direct user request or explicit confirmation of a proposed change)${agent ? '; do not use memory_remember to bypass Profile authorization' : ''}.
+- Profile fields (preferredLanguage, reasoningLanguage, defaultLocation, homeCity, currentCity, etc.) are independent and persist until updated or cleared. Each piece of information normally belongs in one layer; single-turn details need no durable storage.`)
+  })
+
+  it.each([false, true])('documents profile routing and retrieval receipts with daily=%s', async (daily) => {
+    const definitions = new Map<string, any>()
+    const ctx = { tools: { register: (tool: any) => { definitions.set(tool.name, tool); return () => definitions.delete(tool.name) } }, on: () => {} }
+    {
+      registerMemoryTools(ctx as never, { dailyNotesEnabled: daily, agentMemoryEnabled: true } as never)
+      const profile = definitions.get('memory_profile_update')!
+      expect(Object.keys(PROFILE_FIELDS)).toHaveLength(12)
+      for (const field of Object.keys(PROFILE_FIELDS)) expect(profile.description).toContain(field)
+      expect(profile.description).toContain('value 会整体替换该字段的当前值')
+      expect(profile.parameters)
+        .toMatchObject({ properties: { value: { description: '该字段的完整新值；会整体替换原值，传空字符串可清空。' } } })
+      const remember = definitions.get('memory_remember')!.description
+      expect(remember).toContain('每次会话自动注入的常驻画像字段')
+      expect(remember).toContain('由 memory_profile_update 维护')
+      expect(remember).toContain('仅本轮有效的临时状态无需持久化')
+      expect(remember.includes('正在推进的工作进展由 memory_daily_write 记录')).toBe(daily)
+      for (const name of ['memory_search_experiences', 'memory_get_blocks']) {
+        expect(definitions.get(name)!.description).toContain('batchId')
+        expect(definitions.get(name)!.description).toContain('Evidence Gate')
+      }
+    }
+  })
+
   it('rejects a missing host interface before database creation or legacy migration', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'stratagate-contract-preflight-'))
     try {
@@ -467,10 +501,12 @@ Memory use:
 
 Memory writing:
 
-- Choose by scope rather than the word "remember": memory_profile_update updates always-on global Profile fields; memory_remember records durable facts, decisions, preferences, or corrections surfaced when relevant; memory_update_event edits or replaces existing Events and memory_forget forgets an Event. Store each piece of information in one place by default, and skip transient single-turn details.
-- Authorization boundary: updating Profile fields (memory_profile_update) or modifying, replacing, or forgetting existing memories (memory_remember with replacement target IDs, memory_update_event, memory_forget) requires explicit user authorization (a direct user request or explicit user confirmation of a proposed change).
-- Profile fields (preferredLanguage, reasoningLanguage, defaultLocation, homeCity, currentCity, etc.) are independent and persist until updated or cleared; never copy or infer across independent fields, and do not use memory_remember to bypass Profile authorization.
-- Record one self-contained, grounded fact per memory_remember call; never record speculation, secrets, credentials, or transient task state.`
+- Storage layers and tools:
+  - memory_profile_update: updates a Persistent Profile field automatically injected into every conversation without retrieval (names, languages, locations, responsePreferences, standingInstructions, userBackground, longTermGoals, persistentNotes).
+  - memory_remember: stores a durable Event (one self-contained fact, decision, topic/project-specific preference, or correction) surfaced only via retrieval when relevant; omit speculation, secrets, credentials, and transient task state.
+  - memory_update_event / memory_forget: edit, replace, or forget existing Events.
+- Authorization boundary: updating Profile fields (memory_profile_update) or modifying, replacing, or forgetting existing memories (memory_remember with replacement target IDs, memory_update_event, memory_forget) requires explicit user authorization (a direct user request or explicit confirmation of a proposed change); do not use memory_remember to bypass Profile authorization.
+- Profile fields (preferredLanguage, reasoningLanguage, defaultLocation, homeCity, currentCity, etc.) are independent and persist until updated or cleared. Each piece of information normally belongs in one layer; single-turn details need no durable storage.`
       expect(memoryProtocol).toBe(expectedMemoryProtocol)
       for (const toolDetail of [
         'batchId', 'batch_id', 'evidenceRefs',
@@ -576,9 +612,9 @@ Memory writing:
       else expect(feedbackPrepare).toBeUndefined()
       expect(recordUse).toBeDefined()
       expect(remember).toBeDefined()
-      expect(remember!.description).toContain('主动保存一条适合在相关情境中召回的长期记忆')
+      expect(remember!.description).toContain('保存一条长期事件记忆（Event）')
       expect(remember!.description).toContain('user_authorized=true')
-      expect(remember!.description).toContain('同一信息默认只写一处')
+      expect(remember!.description).toContain('仅本轮有效的临时状态无需持久化')
       const remembered = await remember!.execute({
         content: '用户偏好 pnpm 作为包管理器。',
         title: '包管理器首选 pnpm',

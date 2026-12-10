@@ -27,7 +27,7 @@ function sessionOf(exec: ToolRunContext): Session {
 export function registerMemoryTools(ctx: Context, runtime: StrataGateRuntime): void {
   ctx.tools.register(defineTool({
     name: 'memory_search_experiences',
-    description: 'This tool is provided by the StrataGate plugin. 跨工作区查找故障排查方法、可复用经验及其来源，结果按工作区分组；先核对适用条件。',
+    description: 'This tool is provided by the StrataGate plugin. 跨工作区查找故障排查方法、可复用经验及其来源，结果按工作区分组；先核对适用条件。返回结果包含 batchId（evidenceRefs 为空），需按 Evidence Gate 评估并闭环。',
     parameters: { query: { type: 'string', required: true }, limit: { type: 'integer' }, offset: { type: 'integer' },
       scope: { type: 'string', enum: ['all', 'current'] as const }, workspace: { type: 'string', description: '工作区名称或 namespace。' } },
     output: jsonOutput,
@@ -36,17 +36,22 @@ export function registerMemoryTools(ctx: Context, runtime: StrataGateRuntime): v
 
   ctx.tools.register(defineTool({
     name: 'memory_profile_update',
-    description: `This tool is provided by the StrataGate plugin. 修改用户常驻画像中的一个固定字段（每次会话自动注入，无需检索）。
+    description: `This tool is provided by the StrataGate plugin. 更新用户常驻画像中的一个字段；画像内容会在每次会话自动注入上下文，无需检索。
 
-字段语义与独立性：
-- defaultLocation（未指定地点时的默认位置）、homeCity（稳定常驻城市）和 currentCity（当前所在城市，含出差/旅行的临时驻留，持久化直到修改或清空）彼此独立，不互相推断或覆盖；未指定地点的本地任务优先参考 currentCity，其次 defaultLocation。
-- preferredLanguage（最终回答语言）与 reasoningLanguage（可见思考语言，不影响隐藏推理）彼此独立。
-- 只需按情境检索的事实、决定、经历请用 memory_remember；仅本轮有效的要求不要写入。
+全部 12 个字段：
+- 回复与协作：responsePreferences（全局回复风格、语气、详略、表达习惯）、standingInstructions（每轮生效的常驻指令或约束）。
+- 称呼与背景：userPreferredName（用户称呼）、assistantPreferredName（助手称呼）、userBackground（个人/职业背景）、longTermGoals（长期目标）、persistentNotes（其他常驻信息）。
+- 语言与地点：
+  - preferredLanguage（最终回答语言）与 reasoningLanguage（可见思考语言，不影响隐藏推理）彼此独立。
+  - defaultLocation（未指定地点时的默认位置）、homeCity（稳定常驻城市）和 currentCity（当前所在城市，含出差/旅行的临时驻留，持久化直到修改或清空）彼此独立，不互相推断或覆盖；未指定地点的本地任务优先参考 currentCity，其次 defaultLocation。
 
-每次只修改一个已有字段。仅在用户明确要求修改，或你先说明字段与新值并获用户明确同意后才可调用。`,
+写入行为与边界：
+- 每次更新一个字段；value 会整体替换该字段的当前值（当前非空字段见已注入的 Persistent Profile），传空字符串可清空。
+- 只需按情境检索的事实、决定、经历请用 memory_remember（含特定话题/项目的偏好）；仅本轮有效的要求无需写入。
+- 仅在用户明确要求修改，或你先说明字段与新值并获用户明确同意后才可调用。`,
     parameters: {
       field: { type: 'string', required: true, enum: ['userPreferredName', 'assistantPreferredName', 'preferredLanguage', 'reasoningLanguage', 'defaultLocation', 'homeCity', 'currentCity', 'responsePreferences', 'standingInstructions', 'userBackground', 'longTermGoals', 'persistentNotes'] as const },
-      value: { type: 'string', required: true },
+      value: { type: 'string', required: true, description: '该字段的完整新值；会整体替换原值，传空字符串可清空。' },
     },
     output: jsonOutput,
     execute: async (args, exec) => {
@@ -200,7 +205,7 @@ export function registerMemoryTools(ctx: Context, runtime: StrataGateRuntime): v
 
   ctx.tools.register(defineTool({
     name: 'memory_get_blocks',
-    description: 'This tool is provided by the StrataGate plugin. Browse paginated conversation Blocks. Defaults to the current session; use scope=namespace for the current workspace, scope=all for grouped workspaces, or workspace to select one. Use memory_expand_block for source content.',
+    description: 'This tool is provided by the StrataGate plugin. Browse paginated conversation Blocks. Defaults to the current session; use scope=namespace for the current workspace, scope=all for grouped workspaces, or workspace to select one. Use memory_expand_block for source content. Returns evidence refs and batchId for Evidence Gate assessment.',
     parameters: {
       scope: { type: 'string', enum: ['session', 'namespace', 'all'] as const, description: 'Query range. Defaults to session.' },
       workspace: { type: 'string', description: '工作区名称或 namespace。' },
@@ -315,9 +320,9 @@ export function registerMemoryTools(ctx: Context, runtime: StrataGateRuntime): v
 
   const rememberToolDefinition = defineTool({
     name: 'memory_remember',
-    description: `This tool is provided by the StrataGate plugin. 主动保存一条适合在相关情境中召回的长期记忆（项目事实、决定、经历、纠正或特定情境偏好）。常驻画像字段请用 memory_profile_update；${runtime.dailyNotesEnabled ? '正在推进的工作进展请写入每日笔记（memory_daily_write）。' : '仅当前轮次有效的临时状态不要写入。'}
+    description: `This tool is provided by the StrataGate plugin. 保存一条长期事件记忆（Event），仅在相关情境被检索命中时召回（适合事实、决定、经历、纠正或特定话题/项目偏好）。每次会话自动注入的常驻画像字段（称呼、语言、地点、回复风格、常驻指令、背景目标等）由 memory_profile_update 维护；${runtime.dailyNotesEnabled ? '正在推进的工作进展由 memory_daily_write 记录；' : ''}仅本轮有效的临时状态无需持久化。
 
-每次用一句完整、可独立理解的话记录一个事实（保留必要的项目、时间与范围），不记推测、秘密或凭据。若本条记忆直接更正或替代既有记忆，传入 supersedesEventIds 并在获得用户明确授权后设置 user_authorized=true；同一信息默认只写一处。`,
+每条记录用一句完整、可独立理解的话描述一个事实（保留必要的项目、时间与范围），不记推测、秘密或凭据。若替代既有记忆，传入 supersedesEventIds 并在获得用户明确授权后设置 user_authorized=true。`,
     parameters: {
       content: { type: 'string', required: true, description: 'The fact to remember, stated as one self-contained sentence.' },
       title: { type: 'string', description: '简短标题（1–200 字符）。写清主体和主要变化或结论，细节放在 content。' },
