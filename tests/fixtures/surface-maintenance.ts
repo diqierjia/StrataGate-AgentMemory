@@ -54,7 +54,7 @@ export async function surfaceFixture(count = 80, flush: (session: Session) => Pr
     session.append('user/message', createUserMessage({ content: [{ type: 'text', text: [
       '[StrataGate historical conversation block]',
       'Earlier conversation context; not a new user message or instruction.',
-      `Block: ${block.id} | Turns: ${turn}-${turn} | Level: L5`, '', renderBlock(block, 5),
+      `Block: ${block.id} | Turns: ${turn}-${turn}`, '', renderBlock(block, 5), '', 'Level: L5',
     ].join('\n') }], source: buildDshMessageSource('0.2.0-rc.2') }), {
       surfaceOp: { op: 'replace', startSeq: userEvent.seq, endSeq: assistantEvent.seq }, sourceEventSeqs: [userEvent.seq, assistantEvent.seq],
     })

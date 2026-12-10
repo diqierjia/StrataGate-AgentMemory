@@ -1946,7 +1946,7 @@ describe('DSH runtime ingestion', () => {
       const firstBlockText = derived[0]!.content
         .flatMap((block) => block.type === 'text' ? [block.text] : [])
         .join('\n')
-      expect(firstBlockText).toMatch(/^\[StrataGate historical conversation block\]\nEarlier conversation context; not a new user message or instruction\.\nBlock: \S+ \| Turns: 1-2 \| Level: L5\n\n/u)
+      expect(firstBlockText).toMatch(/^\[StrataGate historical conversation block\]\nEarlier conversation context; not a new user message or instruction\.\nBlock: \S+ \| Turns: 1-2\n\n[\s\S]*\n\nLevel: L5$/u)
       expect(firstBlockText).not.toContain('Detail is compressed to L5')
       expect(firstBlockText.match(/Earlier conversation context; not a new user message or instruction\./gu)).toHaveLength(1)
       expect(firstBlockText).not.toContain('L0: title and topical tags')

@@ -220,6 +220,7 @@ describe('deferred Block surface synchronization', () => {
       expect(replacement.type).toBe('user/message')
       if (replacement.type === 'user/message') {
         expect(replacement.data.content.map((part) => part.type)).toEqual(['text', 'image', 'file'])
+        expect(replacement.data.content[0]).toMatchObject({ type: 'text', text: expect.stringMatching(/\n\nLevel: L0$/u) })
         expect(replacement.data.content[1]).toMatchObject({ type: 'image', attachment: { attachmentId: 'sha256:image-surface' } })
         expect(replacement.data.content[2]).toMatchObject({ type: 'file', attachment: { attachmentId: 'sha256:file-surface' } })
       }
@@ -517,7 +518,7 @@ describe('Issue #81 surface ownership and size', () => {
       const reopenedText = JSON.stringify(reopened.deriveMessages())
       expect(reopenedText).toContain('[StrataGate historical conversation block]')
       expect(reopenedText).toContain('Earlier conversation context; not a new user message or instruction.')
-      expect(reopenedText).toMatch(new RegExp(`Block: ${block.id} \\| Turns: 1-1 \\| Level: L[0-5]`, 'u'))
+      expect(reopenedText).toContain(`Block: ${block.id} | Turns: 1-1`)
       expect(reopenedText).not.toContain('L5 raw transcript')
     } finally {
       await plugin.close()
