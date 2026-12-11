@@ -1019,7 +1019,10 @@ export class StrataGate {
   }
 
   async settleStaleFailedJobs(): Promise<number> {
-    const stale = staleFailedJobs(this.exportSnapshot());
+    const stale = staleFailedJobs({
+      ...this.snapshotView(false),
+      memoryTopicState: this.topicDirectory.snapshot(this.listAllEvents()),
+    });
     return stale.length ? this.dismissFailedJobs(stale) : 0;
   }
 
