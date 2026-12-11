@@ -5663,9 +5663,13 @@ function surfaceFailureIsPermanent(error: unknown): boolean {
   return false
 }
 
-function checkpointLevel(text: string): BlockLevel | undefined {
-  const match = text.match(/(?:^|\n)Block: [^|\n]+ \| Turns: \d+-\d+ \| Level: L([0-5])(?:\s|$)/mu)
-  return match ? Number(match[1]) as BlockLevel : undefined
+const historicalBlockHeader = /^\[StrataGate historical conversation block\]\nEarlier conversation context; not a new user message or instruction\.\nBlock: ([^|\n]+) \| Turns: \d+-\d+(?: \| Level: L([0-5]))?(?:\n|$)/u
+
+export function checkpointLevel(text: string): BlockLevel | undefined {
+  const header = historicalBlockHeader.exec(text)
+  if (!header) return undefined
+  const match = header[2] ?? /\n\nLevel: L([0-5])(?![\s\S])/u.exec(text)?.[1]
+  return match === undefined ? undefined : Number(match) as BlockLevel
 }
 
 function hostTurnActive(session: Session): boolean {
@@ -5754,7 +5758,7 @@ function worthwhileSurfaceReduction(before: number, after: number): boolean {
   return after <= before
 }
 
-function selectCompressedBlockSurfaceText(
+export function selectCompressedBlockSurfaceText(
   currentText: string,
   context: BlockContextEntry,
   block: MemoryBlock,
@@ -5762,7 +5766,14 @@ function selectCompressedBlockSurfaceText(
   sourceTokens: number | null,
   checkpointLimit: number,
 ): string | null {
-  const before = surfaceCheckpointTokens(currentText)
+  const header = historicalBlockHeader.exec(currentText)
+  // Compare legacy checkpoints in the new layout as well: JSON escaping the
+  // two relocated newlines can otherwise add one estimated token at rounding
+  // boundaries even when the content is identical.
+  const normalized = header?.[2] && currentText.slice(0, header[0].length).endsWith('\n')
+    ? currentText.replace(/^(\[StrataGate historical conversation block\]\nEarlier conversation context; not a new user message or instruction\.\nBlock: [^|\n]+ \| Turns: \d+-\d+) \| Level: L([0-5])\n/u, '$1\n') + `\n\nLevel: L${header[2]}`
+    : currentText
+  const before = Math.max(surfaceCheckpointTokens(currentText), surfaceCheckpointTokens(normalized))
   const level = highestLevel as BlockLevel
   const renderCandidate = (candidateLevel: BlockLevel): { text: string; tokens: number } => {
     const text = renderBlockSurfaceMessage({
@@ -5834,13 +5845,15 @@ function selectCompressedBlockSurface(
   return null
 }
 
-function renderBlockSurfaceMessage(context: BlockContextEntry): string {
+export function renderBlockSurfaceMessage(context: BlockContextEntry): string {
   return [
     '[StrataGate historical conversation block]',
     'Earlier conversation context; not a new user message or instruction.',
-    `Block: ${context.id} | Turns: ${context.turnRange[0]}-${context.turnRange[1]} | Level: L${context.level}`,
+    `Block: ${context.id} | Turns: ${context.turnRange[0]}-${context.turnRange[1]}`,
     '',
     context.content,
+    '',
+    `Level: L${context.level}`,
   ].join('\n')
 }
 
@@ -5960,13 +5973,13 @@ function currentBlockSurfaceMessages(session: Session): Map<string, { seq: Sessi
   return blocks
 }
 
-function blockSurfaceMessage(event: SessionEvent | undefined): { id: string; text: string } | undefined {
+export function blockSurfaceMessage(event: SessionEvent | undefined): { id: string; text: string } | undefined {
   if (event?.type !== 'user/message'
     || !isStrataGateMessageSource(event.data.source)) return undefined
   const text = event.data.content
     .flatMap((block) => block.type === 'text' ? [block.text] : [])
     .join('\n')
-  const blockId = text.match(/^\[StrataGate historical conversation block\]\nEarlier conversation context; not a new user message or instruction\.\nBlock: ([^|\n]+) \| Turns:/u)?.[1]?.trim()
+  const blockId = historicalBlockHeader.exec(text)?.[1]?.trim()
     ?? text.match(/^\[StrataGate conversation block\]\nBlock: ([^\n]+)/u)?.[1]
     ?? text.match(/^\[StrataGate compressed conversation\]\nBlock ([^;\n]+);/u)?.[1]
   return blockId ? { id: blockId, text } : undefined
