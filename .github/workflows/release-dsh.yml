@@ -159,15 +159,24 @@ jobs:
           npm audit --omit=dev --audit-level=high
       - name: Publish exact package artifact
         run: npm publish "stratagate-dsh-${VERSION}.tgz" --provenance --access public
+      - name: Build Chinese release notes
+        shell: bash
+        run: |
+          rm -f "$RUNNER_TEMP/release-notes.md"
+          node scripts/build-release-notes.mjs --version "$VERSION" --tag "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --output "$RUNNER_TEMP/release-notes.md" || { rm -f "$RUNNER_TEMP/release-notes.md"; echo "::warning::Release notes generation failed; GitHub will generate notes"; }
       - name: Create GitHub release from pushed tag
         if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$RELEASE_TAG" "stratagate-dsh-${VERSION}.tgz" stratagate-dsh.tgz "$SOURCE_ASSET" --verify-tag --generate-notes --title "StrataGate DSH $VERSION"
+          notes=(--generate-notes)
+          if [ -s "$RUNNER_TEMP/release-notes.md" ]; then notes=(--notes-file "$RUNNER_TEMP/release-notes.md"); fi
+          gh release create "$RELEASE_TAG" "stratagate-dsh-${VERSION}.tgz" stratagate-dsh.tgz "$SOURCE_ASSET" --verify-tag "${notes[@]}" --title "StrataGate DSH $VERSION"
       - name: Create GitHub release and tag from main
         if: github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$RELEASE_TAG" "stratagate-dsh-${VERSION}.tgz" stratagate-dsh.tgz "$SOURCE_ASSET" --target "$GITHUB_SHA" --generate-notes --title "StrataGate DSH $VERSION"
+          notes=(--generate-notes)
+          if [ -s "$RUNNER_TEMP/release-notes.md" ]; then notes=(--notes-file "$RUNNER_TEMP/release-notes.md"); fi
+          gh release create "$RELEASE_TAG" "stratagate-dsh-${VERSION}.tgz" stratagate-dsh.tgz "$SOURCE_ASSET" --target "$GITHUB_SHA" "${notes[@]}" --title "StrataGate DSH $VERSION"
