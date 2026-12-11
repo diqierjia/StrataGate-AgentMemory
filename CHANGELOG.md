@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.3
+
+- 优化历史对话 Block 检查点排版以保护降级场景的 KV Cache 连续前缀（#237）：将不可变的 `Block: <id> | Turns: <起>-<止>` 保留在块头便于模型直接识别 Block ID，将降级时变化的可变字段 `Level: L<n>` 移至正文末尾单独一行，确保正文不变仅层级降级（如 L2→L1、L4→L3、L5→L4 回退）时正文及此前全部前缀逐字节一致；同步加强 `blockSurfaceMessage` 与 `checkpointLevel` 锚定解析以防止正文伪造内容干扰、向后兼容历史旧头部检查点，并在旧→新迁移时消除 JSON 换行转义导致的取整边界 `+1 token` 误阻断。
+
 ## 0.4.2
 
 - 优化常驻画像（`memory_profile_update`）与长期事件记忆（`memory_remember`）的系统协议与工具契约（#236）：将 `Memory writing` 重构为信息优先的分层机制说明，明确常驻画像每次会话自动注入（列出 `responsePreferences`、`standingInstructions` 等全部 12 个字段及其语义、整字段替换与清空契约），而 `memory_remember` 仅在相关情境经检索召回（限定特定话题/项目偏好等）；同步为 `memory_search_experiences` 与 `memory_get_blocks` 补齐 `batchId` / Evidence Gate 机制说明，并更新对应文档与回归单测。
