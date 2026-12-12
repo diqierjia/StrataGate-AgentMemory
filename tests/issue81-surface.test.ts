@@ -6,10 +6,18 @@ import { Session, type SessionSeq } from '@deepseek-ai/dsh-session'
 import { createSessionFormatCatalogWithChildren, sessionFormatCatalog } from '@deepseek-ai/dsh-session-format-catalog'
 import { releasedV3SessionFormatCodec } from '@deepseek-ai/dsh-session-format-v3-to-v4'
 import { StrataGate, estimateTokens, renderBlock, type BlockContextEntry, type MemoryBlock } from '@diqier/stratagate'
+import { SqliteStorage } from '@diqier/stratagate/sqlite'
 import { describe, expect, it, vi } from 'vitest'
+import { Context } from '@deepseek-ai/cordis'
+import AgentDefaultModelConfig from '@deepseek-ai/dsh-agent-default-model'
+import type { Agent } from '@deepseek-ai/dsh-agent'
+import LlmRuntime from '@deepseek-ai/dsh-llm'
+import SystemPrompt, { renderPrompt, renderContextSnapshot } from '@deepseek-ai/dsh-system-prompt'
+import ToolRuntime from '@deepseek-ai/dsh-tools'
+import * as pluginEntry from '../src/index.js'
 import type { DshModelBridge } from '../src/llm.js'
 import { buildDshMessageSource } from '../src/dsh-compatibility.js'
-import { StrataGateRuntime } from '../src/runtime.js'
+import { blockSurfaceMessage, StrataGateRuntime } from '../src/runtime.js'
 
 const models = {
   run: async <T>(_session: Session, operation: () => Promise<T>): Promise<T> => operation(),
@@ -124,6 +132,252 @@ async function queuedSurfaceFixture(flush = vi.fn(async (_session: Session) => {
   return { plugin, memory, session, block, namespace, internals, key, sync, queue, flush, dispose, user, database }
 }
 
+describe('native sealed surface', () => {
+  it('keeps the assembled system prompt and context snapshot byte identical across sealing', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'stratagate-full-prompt-seal-'))
+    const original = Session.create('full-prompt-seal' as never)
+    for (let turn = 1; turn <= 6; turn++) appendTurn(original, `question ${turn}`, `answer ${turn}`, undefined, turn)
+    const sessions = [original, Session.create(original.id, original.snapshotEvents(), original.header)]
+    const contexts = [new Context(), new Context()]
+    const captured = vi.spyOn(StrataGateRuntime.prototype, 'acceptEvent')
+    try {
+      const seed = StrataGate.inMemory({ blockTurnSize: 1 })
+      await seed.appendTurn({ user: '历史架构', assistant: '采用分层记忆', threadId: 'history' }, { deferDerivation: true })
+      const history = seed.listBlocks()[0]!
+      await seed.addEvent({ id: 'prompt-event', title: '架构决策', summary: '采用分层记忆。', sourceBlockId: history.id, sourceMessageIds: [history.l5Raw[0]!.id] })
+      const projection = (await seed.claimNextTopicProjection())!
+      await seed.completeTopicProjection(projection.jobId, { topics: [{ title: '系统设计', description: '架构记录', sourceEventIds: ['prompt-event'], overview: [], sections: [{ title: '架构', sourceEventIds: ['prompt-event'] }] }] })
+      for (let index = 0; index < 2; index++) {
+        const storage = new SqliteStorage({ filename: join(directory, `${index}.db`) })
+        try { await storage.save('dsh:session:full-prompt-seal', seed.exportSnapshot(), 0) } finally { await storage.close() }
+      }
+      await seed.close()
+      const assemblies = []
+      for (let index = 0; index < 2; index++) {
+        const ctx = contexts[index]!
+        const session = sessions[index]!
+        await ctx.plugin(LlmRuntime)
+        await ctx.plugin(SystemPrompt, {})
+        await ctx.plugin(ToolRuntime, { mode: 'native' })
+        await ctx.plugin(AgentDefaultModelConfig, { provider: 'test', model: 'test' })
+        await ctx.plugin(pluginEntry, { database: join(directory, `${index}.db`), namespaceMode: 'session', blockTurnSize: index ? 6 : 7, dailyNotesEnabled: true })
+        for (const event of session.snapshotEvents()) ctx.emit('session/event', session, event)
+        const runtime = captured.mock.instances.at(-1) as unknown as StrataGateRuntime
+        await runtime.flush()
+        const memory = await (runtime as unknown as { space(session: Session): Promise<StrataGate> }).space(session)
+        expect(memory.listOpenTail(String(session.id))).toHaveLength(index ? 0 : 12)
+        const agent = { session } as Agent
+        const execute = (name: string, args: object) => ctx.tools.get(name)!.execute(args as never, { agent, callId: 'seed' } as never)
+        await execute('memory_profile_update', { field: 'preferredLanguage', value: '中文' })
+        if (index === 0) await execute('memory_daily_write', { date: '2026-10-28', title: '进度', content: '测试记录' })
+        const assembly = await ctx.systemPrompt.assemble({ agent })
+        expect(assembly.sections.some(section => section.name === 'tool:stratagate-memory')).toBe(true)
+        for (const name of ['stratagate:persistent-profile', 'stratagate:memory-directory', 'stratagate:auto-memory', 'stratagate:daily-notes']) {
+          expect(assembly.contexts.map(context => context.name)).toContain(name)
+        }
+        assemblies.push(assembly)
+      }
+      expect(blockSurfaceMessage(sessions[1]!.eventAt(sessions[1]!.surface.nodes.at(-1)!))?.kind).toBe('tail-marker')
+      expect(Buffer.from(renderPrompt(assemblies[0]!))).toEqual(Buffer.from(renderPrompt(assemblies[1]!)))
+      expect(Buffer.from(renderContextSnapshot(assemblies[0]!))).toEqual(Buffer.from(renderContextSnapshot(assemblies[1]!)))
+    } finally {
+      captured.mockRestore()
+      for (const ctx of contexts) await ctx.fiber.dispose()
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+
+  it('preserves the exact six-turn message prefix when sealing', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'stratagate-six-turns-'))
+    const session = Session.create('six-turns' as never)
+    for (let turn = 1; turn <= 6; turn++) {
+      if (turn !== 2) { appendTurn(session, `request ${turn}`, `answer ${turn}`, turn === 3 ? 'tool evidence' : undefined, turn); continue }
+      session.append('turn/start', { turn })
+      session.append('user/message', createUserMessage({ content: [
+        { type: 'text', text: 'request 2 with attachments' },
+        { type: 'image', attachment: { attachmentId: 'sha256:test-image' as never, mediaType: 'image/png', bytes: 128, width: 32, height: 32 } },
+        { type: 'file', attachment: { attachmentId: 'sha256:test-file' as never, name: 'notes.pdf', bytes: 456 } },
+      ], source: { kind: 'user' } }), { surfaceOp: 'append' })
+      session.append('user/message', createUserMessage({ content: [{ type: 'text', text: 'additional user message' }], source: { kind: 'user' } }), { surfaceOp: 'append' })
+      session.append('assistant/message', { turn, step: 1, message: createAssistantMessage({
+        content: [{ type: 'reasoning', text: 'private reasoning' }, { type: 'text', text: 'answer 2' }],
+        source: { provider: 'test', model: 'test' },
+      }), stream: [] }, { surfaceOp: 'append' })
+      session.append('turn/end', { turn, reason: { kind: 'completed' } })
+    }
+    const before = structuredClone(session.deriveMessages())
+    const plugin = new StrataGateRuntime({
+      database: join(directory, 'memory.db'), namespaceMode: 'session', namespacePrefix: 'dsh', globalNamespace: 'global',
+      blockTurnSize: 6, blockDecayLambda: 0.3, ingestSubagents: false, maxOutputTokens: 2048,
+    }, models, undefined, async () => {})
+    try {
+      for (const event of session.snapshotEvents()) plugin.acceptEvent(session, event)
+      await plugin.flush()
+      const after = session.deriveMessages()
+      expect(after.slice(0, before.length)).toEqual(before)
+      expect(Buffer.from(JSON.stringify(after.slice(0, before.length)))).toEqual(Buffer.from(JSON.stringify(before)))
+      expect(after).toHaveLength(before.length + 1)
+      const marker = blockSurfaceMessage(session.eventAt(session.surface.nodes.at(-1)!))
+      expect(marker).toMatchObject({ kind: 'tail-marker' })
+      expect(marker?.text).toContain('Turns: 1-6\nLevel: L5')
+    } finally { await plugin.close(); await rm(directory, { recursive: true, force: true }) }
+  })
+
+  it('keeps automatic recall query and injected context stable across sealing', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'stratagate-seal-recall-'))
+    const before = Session.create('seal-recall' as never)
+    for (let turn = 1; turn <= 6; turn++) appendTurn(before, `question ${turn}`, `answer ${turn}`, undefined, turn)
+    const after = Session.create(before.id, before.snapshotEvents(), before.header)
+    const makeRuntime = (name: string, blockTurnSize: number) => new StrataGateRuntime({
+      database: join(directory, name), namespaceMode: 'session', namespacePrefix: 'dsh', globalNamespace: 'global',
+      blockTurnSize, blockDecayLambda: 0.3, ingestSubagents: false, maxOutputTokens: 2048,
+    }, models, undefined, async () => {})
+    const unsealed = makeRuntime('unsealed.db', 7)
+    const sealed = makeRuntime('sealed.db', 6)
+    try {
+      for (const event of before.snapshotEvents()) unsealed.acceptEvent(before, event)
+      for (const event of after.snapshotEvents()) sealed.acceptEvent(after, event)
+      await unsealed.flush()
+      await sealed.flush()
+      const memoryBefore = await (unsealed as unknown as { space(session: Session): Promise<StrataGate> }).space(before)
+      const memoryAfter = await (sealed as unknown as { space(session: Session): Promise<StrataGate> }).space(after)
+      const queryBefore = vi.spyOn(memoryBefore, 'searchEvents')
+      const queryAfter = vi.spyOn(memoryAfter, 'searchEvents')
+      const contextBefore = await unsealed.buildAutoContext(before)
+      const contextAfter = await sealed.buildAutoContext(after)
+      expect(queryBefore.mock.calls[0]?.[0]).toBe(queryAfter.mock.calls[0]?.[0])
+      expect(queryAfter.mock.calls[0]?.[0]).toContain('question 5')
+      expect(queryAfter.mock.calls[0]?.[0]).toContain('question 6')
+      expect(contextAfter).toBe(contextBefore)
+    } finally {
+      await unsealed.close(); await sealed.close(); await rm(directory, { recursive: true, force: true })
+    }
+  })
+
+  it('appends a marker after the unchanged native messages as soon as the block is sealed', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'stratagate-native-seal-'))
+    const session = Session.create('native-seal' as never)
+    appendTurn(session, 'original user', 'original answer', 'tool evidence')
+    const before = session.deriveMessages()
+    const plugin = runtime(join(directory, 'memory.db'))
+    try {
+      for (const event of session.snapshotEvents()) plugin.acceptEvent(session, event)
+      await plugin.flush()
+      const after = session.deriveMessages()
+      expect(after.slice(0, before.length)).toEqual(before)
+      expect(JSON.stringify(after.slice(0, before.length))).toBe(JSON.stringify(before))
+      expect(after).toHaveLength(before.length + 1)
+      const marker = blockSurfaceMessage(session.eventAt(session.surface.nodes.at(-1)!))
+      expect(marker?.kind).toBe('tail-marker')
+      expect(marker?.text).toContain('Turns: 1-1\nLevel: L5')
+    } finally { await plugin.close(); await rm(directory, { recursive: true, force: true }) }
+  })
+
+  it('replaces the native range and its marker together for a manual L3 selection', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'stratagate-native-select-'))
+    const session = Session.create('native-select' as never)
+    appendTurn(session, 'native user '.repeat(100), 'native answer '.repeat(100))
+    const plugin = runtime(join(directory, 'memory.db'))
+    try {
+      for (const event of session.snapshotEvents()) plugin.acceptEvent(session, event)
+      await plugin.flush()
+      const namespace = plugin.namespaceFor(session)
+      await vi.waitFor(async () => expect((await plugin.adminSnapshot(namespace))?.blocks[0]?.processingStatus).toBe('ready'))
+      const block = (await plugin.adminSnapshot(namespace))!.blocks[0]!
+      const original = session.deriveMessages()
+      expect(blockSurfaceMessage(session.eventAt(session.surface.nodes.at(-1)!))?.kind).toBe('tail-marker')
+      await plugin.adminExpandBlock(namespace, block.id, 'L5')
+      expect(session.deriveMessages()).toEqual(original)
+      await plugin.adminExpandBlock(namespace, block.id, 'L3')
+      expect(session.deriveMessages()).toHaveLength(1)
+      const checkpoint = blockSurfaceMessage(session.eventAt(session.surface.nodes[0]!))
+      expect(checkpoint?.kind).toBe('checkpoint')
+      expect(checkpoint?.text).toContain(`Block: ${block.id} | Turns: 1-1\nLevel: L3`)
+      await plugin.adminExpandBlock(namespace, block.id, 'L5')
+      expect(blockSurfaceMessage(session.eventAt(session.surface.nodes[0]!))?.text).toContain('native user')
+    } finally { await plugin.close(); await rm(directory, { recursive: true, force: true }) }
+  })
+
+  it('decays the first native block as one range after newer blocks are sealed', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'stratagate-native-decay-'))
+    const session = Session.create('native-decay' as never)
+    const plugin = runtime(join(directory, 'memory.db'))
+    try {
+      for (let turn = 1; turn <= 3; turn++) {
+        const start = session.snapshotEvents().length
+        appendTurn(session, `request ${turn} `.repeat(100), `answer ${turn} `.repeat(100), undefined, turn)
+        for (const event of session.snapshotEvents().slice(start)) plugin.acceptEvent(session, event)
+        await plugin.flush()
+      }
+      const namespace = plugin.namespaceFor(session)
+      await vi.waitFor(async () => {
+        const snapshot = await plugin.adminSnapshot(namespace)
+        expect(snapshot?.blocks).toHaveLength(3)
+        expect(snapshot?.blocks.every(block => block.processingStatus === 'ready')).toBe(true)
+      })
+      const first = (await plugin.adminSnapshot(namespace))!.blocks[0]!
+      await vi.waitFor(() => {
+        const node = session.surface.nodes.map(seq => blockSurfaceMessage(session.eventAt(seq))).find(item => item?.id === first.id)
+        expect(node?.kind).toBe('checkpoint')
+        expect(node?.text).toContain(`Block: ${first.id} | Turns: 1-1\nLevel: L4`)
+      }, { timeout: 5000 })
+      expect(session.surface.nodes.map(seq => blockSurfaceMessage(session.eventAt(seq))).filter(item => item?.id === first.id)).toHaveLength(1)
+    } finally { await plugin.close(); await rm(directory, { recursive: true, force: true }) }
+  })
+
+  it('naturally decays a native L5 through every level without leaving its marker', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'stratagate-native-decay-chain-'))
+    const session = Session.create('native-decay-chain' as never)
+    const bridge = { ...models, summarizer: async () => ({
+      l0Title: 'work', l0Tags: [], l1Summary: 'A detailed summary of the saved work and its outcome. '.repeat(8),
+      l2Keypoints: ['A detailed summary of the saved work and its outcome. '.repeat(20)], shouldExtract: false,
+    }) } as unknown as DshModelBridge
+    const plugin = runtime(join(directory, 'memory.db'), bridge)
+    try {
+      const seen: number[] = []
+      let firstId = ''
+      for (let turn = 1; turn <= 11; turn++) {
+        const start = session.snapshotEvents().length
+        appendTurn(session, `request ${turn} `.repeat(100), `answer ${turn} `.repeat(100), undefined, turn)
+        for (const event of session.snapshotEvents().slice(start)) plugin.acceptEvent(session, event)
+        await plugin.flush()
+        const namespace = plugin.namespaceFor(session)
+        await vi.waitFor(async () => {
+          const blocks = (await plugin.adminSnapshot(namespace))!.blocks
+          expect(blocks).toHaveLength(turn)
+          expect(blocks.every(block => block.processingStatus === 'ready')).toBe(true)
+        })
+        const memory = await (plugin as unknown as { space(session: Session): Promise<StrataGate> }).space(session)
+        firstId ||= memory.listBlocks()[0]!.id
+        const context = memory.getBlockContext(String(session.id), new Set([firstId]))[0]!
+        await (plugin as unknown as { syncDecayedBlockSurface(session: Session, memory: StrataGate, contexts: BlockContextEntry[]): Promise<boolean> }).syncDecayedBlockSurface(session, memory, [context])
+        const nodes = session.surface.nodes.map(seq => blockSurfaceMessage(session.eventAt(seq))).filter(node => node?.id === firstId)
+        expect(nodes).toHaveLength(1)
+        expect(nodes[0]!.kind).toBe(context.level === 5 ? 'tail-marker' : 'checkpoint')
+        expect(nodes[0]!.text).toMatch(new RegExp(`\\nLevel: L${context.level}$`))
+        if (seen.at(-1) !== context.level) seen.push(context.level)
+      }
+      expect(seen).toEqual([5, 4, 3, 2, 1, 0])
+    } finally { await plugin.close(); await rm(directory, { recursive: true, force: true }) }
+  })
+
+  it('does not append a marker behind a later turn', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'stratagate-native-race-'))
+    const session = Session.create('native-race' as never)
+    appendTurn(session, 'first user', 'first answer')
+    const firstEvents = session.snapshotEvents()
+    appendTurn(session, 'second user', 'second answer', undefined, 2)
+    const before = session.deriveMessages()
+    const plugin = runtime(join(directory, 'memory.db'))
+    try {
+      for (const event of firstEvents) plugin.acceptEvent(session, event)
+      await plugin.flush()
+      expect(session.deriveMessages()).toEqual(before)
+      expect(session.surface.nodes.map(seq => blockSurfaceMessage(session.eventAt(seq))).filter(Boolean)).toEqual([])
+    } finally { await plugin.close(); await rm(directory, { recursive: true, force: true }) }
+  })
+})
+
 describe('deferred Block surface synchronization', () => {
   it.each([0, 1, 2] as const)('replaces an existing L%s checkpoint with a larger L5 for a queued user expansion, without duplication', async (initialLevel) => {
     const f = await queuedSurfaceFixture(undefined, initialLevel)
@@ -220,7 +474,7 @@ describe('deferred Block surface synchronization', () => {
       expect(replacement.type).toBe('user/message')
       if (replacement.type === 'user/message') {
         expect(replacement.data.content.map((part) => part.type)).toEqual(['text', 'image', 'file'])
-        expect(replacement.data.content[0]).toMatchObject({ type: 'text', text: expect.stringMatching(/\n\nLevel: L0$/u) })
+        expect(replacement.data.content[0]).toMatchObject({ type: 'text', text: expect.stringMatching(/\nLevel: L0$/u) })
         expect(replacement.data.content[1]).toMatchObject({ type: 'image', attachment: { attachmentId: 'sha256:image-surface' } })
         expect(replacement.data.content[2]).toMatchObject({ type: 'file', attachment: { attachmentId: 'sha256:file-surface' } })
       }
@@ -338,8 +592,7 @@ describe('deferred Block surface synchronization', () => {
       await f.plugin.adminExpandBlock(f.namespace, f.block.id, 'L5')
       await f.internals.syncPendingRetrySurface(rawSession, f.memory)
       expect(f.internals.pendingSurfaceSync.has(f.key)).toBe(false)
-      expect(rawSession.deriveMessages()).toHaveLength(1)
-      expect(JSON.stringify(rawSession.deriveMessages())).toContain('Level: L5')
+      expect(rawSession.deriveMessages()).toHaveLength(2)
       expect(JSON.stringify(rawSession.deriveMessages())).toContain(f.user)
     } finally { await f.dispose() }
   })
@@ -500,7 +753,7 @@ describe('Issue #81 surface ownership and size', () => {
     try {
       await memory.appendTurn({ user, assistant: 'The answer to that detail. '.repeat(100), threadId: String(session.id), createdAt: turnEndAt(session) })
       const block = memory.listBlocks()[0]!
-      expect(await replace(plugin, memory, session, block, memory.getBlockContext(String(session.id))[0]!)).toBe(true)
+      expect(await replace(plugin, memory, session, block, { ...memory.getBlockContext(String(session.id))[0]!, level: 0, content: renderBlock(block, 0) })).toBe(true)
       expect(session.deriveMessages()[0]?.source).toMatchObject({ kind: 'plugin:stratagate-memory' })
 
       const rows = [
@@ -687,9 +940,8 @@ describe('Issue #81 surface ownership and size', () => {
       }, { surfaceOp: { op: 'replace', startSeq: toolSeq, endSeq: toolSeq }, sourceEventSeqs: [toolSeq] })
       const before = estimateTokens(JSON.stringify(session.deriveMessages()))
       expect(await replace(plugin, memory, session, block, context)).toBe(true)
-      const checkpoint = session.eventAt(session.surface.nodes[0]!)!
-      expect(checkpoint.sourceEventSeqs).toContain(pruned.seq)
-      expect(session.deriveMessages()).toHaveLength(1)
+      expect(session.surface.nodes).toContain(pruned.seq)
+      expect(session.deriveMessages()).toHaveLength(3)
       const after = estimateTokens(JSON.stringify(session.deriveMessages()))
       expect(after).toBeLessThanOrEqual(before)
       expect(JSON.stringify(session.deriveMessages())).not.toContain(largeResult)
@@ -913,15 +1165,11 @@ describe('Issue #81 surface ownership and size', () => {
       append('compaction/end', { compactionId: 'failed-compact', turn: null, error: 'summarization failed' })
       plugin.acceptEvent(session, session.eventAt((session.seq - 1) as SessionSeq)!)
       await plugin.buildAutoContext(session)
-      await vi.waitFor(() => expect(session.deriveMessages()).toHaveLength(1))
       const after = JSON.stringify(session.deriveMessages())
-      expect(session.deriveMessages()).toHaveLength(1)
-      expect(after).toContain('[StrataGate historical conversation block]')
+      expect(session.deriveMessages()).toHaveLength(3)
       expect(after).not.toContain(fullResult)
-      expect(after).toContain('Level: L4')
       expect(estimateTokens(after)).toBeLessThanOrEqual(prunedTokens)
-      const checkpoint = session.eventAt(session.surface.nodes[0]!)!
-      expect(checkpoint.sourceEventSeqs).toContain(pruned.seq)
+      expect(session.surface.nodes).toContain(pruned.seq)
       const surfaceAfterRetry = [...session.surface.nodes]
       await plugin.buildAutoContext(session)
       expect(session.surface.nodes).toEqual(surfaceAfterRetry)
@@ -953,8 +1201,8 @@ describe('Issue #81 surface ownership and size', () => {
       await memory.appendTurn({ user: 'hi', assistant: 'done', threadId: String(session.id), createdAt: turnEndAt(session) })
       const before = [...session.surface.nodes]
       expect(await replace(plugin, memory, session, memory.listBlocks()[0]!, memory.getBlockContext(String(session.id))[0]!)).toBe(true)
-      expect(session.surface.nodes).not.toEqual(before)
-      expect(JSON.stringify(session.deriveMessages())).toContain('Level: L5')
+      expect(session.surface.nodes).toEqual(before)
+      expect(session.deriveMessages()[0]?.source.kind).toBe('user')
       expect(memory.listBlocks()[0]?.processingStatus).toBe('ready')
     } finally {
       await plugin.close()

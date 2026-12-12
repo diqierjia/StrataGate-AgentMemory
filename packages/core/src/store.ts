@@ -3674,7 +3674,7 @@ export class StrataGate {
         if (!Number.isInteger(level) || level < 0 || level > 5) throw new TypeError(`Invalid block surface level: ${level}`);
         const block = byId.get(id);
         if (!block) throw new Error(`Unknown block: ${id}`);
-        if (block.processingStatus !== 'ready') throw new Error(`Block ${id} is not ready for surface tracking`);
+        if (block.processingStatus !== 'ready' && level !== 5) throw new Error(`Block ${id} is not ready for surface tracking`);
         if (block.surfaceCurrentLevel !== level) changed.push({ block, level });
       }
       if (changed.length === 0) return 0;

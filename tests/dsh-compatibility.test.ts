@@ -226,6 +226,8 @@ describe('DSH runtime compatibility', () => {
 
   it('uses the producer-owned source kind from DSH 0.1.7 onward', () => {
     expect(buildDshMessageSource('0.1.6-alpha.1')).toEqual({ kind: 'plugin', plugin: 'stratagate-memory' })
+    expect(buildDshMessageSource('0.1.2-rc.1', 'snapshot')).toEqual({ kind: 'plugin', plugin: 'stratagate-memory', form: 'snapshot' })
+    expect(buildDshMessageSource('0.2.2-rc.1', 'snapshot')).toEqual({ kind: 'plugin:stratagate-memory', form: 'snapshot' })
     expect(buildDshMessageSource('0.1.7-rc.1')).toEqual({ kind: 'plugin:stratagate-memory' })
     expect(buildDshMessageSource('0.1.7-rc.2')).toEqual({ kind: 'plugin:stratagate-memory' })
     expect(buildDshMessageSource('0.1.7-rc.3')).toEqual({ kind: 'plugin:stratagate-memory' })

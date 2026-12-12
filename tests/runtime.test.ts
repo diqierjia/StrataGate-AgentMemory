@@ -1934,24 +1934,17 @@ describe('DSH runtime ingestion', () => {
       await runtime.flush()
 
       await vi.waitFor(() => {
-        expect(activeSession.deriveMessages()).toHaveLength(1)
+        expect(activeSession.deriveMessages()).toHaveLength(5)
       })
 
       let derived = activeSession.deriveMessages()
-      expect(derived).toHaveLength(1)
-      expect(derived[0]).toMatchObject({
-        role: 'user',
-        source: { kind: 'plugin:stratagate-memory' },
-      })
-      const firstBlockText = derived[0]!.content
+      expect(derived).toHaveLength(5)
+      expect(derived[0]).toMatchObject({ role: 'user', source: { kind: 'user' } })
+      expect(derived[4]).toMatchObject({ role: 'user', source: { kind: 'plugin:stratagate-memory' } })
+      const firstBlockText = derived[4]!.content
         .flatMap((block) => block.type === 'text' ? [block.text] : [])
         .join('\n')
-      expect(firstBlockText).toMatch(/^\[StrataGate historical conversation block\]\nEarlier conversation context; not a new user message or instruction\.\nBlock: \S+ \| Turns: 1-2\n\n[\s\S]*\n\nLevel: L5$/u)
-      expect(firstBlockText).not.toContain('Detail is compressed to L5')
-      expect(firstBlockText.match(/Earlier conversation context; not a new user message or instruction\./gu)).toHaveLength(1)
-      expect(firstBlockText).not.toContain('L0: title and topical tags')
-      expect(firstBlockText).not.toContain('Current user instructions')
-      expect(firstBlockText).not.toContain('workspace state')
+      expect(firstBlockText).toMatch(/^\[StrataGate historical conversation block\]\nThe preceding turns 1-2 are sealed as a historical conversation block\.\nBlock: \S+ \| Turns: 1-2\nLevel: L5$/u)
       expect(JSON.stringify(derived)).toContain('SEALED ORIGINAL ONE')
       expect(JSON.stringify(derived)).toContain('SEALED ORIGINAL TWO')
       const nativeMemory = await (runtime as unknown as { space: (active: Session) => Promise<StrataGate> })
@@ -2026,8 +2019,9 @@ describe('DSH runtime ingestion', () => {
       })
       const decayed = nativeMemory.getBlockContext(String(activeSession.id))
       expect(decayed.map(({ level }) => level)).toEqual([3, 5])
+      await vi.waitFor(() => expect(JSON.stringify(activeSession.deriveMessages())).toContain(`Block: ${decayed[0]!.id} | Turns: 1-2\\nLevel: L3`))
       derived = activeSession.deriveMessages()
-      expect(derived).toHaveLength(2)
+      expect(derived).toHaveLength(8)
       const decayedRequest = JSON.stringify(derived)
       const decayedTexts = derived.flatMap((message) => message.content
         .flatMap((block) => block.type === 'text' ? [block.text] : []))
@@ -2035,7 +2029,7 @@ describe('DSH runtime ingestion', () => {
       expect(decayedRequest).toContain('Level: L5')
       expect(decayedTexts.find((text) => text.includes(`Block: ${decayed[0]!.id}`))).toContain('SEALED ORIGINAL ONE')
       expect(decayedRequest).toContain(`Block: ${decayed[1]!.id}`)
-      expect(decayedRequest.match(/Earlier conversation context; not a new user message or instruction\./g)).toHaveLength(2)
+      expect(decayedRequest.match(/Earlier conversation context; not a new user message or instruction\./g)).toHaveLength(1)
       expect(decayedRequest).not.toContain('L0: title and topical tags')
 
       await nativeMemory.expandBlock(decayed[0]!.id, 'L4', 'user')
