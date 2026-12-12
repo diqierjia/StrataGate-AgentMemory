@@ -138,9 +138,11 @@ describe('DSH plugin composition', () => {
       open = vi.spyOn(StrataGate, 'open')
       for (let round = 0; round < 2; round++) {
         const prompt = await ctx.systemPrompt.assemble({ agent: { session } as Agent })
+        expect(prompt.sections.filter(({ name }) => name === 'stratagate:memory-directory')
+          .map(({ name }) => name)).toEqual(['stratagate:memory-directory'])
         expect(prompt.contexts.filter(({ name }) => name === 'stratagate:memory-directory' || name === 'stratagate:auto-memory')
-          .map(({ name }) => name)).toEqual(['stratagate:memory-directory', 'stratagate:auto-memory'])
-        expect(prompt.contexts.find(({ name }) => name === 'stratagate:memory-directory')?.text)
+          .map(({ name }) => name)).toEqual(['stratagate:auto-memory'])
+        expect(prompt.sections.find(({ name }) => name === 'stratagate:memory-directory')?.text)
           .toContain('  - 架构与配置决策')
         expect(prompt.contexts.find(({ name }) => name === 'stratagate:auto-memory')?.text)
           .toContain('[Activated long-term memory]')
@@ -185,15 +187,16 @@ describe('DSH plugin composition', () => {
       open.mockClear()
       for (let round = 0; round < 2; round++) {
         const prompt = await ctx.systemPrompt.assemble({ agent: { session } as Agent })
-        const directoryText = prompt.contexts.find(({ name }) => name === 'stratagate:memory-directory')?.text
+        const directoryText = prompt.sections.find(({ name }) => name === 'stratagate:memory-directory')?.text
         const autoText = prompt.contexts.find(({ name }) => name === 'stratagate:auto-memory')?.text
         expect(directoryText).toContain('StrataGate；系统设计记录')
         expect(directoryText).toContain('星桥部署')
         expect(directoryText).toContain('  - 部署与安装')
         expect(autoText).toContain('external-event')
         expect(autoText).toContain('星桥部署改用 pnpm。')
+        expect(prompt.sections.some(({ name }) => name === 'stratagate:memory-directory')).toBe(true)
         expect(prompt.contexts.filter(({ name }) => name === 'stratagate:memory-directory' || name === 'stratagate:auto-memory')
-          .map(({ name }) => name)).toEqual(['stratagate:memory-directory', 'stratagate:auto-memory'])
+          .map(({ name }) => name)).toEqual(['stratagate:auto-memory'])
         // One necessary refresh; the directory and next round reuse that snapshot.
         expect(load.mock.calls.filter(([key]) => key === namespace)).toHaveLength(1)
         expect(open.mock.calls.filter(([options]) => options.namespace === namespace)).toHaveLength(0)
@@ -204,9 +207,9 @@ describe('DSH plugin composition', () => {
       finally { await forgettingWriter.close() }
       load.mockClear(); open.mockClear()
       const forgotten = await ctx.systemPrompt.assemble({ agent: { session } as Agent })
-      expect(forgotten.contexts.find(({ name }) => name === 'stratagate:memory-directory')?.text).toContain('StrataGate；系统设计记录')
+      expect(forgotten.sections.find(({ name }) => name === 'stratagate:memory-directory')?.text).toContain('StrataGate；系统设计记录')
       expect(forgotten.contexts.find(({ name }) => name === 'stratagate:auto-memory')?.text).toContain('[Activated long-term memory]')
-      expect(forgotten.contexts.find(({ name }) => name === 'stratagate:memory-directory')?.text).not.toContain('星桥部署')
+      expect(forgotten.sections.find(({ name }) => name === 'stratagate:memory-directory')?.text).not.toContain('星桥部署')
       expect(forgotten.contexts.find(({ name }) => name === 'stratagate:auto-memory')?.text).not.toContain('external-event')
       expect(forgotten.contexts.find(({ name }) => name === 'stratagate:auto-memory')?.text).not.toContain('星桥部署改用 pnpm。')
       expect(load.mock.calls.filter(([key]) => key === namespace)).toHaveLength(1)
@@ -246,7 +249,7 @@ describe('DSH plugin composition', () => {
       ctx = await mount()
       const newSession = { ...session, id: 'new-weather-session', deriveMessages: () => [{ role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '帮我看看下个月的天气' }] }] } as unknown as Session
       const prompt = await ctx.systemPrompt.assemble({ agent: { session: newSession } as Agent })
-      const profile = prompt.contexts.find(({ name }) => name === 'stratagate:persistent-profile')?.text
+      const profile = prompt.sections.find(({ name }) => name === 'stratagate:persistent-profile')?.text
       expect(profile).toContain('Default location (when the task specifies no location): 广州天河')
       expect(profile).toContain('Usual city of residence: 深圳')
       expect(profile).toContain('Current city (until updated or cleared): 杭州')
@@ -257,14 +260,14 @@ describe('DSH plugin composition', () => {
       const restartedUpdate = ctx.tools.get('memory_profile_update')!
       expect(await restartedUpdate.execute({ field: 'currentCity', value: '上海' }, { agent: { session: newSession }, callId: 'move-city' } as never)).toMatchObject({ modified: true })
       const moved = await ctx.systemPrompt.assemble({ agent: { session: newSession } as Agent })
-      const movedProfile = moved.contexts.find(({ name }) => name === 'stratagate:persistent-profile')?.text
+      const movedProfile = moved.sections.find(({ name }) => name === 'stratagate:persistent-profile')?.text
       expect(movedProfile).toContain('Current city (until updated or cleared): 上海')
       expect(movedProfile).not.toContain('Current city (until updated or cleared): 杭州')
       expect(await restartedUpdate.execute({ field: 'currentCity', value: '' }, { agent: { session: newSession }, callId: 'clear-city' } as never)).toMatchObject({ modified: true })
       await ctx.fiber.dispose()
       ctx = await mount()
       const cleared = await ctx.systemPrompt.assemble({ agent: { session: newSession } as Agent })
-      const clearedProfile = cleared.contexts.find(({ name }) => name === 'stratagate:persistent-profile')?.text
+      const clearedProfile = cleared.sections.find(({ name }) => name === 'stratagate:persistent-profile')?.text
       expect(clearedProfile).not.toContain('Current city (until updated or cleared):')
       expect(clearedProfile).toContain('Default location (when the task specifies no location): 广州天河')
       expect(clearedProfile).toContain('Usual city of residence: 深圳')
@@ -546,7 +549,7 @@ Memory writing:
         name: 'stratagate:auto-memory',
         text: expect.stringContaining('[Activated long-term memory]'),
       }))
-      expect(scopedPrompt.contexts.some((item) => item.name === 'stratagate:persistent-profile')).toBe(false)
+      expect(scopedPrompt.sections.some((item) => item.name === 'stratagate:persistent-profile')).toBe(false)
 
       const search = ctx.tools.get('memory_search_events')
       const profileUpdate = ctx.tools.get('memory_profile_update')
@@ -568,14 +571,14 @@ Memory writing:
       expect(await profileUpdate!.execute({ field: 'preferredLanguage', value: '中文' }, { agent, callId: 'profile-call-2' } as never))
         .toEqual({ field: 'preferredLanguage', value: '中文', modified: false })
       const nextPrompt = await ctx.systemPrompt.assemble({ agent })
-      expect(nextPrompt.contexts).toContainEqual(expect.objectContaining({ name: 'stratagate:persistent-profile', text: expect.stringContaining('Preferred answer language: 中文') }))
-      expect(nextPrompt.contexts.find((item) => item.name === 'stratagate:persistent-profile')?.text).not.toContain('Preferred visible reasoning language:')
-      expect(nextPrompt.contexts.find((item) => item.name === 'stratagate:persistent-profile')?.text).not.toContain('User background:')
+      expect(nextPrompt.sections).toContainEqual(expect.objectContaining({ name: 'stratagate:persistent-profile', text: expect.stringContaining('Preferred answer language: 中文') }))
+      expect(nextPrompt.sections.find((item) => item.name === 'stratagate:persistent-profile')?.text).not.toContain('Preferred visible reasoning language:')
+      expect(nextPrompt.sections.find((item) => item.name === 'stratagate:persistent-profile')?.text).not.toContain('User background:')
       conversationMessages.push({ id: 'both-languages', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '以后回答和思考过程都用中文。' }] })
       expect(await profileUpdate!.execute({ field: 'preferredLanguage', value: '简体中文' }, { agent, callId: 'both-answer' } as never)).toMatchObject({ modified: true })
       expect(await profileUpdate!.execute({ field: 'reasoningLanguage', value: '中文' }, { agent, callId: 'both-reasoning' } as never)).toMatchObject({ modified: true })
       const bothPrompt = await ctx.systemPrompt.assemble({ agent })
-      const profileContext = bothPrompt.contexts.find((item) => item.name === 'stratagate:persistent-profile')?.text
+      const profileContext = bothPrompt.sections.find((item) => item.name === 'stratagate:persistent-profile')?.text
       expect(profileContext).toContain('Preferred answer language: 简体中文')
       expect(profileContext).toContain('Preferred visible reasoning language: 中文')
       for (const [id, utterance, field, value] of [
@@ -590,7 +593,7 @@ Memory writing:
           .toMatchObject({ field, value, modified: true })
       }
       const independentPrompt = await ctx.systemPrompt.assemble({ agent })
-      const independentContext = independentPrompt.contexts.find((item) => item.name === 'stratagate:persistent-profile')?.text
+      const independentContext = independentPrompt.sections.find((item) => item.name === 'stratagate:persistent-profile')?.text
       expect(independentContext).toContain('Preferred answer language: English')
       expect(independentContext).toContain('Preferred visible reasoning language: 日语')
       // The agent applies the description's consent rule; runtime does not parse proposal wording.

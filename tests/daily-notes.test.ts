@@ -179,21 +179,21 @@ describe('daily DSH integration', () => {
       expect(ctx.tools.get('memory_remember')!.description.includes('正在推进的工作进展')).toBe(enabled)
       expect(Boolean(ctx.tools.get('memory_daily_write'))).toBe(enabled)
       expect(Boolean(ctx.tools.get('memory_daily_read'))).toBe(enabled)
-      expect(prompt.contexts.some(context => context.name === 'stratagate:daily-notes')).toBe(enabled)
+      expect(prompt.sections.some(section => section.name === 'stratagate:daily-notes')).toBe(enabled)
       if (!enabled) return
       expect(protocol).toContain('Notes from the 7 most recent dates')
       const execute = (name: string, args: object) => ctx.tools.get(name)!.execute(args as never, { agent, callId: 'daily-call' } as never)
       await execute('memory_daily_write', { date: '2026-10-28', title: 'A', content: '当前：原始' })
       // Empty first snapshot is fixed too.
-      expect((await assemble(agent)).contexts.find(context => context.name === 'stratagate:daily-notes')!.text).toContain('No daily notes yet')
+      expect((await assemble(agent)).sections.find(section => section.name === 'stratagate:daily-notes')!.text).toContain('No daily notes yet')
       for (let d = 1; d <= 8; d++) await execute('memory_daily_write', { date: `2026-10-${String(d).padStart(2, '0')}`, title: 'A', content: 'earlier progress' })
       const other = { session: makeSession('daily-2') } as Agent
-      const context = (await assemble(other)).contexts.find(context => context.name === 'stratagate:daily-notes')!.text
+      const context = (await assemble(other)).sections.find(section => section.name === 'stratagate:daily-notes')!.text
       expect(context).toContain('当前：原始')
       expect((context.match(/^# 2026-/gm) || []).length).toBe(7)
       expect(context).not.toContain('# 2026-10-02')
       await execute('memory_daily_write', { date: '2026-10-28', title: 'A', old_text: '原始', content: '更新' })
-      expect((await assemble(other)).contexts.find(context => context.name === 'stratagate:daily-notes')!.text).toBe(context)
+      expect((await assemble(other)).sections.find(section => section.name === 'stratagate:daily-notes')!.text).toBe(context)
       const read = await execute('memory_daily_read', { date: '2026-10-28' })
       expect(read).not.toHaveProperty('batchId')
       // Actual finalization hook must neither steer nor block after this read.
@@ -201,13 +201,13 @@ describe('daily DSH integration', () => {
       await ctx.parallel('agent/turn-stopping', { agent: { session, steer }, turn: 1 } as never)
       expect(steer).not.toHaveBeenCalled()
       ctx.emit('session/disposed', other.session)
-      expect((await assemble(other)).contexts.find(context => context.name === 'stratagate:daily-notes')!.text).toContain('当前：更新')
+      expect((await assemble(other)).sections.find(section => section.name === 'stratagate:daily-notes')!.text).toContain('当前：更新')
       const dreaming = { session: makeSession('stratagate-dreaming:test') } as Agent
-      expect((await assemble(dreaming)).contexts.some(context => context.name === 'stratagate:daily-notes')).toBe(false)
+      expect((await assemble(dreaming)).sections.some(section => section.name === 'stratagate:daily-notes')).toBe(false)
       // Broken storage generates a failure snapshot and never disguises it as empty.
       await rm(notes.directory('dsh:global:global'), { recursive: true }); await writeFile(notes.directory('dsh:global:global'), 'broken')
       const failed = await assemble({ session: makeSession('daily-failure') } as Agent)
-      expect(failed.contexts.find(context => context.name === 'stratagate:daily-notes')!.text).toContain('This is a read failure, not an empty record.')
+      expect(failed.sections.find(section => section.name === 'stratagate:daily-notes')!.text).toContain('This is a read failure, not an empty record.')
     } finally { await ctx.fiber.dispose() }
   })
   it('retains L5 tool originals but strips daily bodies from readable and Event extraction inputs', () => {
