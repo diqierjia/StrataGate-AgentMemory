@@ -389,7 +389,7 @@ interface SurfaceRelief {
   text: string
 }
 
-type ExpandedSurfacePlan = { status: 'ready'; text: string; seqs: SessionSeq[]; relief: SurfaceRelief[] }
+type ExpandedSurfacePlan = { status: 'ready'; text: string; seqs: SessionSeq[]; relief: SurfaceRelief[]; nativeUnchanged?: boolean }
   | { status: 'pending'; reason: 'compaction' | 'session-unloaded'; message: string }
   | { status: 'blocked'; reason: 'capacity' | 'source-unavailable'; message: string }
 
@@ -1233,7 +1233,24 @@ export class StrataGateRuntime {
       for (const turn of turns) {
         const result = await memory.appendTurn(turn, { deferDerivation: true })
         completed += 1
-        if (result.sealedBlock && this.sessionMemoryEnabled) this.markSurfaceDirty(session, memory)
+        if (result.sealedBlock && this.sessionMemoryEnabled) {
+          const block = result.sealedBlock
+          const timeline = buildBlockTimeline(memory.listBlocks())
+          const target = getBlockDecayView(block, timeline.get(block.id)!, memory.blockDecayLambda).level
+          const seqs = sealedSurfaceSeqs(session, turn.dshTurn, block)
+          if (target === 5 && seqs?.length && !hostTurnActive(session) && !hostCompactionActive(session)
+            && seqs.at(-1) === session.surface.nodes.at(-1)
+            && surfaceRangeTokens(session, seqs) <= surfaceCheckpointLimit(session)
+            && !currentBlockSurfaceMessages(session).has(block.id)) {
+            session.append('user/message', createUserMessage({
+              content: [{ type: 'text', text: renderBlockTailMarker(block) }], source: dshMessageSource('notice'),
+            }), { surfaceOp: 'append' })
+            this.surfaceFlushPending.add(session)
+            await this.commitSurfaceLevels(memory, new Map([[block.id, 5]]))
+            await this.flushSurface(session)
+          }
+          this.markSurfaceDirty(session, memory)
+        }
         if (result.sealedBlock) this.scheduleBlockDerivation(session, memory)
       }
     } catch (error) {
@@ -1841,7 +1858,10 @@ export class StrataGateRuntime {
     // current thread's Block surface still needs the normal request-path sync.
     if (this.config.namespaceMode === 'global') return ''
     const openTail = memory.listOpenTail(threadId)
-    const activationQuery = [pendingUserInputs?.join('\n\n') ?? currentUserMessage(session), renderMessages(recentTurns(openTail, 2))]
+    const recentRaw = [...memory.listBlocks().filter(block => block.threadId === threadId).sort((a, b) => a.sequence - b.sequence).flatMap(block => block.l5Raw), ...openTail]
+    const recent = recentTurns(recentRaw, 2)
+    memory.hydrateMessages(recent.map(message => message.id))
+    const activationQuery = [pendingUserInputs?.join('\n\n') ?? currentUserMessage(session), renderMessages(recent)]
       .filter(Boolean)
       .join('\n\n')
     // Semantic lane: when embedding is unconfigured this is undefined and the
@@ -2086,11 +2106,16 @@ export class StrataGateRuntime {
     if (!this.sessionMemoryEnabled || endTurn === null || hostCompactionActive(session)) return false
     const sourceEventSeqs = sources ?? sealedSurfaceSeqs(session, endTurn, block)
     if (!sourceEventSeqs) return false
-    const selected = selectCompressedBlockSurface(session, sourceEventSeqs, block, context)
+    if (context.level === 5 && surfaceRangeTokens(session, sourceEventSeqs) <= surfaceCheckpointLimit(session)) {
+      levels.set(block.id, 5)
+      return true
+    }
+    const target = context.level === 5 ? { ...context, level: 4 as BlockLevel, content: renderBlock(block, 4) } : context
+    const selected = selectCompressedBlockSurface(session, sourceEventSeqs, block, target)
     if (!selected) return false
     appendBlockSurface(session, block, selected, sourceEventSeqs)
     this.surfaceFlushPending.add(session)
-    levels.set(block.id, checkpointLevel(selected) ?? context.level)
+    levels.set(block.id, footerLevel(selected) ?? context.level)
     return true
   }
 
@@ -2117,19 +2142,19 @@ export class StrataGateRuntime {
     let changed = false
     for (const context of contexts) {
       const node = current.get(context.id)
-      if (!node) continue
-      const currentLevel = checkpointLevel(node.text) ?? -1
-      const currentTokens = this.cachedCheckpointTokens(session, node)
-      const sourceTokens = originalCheckpointSourceTokens(session, node.seq)
-      const violatesLimit = currentTokens > checkpointLimit
-        || (sourceTokens !== null && !worthwhileSurfaceReduction(sourceTokens, currentTokens))
       const block = blocks.get(context.id)
       if (!block) continue
+      const native = !node || node.kind === 'tail-marker'
+      const endTurn = native ? dshTurnAtBlockEnd(session, block) : null
+      const seqs = native ? (endTurn === null ? null : sealedSurfaceSeqs(session, endTurn, block)) : [node.seq]
+      if (!seqs?.length) continue
+      const currentLevel = native ? 5 : node!.level ?? -1
+      const currentTokens = native ? surfaceRangeTokens(session, seqs) : this.cachedCheckpointTokens(session, node!)
+      const sourceTokens = native ? currentTokens : originalCheckpointSourceTokens(session, node!.seq)
+      const violatesLimit = currentTokens > checkpointLimit
+        || (!native && sourceTokens !== null && !worthwhileSurfaceReduction(sourceTokens, currentTokens))
       if (currentLevel >= 0) levels.set(context.id, currentLevel as BlockLevel)
-      // An explicit user lift is different from decay recalculation: the user
-      // asked for the richer layer to be present in the live conversation.
-      // Replace the existing checkpoint even when that makes it larger. Agent
-      // evidence expansion remains turn-scoped and does not raise the surface.
+      // Explicit selections own the surface until natural decay advances.
       const userSelection = block.lastLiftedBy === 'user' && context.level === block.pointerAnchorLevel
       if (userSelection) {
         // Until natural decay advances, an explicit selection owns both upward
@@ -2147,18 +2172,18 @@ export class StrataGateRuntime {
       // Automatic surface repair never raises the detail level of an existing
       // checkpoint; explicit user lifts are handled above.
       const highestLevel = currentLevel >= 0
-        ? Math.min(context.level, currentLevel) as BlockLevel
+        ? Math.min(context.level, currentLevel, native && violatesLimit ? 4 : 5) as BlockLevel
         : context.level
-      const text = selectCompressedBlockSurfaceText(
-        node.text, context, block, highestLevel, sourceTokens, checkpointLimit,
-      )
+      const text = native
+        ? selectCompressedBlockSurface(session, seqs, block, { ...context, level: highestLevel, content: highestLevel === context.level ? context.content : renderBlock(block, highestLevel) })
+        : selectCompressedBlockSurfaceText(node!.text, context, block, highestLevel, sourceTokens, checkpointLimit, node!.form === 'snapshot')
       if (!text) continue
-      if (node.text !== text) {
-        appendBlockSurface(session, block, text, [node.seq])
+      if (native || node!.text !== text) {
+        appendBlockSurface(session, block, text, seqs)
         this.surfaceFlushPending.add(session)
         changed = true
       }
-      levels.set(context.id, checkpointLevel(text) ?? (currentLevel as BlockLevel))
+      levels.set(context.id, footerLevel(text) ?? (currentLevel as BlockLevel))
     }
     return changed
   }
@@ -2177,12 +2202,14 @@ export class StrataGateRuntime {
     const text = renderBlockSurfaceMessage(context)
     const current = currentBlockSurfaceMessages(session)
     const node = current.get(block.id)
-    const endTurn = node ? null : dshTurnAtBlockEnd(session, block)
-    const seqs = node ? [node.seq] : endTurn === null ? null : sealedSurfaceSeqs(session, endTurn, block)
+    const native = !node || node.kind === 'tail-marker'
+    const endTurn = native ? dshTurnAtBlockEnd(session, block) : null
+    const seqs = !native ? [node!.seq] : endTurn === null ? null : sealedSurfaceSeqs(session, endTurn, block)
     if (!seqs?.length || !safeBlockSurfaceRange(session, block, seqs)) return {
       status: 'blocked', reason: 'source-unavailable',
       message: '这段历史已被整理，或夹有需要保留的系统、工具或插件内容，无法在这里切换层级。可以让助手查找这段历史。',
     }
+    if (native && context.level === 5) return { status: 'ready', text, seqs, relief: [], nativeUnchanged: true }
     const relief: SurfaceRelief[] = []
     const window = session.requestContext?.()?.contextWindow
     if (node?.text !== text && typeof window === 'number' && Number.isInteger(window) && window > 0) {
@@ -2210,8 +2237,8 @@ export class StrataGateRuntime {
           && candidate.lastLiftedBy !== 'user').sort((a, b) => a.sequence - b.sequence)
         for (const candidate of candidates) {
           const checkpoint = current.get(candidate.id)
-          if (!checkpoint || replaced.has(checkpoint.seq)) continue
-          const level = checkpointLevel(checkpoint.text)
+          if (!checkpoint || checkpoint.kind === 'tail-marker' || replaced.has(checkpoint.seq)) continue
+          const level = checkpoint.level
           if (level === undefined || level === 0) continue
           const original = this.cachedCheckpointTokens(session, checkpoint)
           let best: SurfaceRelief | undefined
@@ -2266,7 +2293,7 @@ export class StrataGateRuntime {
       this.surfaceFlushPending.add(session)
     }
     const node = currentBlockSurfaceMessages(session).get(block.id)
-    if (node?.text !== text) {
+    if (!plan.nativeUnchanged && node?.text !== text) {
       appendBlockSurface(session, block, text, seqs)
       this.surfaceFlushPending.add(session)
     }
@@ -2276,7 +2303,7 @@ export class StrataGateRuntime {
     // present in the session, before reporting this selection as saved.
     const knownIds = new Set(memory.listBlocks().filter(candidate => candidate.threadId === block.threadId).map(candidate => candidate.id))
     for (const [id, checkpoint] of currentBlockSurfaceMessages(session)) {
-      const level = checkpointLevel(checkpoint.text)
+      const level = checkpoint.level
       if (knownIds.has(id) && level !== undefined) levels.set(id, level)
     }
     if (request) { request.appliedSessionId = String(session.id); request.waitingFor = 'saving' }
@@ -2324,7 +2351,7 @@ export class StrataGateRuntime {
     }
     let tokens = cache.get(node.seq)
     if (tokens === undefined) {
-      tokens = surfaceCheckpointTokens(node.text)
+      tokens = surfaceCheckpointTokens(node.text, blockSurfaceMessage(session.eventAt(node.seq))?.form === 'snapshot')
       cache.set(node.seq, tokens)
     }
     return tokens
@@ -2396,7 +2423,7 @@ export class StrataGateRuntime {
         if (!this.applySealedSurface(session, block, context, source.endTurn, levels, source.seqs)) continue
         changed = true
       } else {
-        const level = checkpointLevel(existing.get(blockId)!.text)
+        const level = existing.get(blockId)!.level
         if (level !== undefined) levels.set(blockId, level)
       }
       completed.push([key, item])
@@ -2433,8 +2460,15 @@ export class StrataGateRuntime {
       const node = current.get(block.id)
       const target = getBlockDecayView(block, timeline.get(block.id)!, memory.blockDecayLambda).level
       const userSelection = block.lastLiftedBy === 'user' && target === block.pointerAnchorLevel
-      if (node && !userSelection && this.cachedCheckpointTokens(session, node) > limit) repair.add(block.id)
-      if (userSelection && (!node || target !== checkpointLevel(node.text))) {
+      if (!userSelection) {
+        if (node?.kind === 'checkpoint' && this.cachedCheckpointTokens(session, node) > limit) repair.add(block.id)
+        else if (!node || node.kind === 'tail-marker') {
+          const endTurn = dshTurnAtBlockEnd(session, block)
+          const seqs = endTurn === null ? null : sealedSurfaceSeqs(session, endTurn, block)
+          if (seqs && surfaceRangeTokens(session, seqs) > limit) repair.add(block.id)
+        }
+      }
+      if (userSelection && (!node || target !== node.level)) {
         this.queueSurfaceSync(namespace, block.id, 'user-expansion')
       }
     }
@@ -2546,7 +2580,7 @@ export class StrataGateRuntime {
         }
       }
       const completed = this.applyPendingRetrySurface(session, state.memory, levels, false, recoverable)
-      const live = new Set(currentBlockSurfaceMessages(session).keys())
+      const live = new Set([...currentBlockSurfaceMessages(session).keys(), ...recoverable.sources.keys()])
       if (live.size > 0) this.applyDecayedBlockSurface(session, state.memory, state.memory.getBlockContext(String(session.id), live), levels)
       const applied = this.appliedSurfaceRequests(session)
       await this.commitSurfaceLevels(state.memory, levels)
@@ -5523,7 +5557,8 @@ function sealedSurfaceSeqs(session: Session, endTurn: number, block: MemoryBlock
   const startIndex = currentSurface.indexOf(start)
   const endIndex = currentSurface.indexOf(end)
   if (startIndex < 0 || endIndex < startIndex) return null
-  const range = currentSurface.slice(startIndex, endIndex + 1)
+  const marker = blockSurfaceMessage(session.eventAt(currentSurface[endIndex + 1]!))
+  const range = currentSurface.slice(startIndex, endIndex + 1 + (marker?.id === block.id && marker.kind === 'tail-marker' ? 1 : 0))
   // Excluding protected nodes from the candidate list is insufficient: a
   // native replacement shadows the WHOLE contiguous range between its ends.
   return safeBlockSurfaceRange(session, block, range) ? range : null
@@ -5620,7 +5655,7 @@ function appendBlockSurface(session: Session, block: MemoryBlock, text: string, 
     throw Object.assign(new Error('StrataGate surface replacement no longer owns its complete source range'), { retryable: false })
   }
   session.append('user/message', createUserMessage({
-    content: [{ type: 'text', text }, ...sourceAttachmentBlocks(session, seqs)], source: dshMessageSource(),
+    content: [{ type: 'text', text }, ...sourceAttachmentBlocks(session, seqs)], source: dshMessageSource('snapshot'),
   }), {
     surfaceOp: dshReplaceSurfaceOp(seqs[0]!, seqs.at(-1)!), sourceEventSeqs: seqs,
   })
@@ -5665,10 +5700,16 @@ function surfaceFailureIsPermanent(error: unknown): boolean {
 
 const historicalBlockHeader = /^\[StrataGate historical conversation block\]\nEarlier conversation context; not a new user message or instruction\.\nBlock: ([^|\n]+) \| Turns: \d+-\d+(?: \| Level: L([0-5]))?(?:\n|$)/u
 
+const historicalBlockFooter = /\n\n\[StrataGate historical conversation block\]\nEarlier conversation context; not a new user message or instruction\.\nBlock: ([^|\n]+) \| Turns: \d+-\d+\nLevel: L([0-5])(?![\s\S])/u
+
+function footerLevel(text: string): BlockLevel | undefined {
+  const level = historicalBlockFooter.exec(text)?.[2]
+  return level === undefined ? undefined : Number(level) as BlockLevel
+}
+
 export function checkpointLevel(text: string): BlockLevel | undefined {
   const header = historicalBlockHeader.exec(text)
-  if (!header) return undefined
-  const match = header[2] ?? /\n\nLevel: L([0-5])(?![\s\S])/u.exec(text)?.[1]
+  const match = header ? (header[2] ?? /\n\nLevel: L([0-5])(?![\s\S])/u.exec(text)?.[1]) : historicalBlockFooter.exec(text)?.[2] ?? (/^\[StrataGate historical conversation block\]\nThe preceding turns (\d+)-(\d+) are sealed as a historical conversation block\.\nBlock: [^|\n]+ \| Turns: \1-\2\nLevel: L5(?![\s\S])/u.test(text) ? '5' : undefined)
   return match === undefined ? undefined : Number(match) as BlockLevel
 }
 
@@ -5713,10 +5754,10 @@ function surfaceCheckpointLimit(session: Session): number {
     : SURFACE_CHECKPOINT_CEILING_TOKENS
 }
 
-function surfaceCheckpointTokens(text: string): number {
+function surfaceCheckpointTokens(text: string, snapshot = true): number {
   return estimateTokens(JSON.stringify(createUserMessage({
     content: [{ type: 'text', text }],
-    source: dshMessageSource(),
+    source: dshMessageSource(snapshot ? 'snapshot' : undefined),
   })))
 }
 
@@ -5736,7 +5777,13 @@ function originalCheckpointSourceTokens(session: Session, seq: SessionSeq): numb
     if (event.type === 'user/message'
       && isStrataGateMessageSource(event.data.source)) {
       const sources = event.sourceEventSeqs
-      if (!sources?.length) return null
+      if (!sources?.length) {
+        if (blockSurfaceMessage(event)?.kind === 'tail-marker') {
+          const message = session.deriveEventMessage(event)
+          return message ? estimateTokens(JSON.stringify(message)) : 0
+        }
+        return null
+      }
       let total = 0
       for (const source of sources) {
         const tokens = visit(source)
@@ -5765,14 +5812,17 @@ export function selectCompressedBlockSurfaceText(
   highestLevel: BlockLevel,
   sourceTokens: number | null,
   checkpointLimit: number,
+  snapshot = false,
 ): string | null {
-  const header = historicalBlockHeader.exec(currentText)
-  // Compare legacy checkpoints in the new layout as well: JSON escaping the
-  // two relocated newlines can otherwise add one estimated token at rounding
-  // boundaries even when the content is identical.
-  const normalized = header?.[2] && currentText.slice(0, header[0].length).endsWith('\n')
-    ? currentText.replace(/^(\[StrataGate historical conversation block\]\nEarlier conversation context; not a new user message or instruction\.\nBlock: [^|\n]+ \| Turns: \d+-\d+) \| Level: L([0-5])\n/u, '$1\n') + `\n\nLevel: L${header[2]}`
-    : currentText
+  const header = snapshot ? null : historicalBlockHeader.exec(currentText)
+  let normalized = currentText
+  if (header) {
+    const level = header[2] ?? /\n\nLevel: L([0-5])(?![\s\S])/u.exec(currentText)?.[1]
+    if (level !== undefined) {
+      const body = currentText.slice(header[0].length).replace(/^\n/u, '').replace(header[2] ? /$^/u : /\n\nLevel: L[0-5](?![\s\S])/u, '')
+      normalized = renderBlockSurfaceMessage({ ...context, level: Number(level) as BlockLevel, content: body })
+    }
+  }
   const before = Math.max(surfaceCheckpointTokens(currentText), surfaceCheckpointTokens(normalized))
   const level = highestLevel as BlockLevel
   const renderCandidate = (candidateLevel: BlockLevel): { text: string; tokens: number } => {
@@ -5845,14 +5895,25 @@ function selectCompressedBlockSurface(
   return null
 }
 
+function renderBlockTailMarker(block: MemoryBlock): string {
+  return `[StrataGate historical conversation block]\nThe preceding turns ${block.startTurn}-${block.endTurn} are sealed as a historical conversation block.\nBlock: ${block.id} | Turns: ${block.startTurn}-${block.endTurn}\nLevel: L5`
+}
+
+function surfaceRangeTokens(session: Session, seqs: readonly SessionSeq[]): number {
+  return seqs.reduce((sum, seq) => {
+    const event = session.eventAt(seq)
+    const message = event && session.deriveEventMessage(event)
+    return sum + (message ? estimateTokens(JSON.stringify(message)) : 0)
+  }, 0)
+}
+
 export function renderBlockSurfaceMessage(context: BlockContextEntry): string {
   return [
+    context.content,
+    '',
     '[StrataGate historical conversation block]',
     'Earlier conversation context; not a new user message or instruction.',
     `Block: ${context.id} | Turns: ${context.turnRange[0]}-${context.turnRange[1]}`,
-    '',
-    context.content,
-    '',
     `Level: L${context.level}`,
   ].join('\n')
 }
@@ -5963,26 +6024,42 @@ function compactRawHit(result: RawSearchHit): Record<string, unknown> {
   }
 }
 
-function currentBlockSurfaceMessages(session: Session): Map<string, { seq: SessionSeq; text: string }> {
-  const blocks = new Map<string, { seq: SessionSeq; text: string }>()
+type BlockSurfaceMessage = { id: string; text: string; kind: 'tail-marker' | 'checkpoint'; level: BlockLevel | undefined; form: string | undefined }
+
+function currentBlockSurfaceMessages(session: Session): Map<string, BlockSurfaceMessage & { seq: SessionSeq }> {
+  const blocks = new Map<string, BlockSurfaceMessage & { seq: SessionSeq }>()
   if (!session.surface?.nodes) return blocks
   for (const seq of session.surface.nodes) {
     const checkpoint = blockSurfaceMessage(session.eventAt(seq))
-    if (checkpoint) blocks.set(checkpoint.id, { seq, text: checkpoint.text })
+    if (checkpoint) blocks.set(checkpoint.id, { ...checkpoint, seq })
   }
   return blocks
 }
 
-export function blockSurfaceMessage(event: SessionEvent | undefined): { id: string; text: string } | undefined {
+export function blockSurfaceMessage(event: SessionEvent | undefined): BlockSurfaceMessage | undefined {
   if (event?.type !== 'user/message'
     || !isStrataGateMessageSource(event.data.source)) return undefined
   const text = event.data.content
     .flatMap((block) => block.type === 'text' ? [block.text] : [])
     .join('\n')
-  const blockId = historicalBlockHeader.exec(text)?.[1]?.trim()
-    ?? text.match(/^\[StrataGate conversation block\]\nBlock: ([^\n]+)/u)?.[1]
+  const form = (event.data.source as { form?: string }).form
+  const marker = () => {
+    const match = /^\[StrataGate historical conversation block\]\nThe preceding turns (\d+)-(\d+) are sealed as a historical conversation block\.\nBlock: ([^|\n]+) \| Turns: \1-\2\nLevel: L5(?![\s\S])/u.exec(text)
+    return match ? { id: match[3]!.trim(), text, kind: 'tail-marker' as const, level: 5 as const, form } : undefined
+  }
+  const footer = () => {
+    const match = historicalBlockFooter.exec(text)
+    return match ? { id: match[1]!.trim(), text, kind: 'checkpoint' as const, level: Number(match[2]) as BlockLevel, form } : undefined
+  }
+  if (form === 'notice') return marker()
+  if (form === 'snapshot') return footer()
+  if (form !== undefined) return undefined
+  const header = historicalBlockHeader.exec(text)
+  if (header) return { id: header[1]!.trim(), text, kind: 'checkpoint', level: checkpointLevel(text), form }
+  const legacyId = text.match(/^\[StrataGate conversation block\]\nBlock: ([^\n]+)/u)?.[1]
     ?? text.match(/^\[StrataGate compressed conversation\]\nBlock ([^;\n]+);/u)?.[1]
-  return blockId ? { id: blockId, text } : undefined
+  if (legacyId) return { id: legacyId.trim(), text, kind: 'checkpoint', level: undefined, form }
+  return footer() ?? marker()
 }
 
 function activatedEvents(memory: StrataGate, relevance: readonly EventSearchResult[]): EventCard[] {

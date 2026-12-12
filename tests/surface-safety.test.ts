@@ -83,10 +83,10 @@ describe('safe native context replacement', () => {
       const original = structuredClone(f.session.deriveMessages()[0])
       f.mark(); await f.run()
       expect(f.errors).toEqual([])
-      expect(f.session.deriveMessages()).toHaveLength(2)
+      expect(f.session.deriveMessages()).toHaveLength(3)
       expect(f.session.deriveMessages()[0]).toEqual(original)
       expect(f.session.surface.nodes[0]).toBe(f.protectedSeqs[0])
-      expect(JSON.stringify(f.session.deriveMessages()[1])).toContain(`Block: ${f.block.id} |`)
+      expect(JSON.stringify(f.session.deriveMessages())).toContain(f.raw[0]!.content)
       await f.plugin.adminExpandBlock(f.namespace, f.block.id, 5)
       await f.plugin.adminExpandBlock(f.namespace, f.block.id, 0)
       expect(f.session.deriveMessages()[0]).toEqual(original)
@@ -149,7 +149,7 @@ describe('safe native context replacement', () => {
       await f.plugin.adminExpandBlock(f.namespace, f.block.id, f.memory.listBlocks()[0]!.surfaceCurrentLevel!)
       expect(f.flush).toHaveBeenCalledTimes(2)
       expect(f.session.seq).toBe(seq)
-      expect(f.session.deriveMessages()).toHaveLength(2)
+      expect(f.session.deriveMessages()).toHaveLength(3)
       expect(f.memory.listBlocks()[0]!.l5Raw).toEqual(f.raw)
     } finally { await f.dispose() }
   })
@@ -265,7 +265,7 @@ describe('safe native context replacement', () => {
       f.session.append('request/context', { provider: 'test', model: 'test', contextWindow: window })
       expect(await f.plugin.adminExpandBlock(f.namespace, f.block.id, 5)).toMatchObject({ surfaceSync: { status: 'applied' } })
       expect(estimateTokens(JSON.stringify(f.session.deriveMessages()))).toBeLessThanOrEqual(window)
-      expect(f.session.deriveMessages()).toHaveLength(1)
+      expect(f.session.deriveMessages()).toHaveLength(4)
       expect(f.memory.listBlocks()[0]!.l5Raw).toEqual(f.raw)
     } finally { await f.dispose() }
   })
@@ -279,7 +279,7 @@ describe('safe native context replacement', () => {
       expect(save).toHaveBeenCalledTimes(3)
       expect(f.errors).toHaveLength(3)
       expect(f.internals.surfaceMaintenance.get(String(f.session.id))!.timer).toBeUndefined()
-      expect(f.session.deriveMessages()).toHaveLength(1)
+      expect(f.session.deriveMessages()).toHaveLength(2)
       expect(f.memory.listBlocks()[0]!.l5Raw).toEqual(f.raw)
       save.mockRestore()
     } finally { await f.dispose() }
@@ -295,7 +295,7 @@ describe('safe native context replacement', () => {
       expect(f.flush).toHaveBeenCalledTimes(3)
       expect(f.errors).toHaveLength(3)
       expect(f.internals.surfaceMaintenance.get(String(f.session.id))!.timer).toBeUndefined()
-      expect(f.session.deriveMessages()).toHaveLength(2)
+      expect(f.session.deriveMessages()).toHaveLength(3)
       expect(f.memory.listBlocks()[0]!.l5Raw).toEqual(f.raw)
     } finally { await f.dispose(); vi.useRealTimers() }
   })

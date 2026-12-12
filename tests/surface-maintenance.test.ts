@@ -65,7 +65,7 @@ describe('surface maintenance outside assembly', () => {
       await internals.runSurfaceMaintenance(restored)
       expect(internals.pendingSurfaceSync.size).toBe(0)
       const text = JSON.stringify(restored.deriveMessages())
-      expect(text).toContain(`Block: ${f.ids[7]} |`)
+      expect(text).toContain('Work item 8.')
       expect(text).toContain('Host history summary')
       for (const id of f.ids.slice(0, 7)) expect(text).not.toContain(`Block: ${id} |`)
       const before = restored.seq
@@ -361,8 +361,8 @@ describe('surface maintenance outside assembly', () => {
       const save = vi.spyOn(SqliteStorage.prototype, 'commitRecords')
       await internals.runSurfaceMaintenance(restored)
       expect(save).toHaveBeenCalledTimes(1)
-      expect(restored.deriveMessages()).toHaveLength(8)
-      expect(JSON.stringify(restored.deriveMessages())).toContain(`Block: ${f.ids.at(-1)} |`)
+      expect(restored.deriveMessages()).toHaveLength(9)
+      expect(JSON.stringify(restored.deriveMessages())).toContain('Work item 8.')
     } finally { await restarted?.close(); await f.dispose() }
   })
 
