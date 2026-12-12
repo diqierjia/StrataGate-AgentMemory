@@ -7,7 +7,7 @@ import { surfaceRuntime, type SurfaceInternals } from './fixtures/surface-mainte
 
 afterEach(() => vi.restoreAllMocks())
 
-async function rawFixture(options: { leading?: 'system' | 'developer'; middle?: 'system' | 'developer' | 'foreign'; turns?: number; toolResult?: string } = {}) {
+async function rawFixture(options: { leading?: 'system' | 'developer'; middle?: 'system' | 'developer' | 'foreign' | 'agent-instructions' | 'skill-catalog' | 'runtime-context' | 'time-context'; turns?: number; toolResult?: string } = {}) {
   const errors: unknown[] = []
   const flush = vi.fn(async (_session: Session) => {})
   const plugin = surfaceRuntime(':memory:', flush, error => errors.push(error))
@@ -16,7 +16,7 @@ async function rawFixture(options: { leading?: 'system' | 'developer'; middle?: 
   })
   const session = Session.create('surface-safety' as never)
   const protectedSeqs: SessionSeq[] = []
-  function protect(kind: 'system' | 'developer' | 'foreign') {
+  function protect(kind: 'system' | 'developer' | 'foreign' | 'agent-instructions' | 'skill-catalog' | 'runtime-context' | 'time-context') {
     const header = kind === 'developer' ? session.append('request/header', {
       reason: 'initial', header: { config: { provider: 'test', model: 'test' }, tools: [{
         name: 'inspect', description: 'Keep this live tool definition', parameters: { type: 'object', properties: {} },
@@ -26,7 +26,10 @@ async function rawFixture(options: { leading?: 'system' | 'developer'; middle?: 
       ? session.append('system/message', { turn: 1, step: 1, message: createSystemMessage('Keep system instructions') }, { surfaceOp: 'append' })
       : kind === 'developer'
         ? session.append('developer/message', { turn: 1, step: 1, headerSeq: header!.seq, message: createDeveloperMessage({ source: { kind: 'tool-registry' }, content: [{ type: 'tool-addition', toolName: 'inspect' }] }) }, { surfaceOp: 'append' })
-        : session.append('user/message', createUserMessage({ content: [{ type: 'text', text: 'Keep another plugin context' }], source: { kind: 'plugin:other' } as never }), { surfaceOp: 'append' })
+        : session.append('user/message', createUserMessage({
+            content: [{ type: 'text', text: kind === 'runtime-context' ? '<system-reminder>\nStale context\n</system-reminder>' : kind === 'time-context' ? 'Time sampled while preparing turn 1, step 1: 2026-12-11T10:00:00+08:00' : `Keep ${kind}` }],
+            source: { kind: kind === 'foreign' ? 'plugin:other' : kind } as never,
+          }), { surfaceOp: 'append' })
     protectedSeqs.push(event.seq)
   }
   for (let turn = 1; turn <= (options.turns ?? 1); turn++) {
@@ -96,7 +99,64 @@ describe('safe native context replacement', () => {
     } finally { await f.dispose() }
   })
 
-  it.each(['system', 'developer', 'foreign'] as const)('keeps an entire raw range intact when %s content is interleaved', async middle => {
+  it.each(['runtime-context', 'time-context'] as const)('replaces a sealed raw range cleanly when ephemeral %s messages are interleaved', async middle => {
+    const f = await rawFixture({ leading: 'system', middle, turns: 2 })
+    try {
+      const originalSystem = structuredClone(f.session.deriveMessages()[0])
+      f.mark(); await f.run()
+      expect(f.errors).toEqual([])
+      await f.plugin.adminExpandBlock(f.namespace, f.block.id, 0)
+      expect(f.session.deriveMessages()).toHaveLength(2)
+      expect(f.session.deriveMessages()[0]).toEqual(originalSystem)
+      expect(JSON.stringify(f.session.deriveMessages()[1])).toContain(`Block: ${f.block.id} |`)
+      expect(JSON.stringify(f.session.deriveMessages())).not.toContain('Stale context')
+      expect(JSON.stringify(f.session.deriveMessages())).not.toContain('Time sampled while preparing')
+      expect(f.memory.listBlocks()[0]!.l5Raw).toEqual(f.raw)
+    } finally { await f.dispose() }
+  })
+
+  it.each(['runtime-context', 'time-context'] as const)('compresses a sealed range containing %s and its trailing marker without touching the next turn', async kind => {
+    const f = await rawFixture({ leading: 'system', middle: kind, turns: 2 })
+    try {
+      const block = f.block
+      const marker = f.session.append('user/message', createUserMessage({
+        content: [{ type: 'text', text: `[StrataGate historical conversation block]\nThe preceding turns ${block.startTurn}-${block.endTurn} are sealed as a historical conversation block.\nBlock: ${block.id} | Turns: ${block.startTurn}-${block.endTurn}\nLevel: L5` }],
+        source: dshMessageSource('notice'),
+      }), { surfaceOp: 'append' })
+      f.session.append('turn/start', { turn: 3 })
+      const current = f.session.append('user/message', createUserMessage({
+        content: [{ type: 'text', text: 'Current turn context' }], source: { kind } as never,
+      }), { surfaceOp: 'append' })
+      f.session.append('turn/end', { turn: 3, reason: { kind: 'completed' } })
+      expect(await f.plugin.adminExpandBlock(f.namespace, block.id, 0)).toMatchObject({ surfaceSync: { status: 'applied' } })
+      expect(f.session.surface.nodes).not.toContain(marker.seq)
+      expect(f.session.surface.nodes).toContain(current.seq)
+      const rendered = JSON.stringify(f.session.deriveMessages())
+      expect(rendered).toContain('Current turn context')
+      expect(rendered).toContain(`Block: ${block.id} |`)
+      expect(rendered).not.toContain('Stale context')
+      expect(rendered).not.toContain('Time sampled while preparing')
+      expect(f.memory.listBlocks()[0]!.l5Raw).toEqual(f.raw)
+      expect(f.errors).toEqual([])
+    } finally { await f.dispose() }
+  })
+
+  it.each(['runtime-context', 'time-context'] as const)('preserves current-turn %s outside the sealed block', async kind => {
+    const f = await rawFixture({ middle: kind, turns: 2 })
+    try {
+      f.session.append('turn/start', { turn: 3 })
+      const current = f.session.append('user/message', createUserMessage({
+        content: [{ type: 'text', text: 'Current turn context' }], source: { kind } as never,
+      }), { surfaceOp: 'append' })
+      f.mark(); await f.run()
+      expect(f.errors).toEqual([])
+      expect(f.session.surface.nodes).toContain(current.seq)
+      expect(JSON.stringify(f.session.deriveMessages())).toContain('Current turn context')
+      expect(f.memory.listBlocks()[0]!.l5Raw).toEqual(f.raw)
+    } finally { await f.dispose() }
+  })
+
+  it.each(['system', 'developer', 'foreign', 'agent-instructions', 'skill-catalog'] as const)('keeps an entire raw range intact when %s content is interleaved', async middle => {
     const f = await rawFixture({ middle, turns: 2 })
     try {
       const before = structuredClone(f.session.deriveMessages())

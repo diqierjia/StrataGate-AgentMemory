@@ -8,12 +8,12 @@ import AgentDefaultModel from '@deepseek-ai/dsh-agent-default-model'
 import LlmRuntime, { LlmAdapter, createUserMessage, type GenerateOptions, type StreamChunk } from '@deepseek-ai/dsh-llm'
 import SessionStore from '@deepseek-ai/dsh-session'
 import SessionProjections from '@deepseek-ai/dsh-session-projection'
-import SystemPrompt, { renderContextSections, renderContextSnapshot } from '@deepseek-ai/dsh-system-prompt'
+import SystemPrompt, { renderContextSections, renderPrompt, renderContextSnapshot } from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
 import { describe, expect, it, vi } from 'vitest'
 import * as plugin from '../src/index.js'
 import { dailyDate } from '../src/daily-notes.js'
-import { hostSupportsContextInterpolateFalse } from '../src/prompt-context-literal.js'
+import { hostSupportsSectionInterpolateFalse } from '../src/prompt-context-literal.js'
 import { estimateTokens, StrataGateRuntime } from '../src/runtime.js'
 
 describe('literal memory in a real DSH agent loop', () => {
@@ -48,38 +48,44 @@ describe('literal memory in a real DSH agent loop', () => {
       await execute('memory_daily_write', { date, title: 'literal', content: original })
       await execute('memory_profile_update', { field: 'standingInstructions', value: '{{foo}} {{host_var}}' })
       const noSession = await ctx.systemPrompt.assemble({} as never)
-      const profile = noSession.contexts.find(item => item.name === 'stratagate:persistent-profile')!
-      if (hostSupportsContextInterpolateFalse()) {
+      const profile = noSession.sections.find(item => item.name === 'stratagate:persistent-profile')!
+      if (hostSupportsSectionInterpolateFalse()) {
         expect((profile as { interpolate?: boolean }).interpolate).toBe(false)
         expect(profile.text).toContain('{{foo}} {{host_var}}')
       } else {
         expect(profile.text).toMatch(/^\{\{stratagate_literal_context_\d+\}\}$/)
         expect(profile).not.toHaveProperty('interpolate')
       }
-      expect(JSON.stringify(renderContextSections(noSession))).toContain('{{foo}} {{host_var}}')
+      expect(renderPrompt(noSession)).toContain('{{foo}} {{host_var}}')
       expect(renderContextSnapshot(noSession)).toContain('peer=HOST_EXPANDED')
       const assembly = await ctx.systemPrompt.assemble({ agent })
-      const daily = assembly.contexts.find(item => item.name === 'stratagate:daily-notes')!
-      if (hostSupportsContextInterpolateFalse()) {
+      const daily = assembly.sections.find(item => item.name === 'stratagate:daily-notes')!
+      if (hostSupportsSectionInterpolateFalse()) {
         expect((daily as { interpolate?: boolean }).interpolate).toBe(false)
       } else {
         expect(daily).not.toHaveProperty('interpolate')
       }
-      expect(JSON.stringify(renderContextSections(assembly))).toContain(original)
+      expect(renderPrompt(assembly)).toContain(original)
       expect(renderContextSnapshot(assembly)).toContain('peer=HOST_EXPANDED')
-      expect(renderContextSnapshot(assembly)).toContain(original)
+      expect(renderContextSnapshot(assembly)).not.toContain(original)
       const rawContexts = assembly.contexts.filter(({ name }) => name.startsWith('stratagate:')).map(item => {
         const match = /^\{\{(stratagate_literal_context_\d+)\}\}$/.exec(item.text)
         const text = match ? assembly.variables[match[1]!]! : item.text
         return { name: item.name, text }
       })
       const tools = ctx.tools.schemas(agent).filter(({ name }) => name.startsWith('memory_') || name === 'feedback_prepare' || name === 'stratagate_diagnostics')
-      const expected = estimateTokens(JSON.stringify({ sections: assembly.sections.filter(({ name }) => name.startsWith('tool:stratagate-')), contexts: rawContexts, tools }))
+      const rawSections = assembly.sections.filter(({ name }) => name.startsWith('tool:stratagate-') || name.startsWith('stratagate:')).map(item => {
+        const match = /^\{\{(stratagate_literal_context_\d+)\}\}$/.exec(item.text)
+        const text = match ? assembly.variables[match[1]!]! : item.text
+        return { ...item, text }
+      })
+      const expected = estimateTokens(JSON.stringify({ sections: [...assembly.sections.filter(({ name }) => name.startsWith('tool:stratagate-')), ...rawSections.filter(({ name }) => name.startsWith('stratagate:')).map(({ name, text }) => ({ name, text }))], contexts: rawContexts, tools }))
       expect(diagnostic.mock.calls.some(([id, , tokens]) => id === String(agent.session.id) && tokens === expected)).toBe(true)
       agent.followup(createUserMessage({ content: [{ type: 'text', text: 'hello' }], source: { kind: 'user' } }))
       await agent.whenIdle()
       expect(requests).toHaveLength(1)
-      expect(JSON.stringify(requests[0]!.messages)).toContain(original)
+      expect(JSON.stringify(requests[0]!.system ?? requests[0]!.messages)).toContain(original)
+      expect(JSON.stringify(requests[0]!.messages.filter(m => m.role !== 'system'))).not.toContain(original)
       expect(JSON.stringify(requests[0]!.messages)).not.toContain('{{stratagate_literal_context_')
       expect(JSON.stringify(await execute('memory_daily_read', { date }))).toContain(original)
       expect(agent.session.snapshotEvents().some(event => event.type === 'assistant/message')).toBe(true)

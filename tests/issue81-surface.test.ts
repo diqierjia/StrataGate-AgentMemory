@@ -172,9 +172,11 @@ describe('native sealed surface', () => {
         if (index === 0) await execute('memory_daily_write', { date: '2026-10-28', title: '进度', content: '测试记录' })
         const assembly = await ctx.systemPrompt.assemble({ agent })
         expect(assembly.sections.some(section => section.name === 'tool:stratagate-memory')).toBe(true)
-        for (const name of ['stratagate:persistent-profile', 'stratagate:memory-directory', 'stratagate:auto-memory', 'stratagate:daily-notes']) {
-          expect(assembly.contexts.map(context => context.name)).toContain(name)
+        for (const name of ['stratagate:persistent-profile', 'stratagate:memory-directory', 'stratagate:daily-notes']) {
+          expect(assembly.sections.map(section => section.name)).toContain(name)
+          expect(assembly.contexts.map(context => context.name)).not.toContain(name)
         }
+        expect(assembly.contexts.map(context => context.name)).toContain('stratagate:auto-memory')
         assemblies.push(assembly)
       }
       expect(blockSurfaceMessage(sessions[1]!.eventAt(sessions[1]!.surface.nodes.at(-1)!))?.kind).toBe('tail-marker')

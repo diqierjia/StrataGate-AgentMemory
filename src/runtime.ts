@@ -5564,10 +5564,16 @@ function sealedSurfaceSeqs(session: Session, endTurn: number, block: MemoryBlock
   return safeBlockSurfaceRange(session, block, range) ? range : null
 }
 
+function isEphemeralHostContextEvent(event: SessionEvent | undefined): boolean {
+  if (event?.type !== 'user/message') return false
+  const kind: string = event.data.source.kind
+  return kind === 'runtime-context' || kind === 'time-context'
+}
+
 function replaceableBlockEvent(event: SessionEvent | undefined, blockId: string): boolean {
   if (event?.type === 'assistant/message' || event?.type === 'tool/result') return true
   return event?.type === 'user/message'
-    && (event.data.source.kind === 'user' || blockSurfaceMessage(event)?.id === blockId)
+    && (event.data.source.kind === 'user' || isEphemeralHostContextEvent(event) || blockSurfaceMessage(event)?.id === blockId)
 }
 
 function turnAtSurfaceSeq(session: Session, seq: SessionSeq): number | undefined {
@@ -5643,7 +5649,7 @@ function safeBlockSurfaceRange(session: Session, block: MemoryBlock, seqs: reado
       const eventTurns = surfaceEventTurns(session, event)
       return eventTurns.size > 0 && [...eventTurns].every(turn => sourceTurns.has(turn))
     }
-    if (event?.type === 'user/message' && event.data.source.kind === 'user') {
+    if (event?.type === 'user/message' && (event.data.source.kind === 'user' || isEphemeralHostContextEvent(event))) {
       return sourceTurns.has(turnAtSurfaceSeq(session, seq) ?? -1)
     }
     return false

@@ -49,6 +49,15 @@ describe('literal prompt entries', () => {
     expect(rendered.slice(1).every(entry => entry.text === '{{existing_var}}')).toBe(true)
   })
 
+  it('keeps fallback variables distinct across section and context protection', () => {
+    const variables = { stratagate_literal_context_0: 'host' }
+    const sections = protectPromptLiterals([{ name: 'profile', text: '{{profile}}' }], variables, false)
+    const contexts = protectPromptLiterals([{ name: 'auto', text: '{{auto}}' }], sections.variables ?? variables, false)
+    expect(sections.entries[0]!.text).toBe('{{stratagate_literal_context_1}}')
+    expect(contexts.entries[0]!.text).toBe('{{stratagate_literal_context_2}}')
+    expect(contexts.variables).toMatchObject({ stratagate_literal_context_0: 'host', stratagate_literal_context_1: '{{profile}}', stratagate_literal_context_2: '{{auto}}' })
+  })
+
   it('leaves plain entries and assemblies without variables unchanged in fallback mode', () => {
     const plain = [{ name: 'stratagate:daily-notes', text: 'plain' }]
     expect(protectPromptLiterals(plain, {}, false)).toEqual({ entries: plain })

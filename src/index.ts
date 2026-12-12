@@ -22,7 +22,7 @@ import { registerAdminRoutes } from './web.js'
 import { assertCompatibleDshRuntime, assertDshHostContract } from './dsh-compatibility.js'
 import { installRetrievalFinalization } from './retrieval-finalization.js'
 import { migrateLegacyCitationSessions } from './legacy-session.js'
-import { protectPromptLiterals } from './prompt-context-literal.js'
+import { hostSupportsSectionInterpolateFalse, protectPromptLiterals } from './prompt-context-literal.js'
 import type {} from '@deepseek-ai/dsh-agent-default-model'
 import type {} from '@deepseek-ai/cordis-plugin-loader'
 import type {} from '@deepseek-ai/dsh-agent'
@@ -208,15 +208,23 @@ export async function apply(ctx: Context, config: StrataGateConfig): Promise<() 
   ctx.on('system-prompt/assemble', async (_assembly, context, next) => {
     const assembled = await next()
     if (context.agent?.session && runtime.isDreamingSession(context.agent.session)) return assembled
-    const contexts = [...assembled.contexts]
+    const addedSections: typeof assembled.sections = []
+    const addedContexts: typeof assembled.contexts = []
     const finalize = () => {
-      const protectedContexts = protectPromptLiterals(contexts.slice(assembled.contexts.length), assembled.variables)
-      const allContexts = [...assembled.contexts, ...protectedContexts.entries]
-      return protectedContexts.variables ? { ...assembled, contexts: allContexts, variables: protectedContexts.variables } : { ...assembled, contexts: allContexts }
+      const protectedSections = protectPromptLiterals(addedSections, assembled.variables, hostSupportsSectionInterpolateFalse())
+      const varsAfterSections = protectedSections.variables ?? assembled.variables
+      const protectedContexts = protectPromptLiterals(addedContexts, varsAfterSections)
+      const variables = protectedContexts.variables ?? protectedSections.variables
+      const sections = addedSections.length > 0 ? [...assembled.sections, ...protectedSections.entries] : assembled.sections
+      const contexts = addedContexts.length > 0 ? [...assembled.contexts, ...protectedContexts.entries] : assembled.contexts
+      return variables ? { ...assembled, sections, contexts, variables } : { ...assembled, sections, contexts }
     }
+    // Keep session-stable background (profile, directory, daily notes) in system
+    // prompt sections so per-turn auto-memory changes never cause DSH to re-append
+    // them into every turn's <system-reminder>.
     try {
       const profile = runtime.renderProfileContext()
-      if (profile) contexts.push({ name: 'stratagate:persistent-profile', text: profile })
+      if (profile) addedSections.push({ name: 'stratagate:persistent-profile', text: profile })
     } catch (error) {
       ctx.logger.warn(`stratagate-memory profile context failed: ${renderError(error)}`)
       throw error
@@ -224,7 +232,7 @@ export async function apply(ctx: Context, config: StrataGateConfig): Promise<() 
     const session = context.agent?.session
     if (!session) return finalize()
     // Open/cache Memory through Auto Context first so cold directory navigation
-    // reuses the active space. Keep the directory first in the injected prompt.
+    // reuses the active space.
     let autoMemory: { name: string; text: string } | undefined
     try {
       const text = await runtime.buildAutoContext(session)
@@ -235,18 +243,18 @@ export async function apply(ctx: Context, config: StrataGateConfig): Promise<() 
     }
     try {
       const directory = await runtime.buildMemoryDirectory(session)
-      if (directory) contexts.push({ name: 'stratagate:memory-directory', text: directory })
+      if (directory) addedSections.push({ name: 'stratagate:memory-directory', text: directory })
     } catch (error) {
       ctx.logger.warn(`stratagate-memory directory failed: ${renderError(error)}`)
       runtime.notePluginError(session, error, 'directory')
     }
-    if (autoMemory) contexts.push(autoMemory)
     const dailyNotes = await runtime.buildDailyContext(session)
-    if (dailyNotes) contexts.push({ name: 'stratagate:daily-notes', text: dailyNotes })
+    if (dailyNotes) addedSections.push({ name: 'stratagate:daily-notes', text: dailyNotes })
+    if (autoMemory) addedContexts.push(autoMemory)
     const toolSchemas = ctx.tools.schemas(context.agent).filter(({ name }) => name.startsWith('memory_') || name === 'feedback_prepare' || name === 'stratagate_diagnostics')
     runtime.trackDiagnosticSession(String(session.id), runtime.namespaceFor(session), estimateTokens(JSON.stringify({
-      sections: assembled.sections.filter(({ name }) => name.startsWith('tool:stratagate-')),
-      contexts: contexts.filter(({ name }) => name.startsWith('stratagate:')), tools: toolSchemas,
+      sections: [...assembled.sections.filter(({ name }) => name.startsWith('tool:stratagate-')), ...addedSections],
+      contexts: addedContexts, tools: toolSchemas,
     })))
     return finalize()
   })
