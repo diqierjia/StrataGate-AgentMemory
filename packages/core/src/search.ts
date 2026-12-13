@@ -46,29 +46,45 @@ export interface RankedItem<T> {
   score: number;
 }
 
+interface SearchDocument {
+  length: number;
+  frequencies: ReadonlyMap<string, number>;
+}
+
+function searchDocument(tokens: string[], terms: ReadonlySet<string>): SearchDocument {
+  const frequencies = new Map<string, number>();
+  for (const token of tokens) {
+    if (terms.has(token)) frequencies.set(token, (frequencies.get(token) ?? 0) + 1);
+  }
+  return { length: tokens.length, frequencies };
+}
+
 /** BM25 ranks only documents with a real query-term match. */
 export function bm25Rank<T extends { id: string }>(
   items: readonly T[],
   query: string,
-  document: (item: T) => string[],
+  document: (item: T) => string[] | SearchDocument,
 ): Array<RankedItem<T>> {
-  const terms = [...new Set(searchTokens(query))];
-  if (terms.length === 0 || items.length === 0) return [];
-  const documents = items.map((item) => document(item));
+  const terms = new Set(searchTokens(query));
+  if (terms.size === 0 || items.length === 0) return [];
+  const documents = items.map((item) => {
+    const result = document(item);
+    return Array.isArray(result) ? searchDocument(result, terms) : result;
+  });
   const averageLength = documents.reduce((total, tokens) => total + tokens.length, 0) / documents.length || 1;
   const documentFrequency = new Map<string, number>();
-  for (const tokens of documents) {
-    for (const token of new Set(tokens)) {
-      documentFrequency.set(token, (documentFrequency.get(token) ?? 0) + 1);
+  for (const { frequencies } of documents) {
+    const scanQuery = terms.size < frequencies.size;
+    const lookup = scanQuery ? frequencies : terms;
+    for (const term of scanQuery ? terms : frequencies.keys()) {
+      if (lookup.has(term)) documentFrequency.set(term, (documentFrequency.get(term) ?? 0) + 1);
     }
   }
 
   const k1 = 1.2;
   const b = 0.75;
   return items.map((item, index) => {
-    const tokens = documents[index] ?? [];
-    const frequencies = new Map<string, number>();
-    for (const token of tokens) frequencies.set(token, (frequencies.get(token) ?? 0) + 1);
+    const { length, frequencies } = documents[index]!;
     let score = 0;
     for (const term of terms) {
       const frequency = frequencies.get(term) ?? 0;
@@ -79,7 +95,7 @@ export function bm25Rank<T extends { id: string }>(
       );
       score += inverseDocumentFrequency * (
         (frequency * (k1 + 1))
-        / (frequency + k1 * (1 - b + b * tokens.length / averageLength))
+        / (frequency + k1 * (1 - b + b * length / averageLength))
       );
     }
     return { item, score };
