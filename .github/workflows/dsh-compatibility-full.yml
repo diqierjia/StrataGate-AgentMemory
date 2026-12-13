@@ -22,7 +22,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
-        dsh: [0.1.2-rc.1, 0.1.5-rc.1, 0.1.6-alpha.1, 0.1.7-rc.1, 0.1.7-rc.2, 0.2.0-rc.1, 0.2.0-rc.2, 0.2.1-rc.5, 0.2.2-rc.1]
+        dsh: [0.1.7-rc.1, 0.1.7-rc.2, 0.2.0-rc.1, 0.2.0-rc.2, 0.2.1-rc.5, 0.2.2-rc.1]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -53,6 +53,11 @@ jobs:
           DSH_VERSION: ${{ matrix.dsh }}
           DSH_ISOLATE_ROOT: ${{ runner.temp }}/stratagate-dsh-isolate
         run: node scripts/dsh-cli-isolate.mjs
+      - name: Run full DSH compatibility suite in isolated CLI root
+        run: node scripts/run-dsh-compatibility.mjs
+        env:
+          DSH_VERSION: ${{ matrix.dsh }}
+          DSH_ISOLATE_ROOT: ${{ runner.temp }}/stratagate-dsh-isolate
       - name: Save isolated DSH CLI
         if: steps.isolate-cli.outputs.cache_save == 'true' && steps.isolate-cache.outputs.cache-hit != 'true'
         continue-on-error: true
@@ -60,8 +65,3 @@ jobs:
         with:
           path: ${{ runner.temp }}/stratagate-dsh-isolate
           key: dsh-isolate-v1-${{ runner.os }}-${{ matrix.dsh }}-${{ steps.node.outputs.node-version }}-${{ hashFiles('scripts/dsh-cli-isolate.mjs') }}
-      - name: Run full DSH compatibility suite in isolated CLI root
-        run: node scripts/run-dsh-compatibility.mjs
-        env:
-          DSH_VERSION: ${{ matrix.dsh }}
-          DSH_ISOLATE_ROOT: ${{ runner.temp }}/stratagate-dsh-isolate

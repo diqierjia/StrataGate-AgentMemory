@@ -9,11 +9,6 @@ on:
         description: Exact package version committed on main
         required: true
         type: string
-      allow_unavailable_dsh_0_1_5:
-        description: Explicitly skip the unavailable DSH 0.1.5 smoke and verify 0.1.2 only
-        required: false
-        default: false
-        type: boolean
       skip_dsh_smoke:
         description: Explicitly skip DSH runtime smoke after manual acceptance
         required: false
@@ -108,10 +103,7 @@ jobs:
           DSH_MATRIX: ${{ inputs.full_dsh_matrix && 'full' || 'representative' }}
           SKIP_DSH_SMOKE: ${{ inputs.skip_dsh_smoke && 'true' || 'false' }}
         run: |
-          if [ "${{ inputs.allow_unavailable_dsh_0_1_5 }}" = 'true' ]; then
-            DSH_VERSION='0.1.2-rc.1'
-            echo "::warning::DSH 0.1.5 smoke was explicitly waived; verifying $DSH_VERSION only"
-          elif [ "$DSH_MATRIX" = 'representative' ]; then
+          if [ "$DSH_MATRIX" = 'representative' ]; then
             DSH_VERSION="$(node -p 'require("./package.json").dshWorkshop.compatibility.currentVersion')"
             echo "Verifying the current DSH host only; use full_dsh_matrix for the historical matrix"
           else

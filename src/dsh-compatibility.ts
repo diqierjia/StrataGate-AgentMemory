@@ -35,8 +35,7 @@ export type DshRuntimePackageVersions = Readonly<Record<(typeof RUNTIME_PACKAGES
 
 export const STRATAGATE_MESSAGE_SOURCE_KIND = 'plugin:stratagate-memory' as const
 
-const DSH_RUNTIME_RANGE = '0.1.2-rc.1 || >=0.1.5-rc.2 <0.3.0-0'
-const MODERN_API_RANGE = '>=0.1.7-rc.1'
+const DSH_RUNTIME_RANGE = '>=0.1.7-rc.1 <0.3.0-0'
 const SESSION_FORMAT_RUNTIME_RANGE = '>=0.2.0-0'
 const DSH_022_VENDOR_RUNTIME_RANGE = '>=0.2.2-0 <0.3.0-0'
 const SEMVER_OPTIONS = { includePrerelease: true }
@@ -59,12 +58,10 @@ export function assertDshHostContract(ctx: Context): void {
 }
 
 export function buildDshMessageSource(
-  version: string,
+  _version: string,
   form?: 'instructions' | 'catalog' | 'snapshot' | 'notice' | 'relay' | 'recall',
 ): any {
-  const source = satisfies(version, MODERN_API_RANGE, SEMVER_OPTIONS)
-    ? { kind: STRATAGATE_MESSAGE_SOURCE_KIND }
-    : { kind: 'plugin', plugin: 'stratagate-memory' }
+  const source = { kind: STRATAGATE_MESSAGE_SOURCE_KIND }
   return form ? { ...source, form } : source
 }
 
@@ -77,10 +74,8 @@ function installedVersion(packageName: string): string {
   return '<missing>'
 }
 
-export function buildDshReplaceSurfaceOp(version: string, start: number, end: number): any {
-  return version === '0.1.2-rc.1'
-    ? { op: 'replace', start, end }
-    : { op: 'replace', startSeq: start, endSeq: end }
+export function buildDshReplaceSurfaceOp(_version: string, start: number, end: number): any {
+  return { op: 'replace', startSeq: start, endSeq: end }
 }
 
 export function dshReplaceSurfaceOp(start: number, end: number): any {
@@ -122,21 +117,17 @@ export function classifyDshRuntime(packageVersions: DshRuntimePackageVersions): 
   // used by startup migration and native Session checkpoint persistence.
   const sameSessionFormatFamily = !satisfies(dshVersion, SESSION_FORMAT_RUNTIME_RANGE, SEMVER_OPTIONS)
     || SESSION_FORMAT_PACKAGES.every((name) => packageVersions[name] === dshVersion)
-  const modernApi = satisfies(dshVersion, MODERN_API_RANGE, SEMVER_OPTIONS)
   const dsh022VendorFamily = satisfies(dshVersion, DSH_022_VENDOR_RUNTIME_RANGE, SEMVER_OPTIONS)
-  const compatibleVendors = modernApi
-    ? dsh022VendorFamily
+  const compatibleVendors = dsh022VendorFamily
       ? isCompatiblePatch(packageVersions['@deepseek-ai/cordis'], 4, 1, 0)
         && isCompatiblePatch(packageVersions['@deepseek-ai/schemastery'], 3, 19, 0)
       : isCompatiblePatch(packageVersions['@deepseek-ai/cordis'], 4, 0, 4)
         && isCompatiblePatch(packageVersions['@deepseek-ai/schemastery'], 3, 18, 4)
-    : packageVersions['@deepseek-ai/cordis'] === '4.0.2'
-      && packageVersions['@deepseek-ai/schemastery'] === '3.18.2'
   if (satisfies(dshVersion, DSH_RUNTIME_RANGE, SEMVER_OPTIONS)
     && sameDshFamily
     && sameSessionFormatFamily
     && compatibleVendors) {
-    return { cliVersion: dshVersion === '0.1.5-rc.2' ? '0.1.5-rc.1' : dshVersion, packageVersions }
+    return { cliVersion: dshVersion, packageVersions }
   }
 
   const found = RUNTIME_PACKAGES.map((name) => `${name}@${packageVersions[name]}`).join(', ')
@@ -144,7 +135,7 @@ export function classifyDshRuntime(packageVersions: DshRuntimePackageVersions): 
     'StrataGate cannot start because this DSH profile resolves an unsupported or mixed core runtime. '
     + `Resolved: ${found}. Supported DSH versions: ${DSH_RUNTIME_RANGE} (including prereleases). `
     + 'Core DSH packages must share one version; DSH 0.2.0 and later also require matching Session Format packages. '
-    + 'DSH 0.2.2 and later require Cordis 4.1.x from 4.1.0 and Schemastery 3.19.x from 3.19.0; earlier modern hosts require Cordis 4.0.x from 4.0.4 and Schemastery 3.18.x from 3.18.4, while older hosts use 4.0.2 and 3.18.2. '
+    + 'DSH 0.2.2 and later require Cordis 4.1.x from 4.1.0 and Schemastery 3.19.x from 3.19.0; earlier supported hosts require Cordis 4.0.x from 4.0.4 and Schemastery 3.18.x from 3.18.4. '
     + 'Reinstall or update stratagate-dsh through `dsh plugin --profile <name> add <package>` so the host supplies its peers.',
   )
 }

@@ -58,26 +58,11 @@ test('npm view text can carry a log prefix or a version list', () => {
   assert.throws(() => manifestFromNpmView('no json', version), /did not return JSON/)
 })
 
-test('legacy hosts keep Cordis 4.0.2 and modern hosts keep the CLI range', () => {
+test('supported hosts keep the CLI vendor ranges', () => {
   const hostDependencies = {
     '@deepseek-ai/cordis': '~4.0.4',
     '@deepseek-ai/schemastery': '~3.18.4',
-    '@deepseek-ai/dsh-session': '0.1.2-rc.1',
-  }
-  for (const host of ['0.1.2-rc.1', '0.1.5-rc.1', '0.1.6-alpha.1']) {
-    const overrides = buildPinnedOverrides({
-      version: host,
-      hostDependencies,
-      localInternalNames: ['@deepseek-ai/dsh-tools'],
-    })
-    const pinned = host === '0.1.5-rc.1' ? '0.1.5-rc.2' : host
-    assert.equal(overrides['@deepseek-ai/cordis'], '4.0.2', host)
-    assert.equal(overrides['@deepseek-ai/schemastery'], '3.18.2', host)
-    assert.equal(overrides['@deepseek-ai/cordis-plugin-loader'], '1.0.3', host)
-    assert.equal(overrides['@deepseek-ai/dsh-session'], pinned, host)
-    assert.equal(overrides['@deepseek-ai/dsh-tools'], pinned, host)
-    assert.equal(overrides['@deepseek-ai/dsh-agent-presets'], pinned, host)
-    assert.equal(overrides['@deepseek-ai/dsh-settings-file'], pinned, host)
+    '@deepseek-ai/dsh-session': '0.1.7-rc.1',
   }
   for (const host of ['0.1.7-rc.1', '0.1.7-rc.2', '0.2.0-rc.2', '0.2.2-rc.1']) {
     const overrides = buildPinnedOverrides({ version: host, hostDependencies, localInternalNames: [] })
