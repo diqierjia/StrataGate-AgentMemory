@@ -2218,7 +2218,7 @@ export class StrataGateRuntime {
       for (const seq of session.surface.nodes) {
         const event = session.eventAt(seq)
         const message = event && session.deriveEventMessage(event)
-        const tokens = message ? estimateTokens(JSON.stringify(message)) : 0
+        const tokens = message ? surfaceMessageTokens(message) : 0
         before += tokens
         if (replaced.has(seq)) removed += tokens
       }
@@ -5847,7 +5847,7 @@ function originalCheckpointSourceTokens(session: Session, seq: SessionSeq): numb
       if (!sources?.length) {
         if (blockSurfaceMessage(event)?.kind === 'tail-marker') {
           const message = session.deriveEventMessage(event)
-          return message ? estimateTokens(JSON.stringify(message)) : 0
+          return message ? surfaceMessageTokens(message) : 0
         }
         return null
       }
@@ -5860,7 +5860,7 @@ function originalCheckpointSourceTokens(session: Session, seq: SessionSeq): numb
       return total
     }
     const message = session.deriveEventMessage(event)
-    return message ? estimateTokens(JSON.stringify(message)) : null
+    return message ? surfaceMessageTokens(message) : null
   }
   return visit(seq)
 }
@@ -5925,11 +5925,7 @@ function selectCompressedBlockSurface(
   block: MemoryBlock,
   context: BlockContextEntry,
 ): string | null {
-  const before = sourceSeqs.reduce((sum, seq) => {
-    const event = session.eventAt(seq)
-    const message = event && session.deriveEventMessage(event)
-    return sum + (message ? estimateTokens(JSON.stringify(message)) : 0)
-  }, 0)
+  const before = surfaceRangeTokens(session, sourceSeqs)
   const checkpointLimit = surfaceCheckpointLimit(session)
   // Use the same token estimator for the visible replacement. The event JSON
   // wrapper is small, but count it on both sides for a conservative comparison.
@@ -5966,11 +5962,19 @@ function renderBlockTailMarker(block: MemoryBlock): string {
   return `[StrataGate historical conversation block]\nThe preceding turns ${block.startTurn}-${block.endTurn} are sealed as a historical conversation block.\nBlock: ${block.id} | Turns: ${block.startTurn}-${block.endTurn}\nLevel: L5`
 }
 
+function surfaceMessageTokens(message: NonNullable<ReturnType<Session['deriveEventMessage']>>): number {
+  const source = message.source
+  if (message.role === 'user' && String(source.kind) === 'runtime-context' && 'sections' in source) {
+    return estimateTokens(JSON.stringify({ ...message, source: { ...source, sections: undefined } }))
+  }
+  return estimateTokens(JSON.stringify(message))
+}
+
 function surfaceRangeTokens(session: Session, seqs: readonly SessionSeq[]): number {
   return seqs.reduce((sum, seq) => {
     const event = session.eventAt(seq)
     const message = event && session.deriveEventMessage(event)
-    return sum + (message ? estimateTokens(JSON.stringify(message)) : 0)
+    return sum + (message ? surfaceMessageTokens(message) : 0)
   }, 0)
 }
 
