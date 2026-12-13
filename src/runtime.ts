@@ -81,6 +81,7 @@ import type { ResolvedConfig } from './config.js'
 import { EmbeddingBridge } from './embedding.js'
 import { renderBlocks, TurnFolder, type FoldedTurn } from './fold.js'
 import { dshMessageSource, dshReplaceSurfaceOp, isStrataGateMessageSource } from './dsh-compatibility.js'
+import { isMemoryUpdate, memoryUpdateOrigin } from './memory-prompt-updates.js'
 import { DshModelBridge } from './llm.js'
 import {
   DshMetadataStore,
@@ -5599,7 +5600,8 @@ function sealedSurfaceSeqs(session: Session, endTurn: number, block: MemoryBlock
           if (!replaceableBlockEvent(current, block.id)) return false
           if ((current?.type === 'assistant/message' || current?.type === 'tool/result')
             && !surfaceEventBelongsToTurn(session, current, open!.turn)) return false
-          if (seq > open!.start && seq < event.seq) return true
+          const originalSeq = current ? memoryUpdateOrigin(session, current) : seq
+          if (originalSeq > open!.start && originalSeq < event.seq) return true
           return (current?.type === 'tool/result' || current?.type === 'assistant/message')
             && surfaceEventBelongsToTurn(session, current, open!.turn)
             && current.surfaceOp !== 'append'
@@ -5645,7 +5647,7 @@ function sealedSurfaceSeqs(session: Session, endTurn: number, block: MemoryBlock
 function isEphemeralHostContextEvent(event: SessionEvent | undefined): boolean {
   if (event?.type !== 'user/message') return false
   const kind: string = event.data.source.kind
-  return kind === 'runtime-context' || kind === 'time-context'
+  return kind === 'runtime-context' || kind === 'time-context' || isMemoryUpdate(event)
 }
 
 function replaceableBlockEvent(event: SessionEvent | undefined, blockId: string): boolean {
@@ -5728,7 +5730,7 @@ function safeBlockSurfaceRange(session: Session, block: MemoryBlock, seqs: reado
       return eventTurns.size > 0 && [...eventTurns].every(turn => sourceTurns.has(turn))
     }
     if (event?.type === 'user/message' && (event.data.source.kind === 'user' || isEphemeralHostContextEvent(event))) {
-      return sourceTurns.has(turnAtSurfaceSeq(session, seq) ?? -1)
+      return sourceTurns.has(turnAtSurfaceSeq(session, memoryUpdateOrigin(session, event)) ?? -1)
     }
     return false
   })
@@ -5859,7 +5861,7 @@ function originalCheckpointSourceTokens(session: Session, seq: SessionSeq): numb
     const event = session.eventAt(sourceSeq)
     if (!event) return null
     if (event.type === 'user/message'
-      && isStrataGateMessageSource(event.data.source)) {
+      && isStrataGateMessageSource(event.data.source) && !isMemoryUpdate(event)) {
       const sources = event.sourceEventSeqs
       if (!sources?.length) {
         if (blockSurfaceMessage(event)?.kind === 'tail-marker') {
