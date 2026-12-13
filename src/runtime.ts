@@ -69,7 +69,7 @@ import {
 } from '@diqier/stratagate'
 // Value import: the semantic lane filters with the same predicate the lexical
 // lanes use, so a vector hit cannot bypass the caller's structured filters.
-import { eventMatchesSearchFilters } from '@diqier/stratagate'
+import { eventMatchesSearchFilters, eventSearchTime } from '@diqier/stratagate'
 import { SqliteStorage } from '@diqier/stratagate/sqlite'
 import type {
   AgentEventRecordResult,
@@ -170,6 +170,7 @@ type SearchScope = 'all' | 'current' | 'namespace' | 'session'
 interface WorkspaceFilter { scope?: SearchScope | undefined; workspace?: string | undefined }
 interface GroupedHit {
   item: Record<string, unknown>
+  timeOrder?: number
   ref?: string
   target?: EvidenceTarget
   score?: number
@@ -1312,7 +1313,12 @@ export class StrataGateRuntime {
         available: memory.hasSearchableEvents?.({ agentMemoryWeight: this.agentMemoryRetrievalWeight }),
         hits: results.map(({ event, score }) => {
           const ref = `event:${event.id}`
-          return { ref, score, item: compactEvent(event, score), target: { eventIds: [event.id], elementIds: [],
+          const time = eventSearchTime(event)
+          const intent = filters.temporalIntent
+          const byTime = intent === 'first' || intent === 'latest'
+          return { ref, score, item: compactEvent(event, score, filters, time),
+            ...(byTime ? { timeOrder: time ? time.timestamp * (intent === 'latest' ? -1 : 1) : Number.MAX_SAFE_INTEGER } : {}),
+            target: { eventIds: [event.id], elementIds: [],
             citation: citation('event', event.id, event.title, ref, 'eventId') } }
         }) }
     }))
@@ -3083,7 +3089,8 @@ export class StrataGateRuntime {
     const capacity = Math.max(1, Math.min(20, Math.floor(limit)))
     const ranked = lanes.flatMap((lane) => lane.hits.map((hit, index) => ({ lane, hit, index })))
     const sortHits = (a: typeof ranked[number], b: typeof ranked[number]) =>
-      (b.hit.score ?? 0) - (a.hit.score ?? 0) || a.index - b.index || a.lane.namespace.localeCompare(b.lane.namespace)
+      (a.hit.timeOrder ?? 0) - (b.hit.timeOrder ?? 0)
+      || (b.hit.score ?? 0) - (a.hit.score ?? 0) || a.index - b.index || a.lane.namespace.localeCompare(b.lane.namespace)
     const currentHits = ranked.filter(({ lane }) => lane.namespace === current).sort(sortHits)
     const protectedHits = currentHits.slice(0, Math.ceil(capacity / 2))
     const protectedSet = new Set(protectedHits)
@@ -6033,13 +6040,25 @@ function blockCitationTitle(block: MemoryBlock | undefined): string {
   return block?.l0Title?.trim() || (block ? `Block ${block.sequence}` : 'Block')
 }
 
-function compactEvent(event: EventCard, score: number): Record<string, unknown> {
+function compactEvent(event: EventCard, score: number, filters: SearchOptions, time: ReturnType<typeof eventSearchTime>): Record<string, unknown> {
   const agentRecorded = event.tags.includes('agent-recorded')
+  const unmatched = (filters.participants ?? []).filter(person => !eventMatchesSearchFilters(event, { participants: [person] }))
+  const unmatchedFilters = {
+    ...(unmatched.length ? { participants: unmatched } : {}),
+    ...(filters.eventType && !eventMatchesSearchFilters(event, { eventType: filters.eventType }) ? { eventType: filters.eventType } : {}),
+    ...((filters.happenedFrom || filters.happenedTo) && !eventMatchesSearchFilters(event, {
+      ...(filters.happenedFrom ? { happenedFrom: filters.happenedFrom } : {}),
+      ...(filters.happenedTo ? { happenedTo: filters.happenedTo } : {}),
+    }) ? { happenedRange: true } : {}),
+  }
   return {
     id: event.id,
     title: compactText(event.title, 240),
     summary: compactText(event.summary),
-    sourceTime: event.temporal.happenedStart ?? event.temporal.mentionedAt ?? event.createdAt,
+    sourceTime: time?.time ?? null,
+    ...(filters.temporalIntent ? { sourceTimeBasis: time?.basis ?? 'unknown' } : {}),
+    ...(filters.participants?.length ? { participants: event.temporal.participants ?? [] } : {}),
+    ...(Object.keys(unmatchedFilters).length ? { unmatchedFilters } : {}),
     temporal: compactTemporal(event),
     ...(event.sourceBlockId !== undefined ? { sourceBlockId: event.sourceBlockId } : {}),
     status: event.status,
