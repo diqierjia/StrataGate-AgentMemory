@@ -5671,10 +5671,14 @@ function sourceTurnsForBlock(session: Session, block: MemoryBlock): Set<number> 
   if (stableTurns.length > 0) return new Set(stableTurns)
   const sourceTimes = new Set(block.l5Raw.filter((message) => message.role === 'user')
     .map((message) => Date.parse(message.createdAt)))
-  return new Set(session.snapshotEvents()
+  const matching = session.snapshotEvents()
     .filter((event): event is Extract<SessionEvent, { type: 'turn/end' }> => event.type === 'turn/end'
       && sourceTimes.has(event.time))
-    .map((event) => event.data.turn))
+  // An update can be retired after its original turn. In that case a shared
+  // legacy timestamp cannot safely establish the range that owns it.
+  if (new Set(matching.map(event => event.time)).size !== matching.length
+    && session.surface.nodes.some(seq => isMemoryUpdate(session.eventAt(seq)))) return new Set()
+  return new Set(matching.map(event => event.data.turn))
 }
 
 function sourceTurnNumbersForBlock(block: MemoryBlock): number[] {

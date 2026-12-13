@@ -143,7 +143,7 @@ describe('incremental memory updates', () => {
         source: { provider: 'test', model: 'test' }, content: [{ type: 'text', text: answer }],
       }) }, { surfaceOp: 'append' })
       const end = session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
-      await memory.appendTurn({ user: question, assistant: answer, threadId: String(session.id), createdAt: new Date(end.time).toISOString() })
+      await memory.appendTurn({ user: question, assistant: answer, threadId: String(session.id), userMessageId: `dsh:${String(session.id)}:turn:1:user`, createdAt: new Date(end.time).toISOString() })
       const block = memory.listBlocks()[0]!
       session.append('turn/start', { turn: 2 })
       if (retired) {
@@ -161,6 +161,45 @@ describe('incremental memory updates', () => {
       expect(text).toContain(`Block: ${block.id} |`)
       expect(text).not.toContain('记忆更新')
       expect(memory.listBlocks()[0]!.l5Raw).toEqual(block.l5Raw)
+    } finally { await runtime.close() }
+  })
+
+  it('preserves current messages when legacy turn timestamps collide', async () => {
+    const session = Session.create('delta-legacy-collision' as never)
+    const runtime = surfaceRuntime(':memory:')
+    const memory = StrataGate.inMemory({ blockTurnSize: 1, summarizer: async () => ({
+      l0Title: 'Saved', l0Tags: [], l1Summary: 'Saved summary', l2Keypoints: [], shouldExtract: false,
+    }) })
+    const internals = runtime as unknown as SurfaceInternals
+    const namespace = runtime.namespaceFor(session)
+    internals.spaces.set(namespace, Promise.resolve(memory))
+    internals.knownSessions.set(String(session.id), new WeakRef(session))
+    try {
+      const question = 'History. '.repeat(150)
+      const answer = 'Answer. '.repeat(150)
+      session.append('turn/start', { turn: 1 })
+      session.append('system/message', { turn: 1, step: 1, message: createSystemMessage('base') }, { surfaceOp: 'append' })
+      session.append('user/message', user(question), { surfaceOp: 'append' })
+      session.append('user/message', createUserMessage({
+        source: dshMessageSource('recall'), content: [{ type: 'text', text: '[StrataGate 记忆更新]\n旧内容' }],
+      }), { surfaceOp: 'append' })
+      session.append('assistant/message', { turn: 1, step: 1, stream: [], message: createAssistantMessage({
+        source: { provider: 'test', model: 'test' }, content: [{ type: 'text', text: answer }],
+      }) }, { surfaceOp: 'append' })
+      const end = session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+      await memory.appendTurn({ user: question, assistant: answer, threadId: String(session.id), createdAt: new Date(end.time).toISOString() })
+      const block = memory.listBlocks()[0]!
+      const now = vi.spyOn(Date, 'now').mockReturnValue(end.time)
+      try {
+        session.append('turn/start', { turn: 2 })
+        session.append('user/message', user('Current question'), { surfaceOp: 'append' })
+        session.append('turn/end', { turn: 2, reason: { kind: 'completed' } })
+      } finally { now.mockRestore() }
+      expect(session.snapshotEvents().filter(event => event.type === 'turn/end').map(event => event.time)).toEqual([end.time, end.time])
+      await expect(runtime.adminExpandBlock(namespace, block.id, 0)).rejects.toThrow('无法在这里切换层级')
+      const text = JSON.stringify(session.deriveMessages())
+      expect(text).toContain('Current question')
+      expect(text).toContain(question)
     } finally { await runtime.close() }
   })
 
