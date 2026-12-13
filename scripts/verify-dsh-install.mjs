@@ -5,7 +5,6 @@ import { fileURLToPath } from 'node:url'
 import { spawn, spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
-import { satisfies } from 'semver'
 import { attachIsolatedCli, buildPinnedOverrides, listLocalInternalNames, manifestFromNpmView, validateIsolateTree } from './dsh-cli-isolate.mjs'
 
 const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -79,7 +78,7 @@ async function smokeWeb(cli, root, env, version, sidebarCheck) {
       child.stdout.on('data', inspect)
       child.stderr.on('data', inspect)
       child.once('exit', (code) => rejectReady(new Error(`${version}: Web smoke exited ${code}\n${output.join('')}`)))
-      // A cold 0.1.5 profile can spend close to a minute materializing its
+      // A cold profile can spend close to a minute materializing its
       // generated browser graph on Windows CI before it prints the launch URL.
       timer = setTimeout(() => rejectReady(new Error(`${version}: Web smoke timed out\n${output.join('')}`)), 120_000)
     })
@@ -223,7 +222,6 @@ try {
     const dshHome = join(root, 'dsh-home')
     seedSessions(dshHome)
     run(npm, ['init', '--yes'], root)
-    const modernHost = satisfies(version, '>=0.1.7-rc.1', { includePrerelease: true })
     const isolate = process.env.DSH_ROOT ? validateIsolateTree(process.env.DSH_ROOT, version, packageRoot) : { ok: false, reason: 'DSH_ROOT unset' }
     let reused = false
     if (isolate.ok) {
@@ -241,8 +239,7 @@ try {
     if (!reused) {
       // The prerelease CLI uses caret ranges. Pin its complete internal tree to
       // the version StrataGate actually supports, so a later rc cannot silently
-      // change the host under this compatibility check. Loader 1.0.4+ uses
-      // newer Cordis internals, so legacy hosts stay on loader 1.0.3.
+      // change the host under this compatibility check.
       const started = Date.now()
       console.log(`[verify-dsh-install] installing CLI ${version}`)
       const hostManifest = manifestFromNpmView(run(npm, ['view', `@deepseek-ai/dsh@${version}`, '--json'], root), version)
@@ -279,7 +276,7 @@ try {
     // Seed the exact failure shape reported by users. Pnpm intentionally does
     // not delete unknown hoisted directories, so the package must ignore this
     // stale peer without deleting user files or loading a second DSH runtime.
-    const staleVersion = version === '0.1.5-rc.1' ? '0.1.2-rc.1' : '0.1.5-rc.2'
+    const staleVersion = '0.1.5-rc.2'
     const stalePackages = [
       ['@deepseek-ai/dsh-session', staleVersion],
       ['@deepseek-ai/dsh-native-command', staleVersion],
@@ -331,16 +328,12 @@ try {
         console.log(`Verified sidebar upgrade to ${expectedPluginVersion}: saved on/off choices preserved.`)
       }
     }
-    if (version === '0.1.6-alpha.1' || modernHost) {
-      await verifyPluginFailureIsDetected(cli, root, dshEnv, version, profile)
-    }
+    await verifyPluginFailureIsDetected(cli, root, dshEnv, version, profile)
     const projectId = process.platform === 'win32' ? '--C-redacted-workspace--' : '--redacted-workspace--'
     const legacyDirectory = join(dshHome, 'sessions', projectId, 'fixture-legacy-citations')
     assert(existsSync(join(legacyDirectory, 'session.jsonl')), `${version}: immutable v0 fixture was removed`)
-    if (version !== '0.1.2-rc.1') {
-      assert(existsSync(join(legacyDirectory, 'session.v1.jsonl')), `${version}: legacy citation bridge was not published`)
-      assert(existsSync(join(legacyDirectory, 'stratagate-legacy-citations-v1.json')), `${version}: migration receipt was not published`)
-    }
+    assert(existsSync(join(legacyDirectory, 'session.v1.jsonl')), `${version}: legacy citation bridge was not published`)
+    assert(existsSync(join(legacyDirectory, 'stratagate-legacy-citations-v1.json')), `${version}: migration receipt was not published`)
     console.log(`Verified DSH ${version}: complete CLI install, recoverable stale-peer repair, startup, StrataGate admin capability, two session titles/pages, and legacy migration.`)
   }
 } finally {

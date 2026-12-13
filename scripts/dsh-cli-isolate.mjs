@@ -3,12 +3,13 @@ import { spawnSync } from 'node:child_process'
 import { appendFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { satisfies } from 'semver'
 
 const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm'
 
 export const SENTINEL_NAME = '.stratagate-dsh-isolate.json'
+// Keep these transitive pins until the full supported-host matrix confirms
+// they are absent or otherwise pinned by every 0.1.7+ installation tree.
 export const LEGACY_TRANSITIVE_NAMES = ['@deepseek-ai/dsh-agent-presets', '@deepseek-ai/dsh-settings-file']
 
 const removable = { recursive: true, force: true, maxRetries: 5, retryDelay: 250 }
@@ -29,14 +30,6 @@ function wipe(path) {
   rmSync(path, removable)
 }
 
-export function internalVersionFor(version) {
-  return version === '0.1.5-rc.1' ? '0.1.5-rc.2' : version
-}
-
-export function isModernHost(version) {
-  return satisfies(version, '>=0.1.7-rc.1', { includePrerelease: true })
-}
-
 export function listLocalInternalNames(root = packageRoot) {
   const scope = join(root, 'node_modules', '@deepseek-ai')
   if (!existsSync(scope)) return []
@@ -47,7 +40,6 @@ export function listLocalInternalNames(root = packageRoot) {
 // host under test. Compatibility checks that reuse the tree must build it
 // with the same pins.
 export function buildPinnedOverrides({ version, hostDependencies = {}, localInternalNames = [] }) {
-  const internalVersion = internalVersionFor(version)
   // Registry metadata and the published package.json list the same dependencies
   // in different key orders. Sort so the pin does not depend on that order.
   const names = [...new Set([
@@ -55,11 +47,9 @@ export function buildPinnedOverrides({ version, hostDependencies = {}, localInte
     ...localInternalNames,
     ...LEGACY_TRANSITIVE_NAMES,
   ])].filter(name => name.startsWith('@deepseek-ai/dsh-')).sort()
-  const overrides = Object.fromEntries(names.map(name => [name, internalVersion]))
-  const modernHost = isModernHost(version)
-  overrides['@deepseek-ai/cordis'] = modernHost ? hostDependencies['@deepseek-ai/cordis'] : '4.0.2'
-  overrides['@deepseek-ai/schemastery'] = modernHost ? hostDependencies['@deepseek-ai/schemastery'] : '3.18.2'
-  if (!modernHost) overrides['@deepseek-ai/cordis-plugin-loader'] = '1.0.3'
+  const overrides = Object.fromEntries(names.map(name => [name, version]))
+  overrides['@deepseek-ai/cordis'] = hostDependencies['@deepseek-ai/cordis']
+  overrides['@deepseek-ai/schemastery'] = hostDependencies['@deepseek-ai/schemastery']
   return JSON.parse(JSON.stringify(overrides))
 }
 

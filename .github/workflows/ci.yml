@@ -91,11 +91,10 @@ jobs:
       fail-fast: false
       matrix:
         os: ${{ fromJSON(needs.classify.outputs.os_matrix) }}
-        # Keep the per-PR matrix bounded: the oldest supported host, the last
-        # 0.1 host, and the current host. The 0.2 migration boundary remains
+        # Keep the per-PR matrix bounded: the last 0.1 host and the current host. The 0.2 migration boundary remains
         # in the historical matrix because its Windows tests are timing/lock
         # sensitive and should not block every PR.
-        dsh: [0.1.2-rc.1, 0.1.7-rc.2, 0.2.2-rc.1]
+        dsh: [0.1.7-rc.2, 0.2.2-rc.1]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -131,6 +130,11 @@ jobs:
           DSH_VERSION: ${{ matrix.dsh }}
           DSH_ISOLATE_ROOT: ${{ runner.temp }}/stratagate-dsh-isolate
         run: node scripts/dsh-cli-isolate.mjs
+      - name: Run DSH compatibility suite in isolated CLI root
+        run: node scripts/run-dsh-compatibility.mjs
+        env:
+          DSH_VERSION: ${{ matrix.dsh }}
+          DSH_ISOLATE_ROOT: ${{ runner.temp }}/stratagate-dsh-isolate
       - name: Save isolated DSH CLI
         if: steps.isolate-cli.outputs.cache_save == 'true' && steps.isolate-cache.outputs.cache-hit != 'true'
         continue-on-error: true
@@ -138,8 +142,3 @@ jobs:
         with:
           path: ${{ runner.temp }}/stratagate-dsh-isolate
           key: dsh-isolate-v1-${{ runner.os }}-${{ matrix.dsh }}-${{ steps.node.outputs.node-version }}-${{ hashFiles('scripts/dsh-cli-isolate.mjs') }}
-      - name: Run DSH compatibility suite in isolated CLI root
-        run: node scripts/run-dsh-compatibility.mjs
-        env:
-          DSH_VERSION: ${{ matrix.dsh }}
-          DSH_ISOLATE_ROOT: ${{ runner.temp }}/stratagate-dsh-isolate
