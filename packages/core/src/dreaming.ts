@@ -72,7 +72,7 @@ export interface DreamingReport {
 export type DreamingPauseReason = 'budget' | 'user' | 'idle' | 'replan' | 'auto_disabled' | 'archived' | 'blocked' | 'workspace_missing' | 'error';
 export interface DreamingRun {
   pauseReason?: DreamingPauseReason;
-  failedJobRecovery?: { settled: number; retried: number; recovered: number; remainingFailed: number };
+  failedJobRecovery?: { settled: number; retried: number; recovered: number; remainingFailed: number; dismissed?: number; deferred?: number };
   id: string; policyVersion: number; scope: 'directory' | 'memory';
   phase?: DreamingPhase;
   discoveryVersions?: Record<string, string>;

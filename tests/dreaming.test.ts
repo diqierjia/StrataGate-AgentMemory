@@ -816,15 +816,21 @@ describe('Dreaming V2 across real DSH sessions and tools', () => {
     const messages = [first, second, third].map(block => block.l5Raw[0]!.id)
     const eventRead = (id: string) => ['dreaming_read', { kind: 'event', id }] as const
     const rawRead = (id: string) => ['dreaming_read', { kind: 'message', id }] as const
-    const merge = { kind: 'merge', id: keep.id, otherIds: [duplicate1.id, duplicate2.id], title: '处理 SQLite 写锁', summary: '关闭持锁进程后再重试。' }
+    const merge = { target: 'event', kind: 'merge', id: keep.id, otherIds: [duplicate1.id, duplicate2.id], title: '处理 SQLite 写锁', summary: '关闭持锁进程后再重试。' }
     const beforeRestart = [
       ['dreaming_search', { kind: 'raw', query: 'SqliteLock' }] as const,
       ...messages.map(rawRead), ...[keep, duplicate1, duplicate2].map(card => eventRead(card.id)),
-      ['dreaming_event', merge] as const,
+      ['dreaming_write', merge] as const,
     ]
     let firstStep = 0
     let reachedCommit = false
+    let exposedV2Tools: string[] = []
+    let exposedV2Read: any
     const ctx = await nativeHost(runtime, f.directory, async function* (options) {
+      if (firstStep === 0) {
+        exposedV2Tools = (options.tools ?? []).map((tool: any) => tool.name).sort()
+        exposedV2Read = (options.tools ?? []).find((tool: any) => tool.name === 'dreaming_read')
+      }
       const step = beforeRestart[firstStep++]
       if (step) { yield* nativeCall(step[0], step[1], `v2-before-${firstStep}`); return }
       reachedCommit = true
@@ -835,6 +841,9 @@ describe('Dreaming V2 across real DSH sessions and tools', () => {
     await vi.waitFor(() => expect(reachedCommit).toBe(true), { timeout: 15_000 })
     const started = (await runtime.adminDreamingStatus(f.namespace) as any).run
     expect(started).toMatchObject({ scope: 'memory', total: 1, changedBatches: 1 })
+    expect(exposedV2Tools).toEqual(['dreaming_finish', 'dreaming_read', 'dreaming_search', 'dreaming_write'])
+    expect(exposedV2Read.parameters.properties.limit.description).toContain('小节数，最多 20')
+    expect(exposedV2Read.parameters.properties.limit.description).toContain('字符数，最多 12000')
     const rawResult = JSON.stringify(ctx.agents.get(started.sessionId)!.session.deriveMessages())
     expect(rawResult).toContain(second.l5Raw[0]!.id)
     expect(rawResult).not.toContain('PrivateRecallSentinel')
@@ -844,23 +853,23 @@ describe('Dreaming V2 across real DSH sessions and tools', () => {
     const next = runtimeFor(f.database, async () => { throw new Error('DSH native host is required') })
     const inspect = await f.reopen()
     const steps: Array<readonly [string, Record<string, unknown>] | (() => Promise<readonly [string, Record<string, unknown>]>)> = [
-      ['dreaming_event', merge],
+      ['dreaming_write', merge],
       eventRead(old.id), eventRead(newer.id),
-      ['dreaming_event', { kind: 'supersede', id: newer.id, otherIds: [old.id], reason: '11 月 13 日改为 B，保留先前计划。' }],
+      ['dreaming_write', { target: 'event', kind: 'supersede', id: newer.id, otherIds: [old.id], reason: '11 月 13 日改为 B，保留先前计划。' }],
       eventRead(wrong.id),
-      ['dreaming_event', { kind: 'delete', id: wrong.id, reason: '原文未曾出现 Omega。' }],
+      ['dreaming_write', { target: 'event', kind: 'delete', id: wrong.id, reason: '原文未曾出现 Omega。' }],
       eventRead(toCorrect.id),
-      ['dreaming_event', { kind: 'update', id: toCorrect.id, title: '保留持久化队列', summary: '重启前保留队列以免重复写入。', sourceMessageIds: [messages[1]] }],
-      ['dreaming_event', { kind: 'create', title: '重启后继续待写队列', summary: '已验证重启没有重复写入。', scope: 'project', sourceMessageIds: [messages[1]] }],
+      ['dreaming_write', { target: 'event', kind: 'update', id: toCorrect.id, title: '保留持久化队列', summary: '重启前保留队列以免重复写入。', sourceMessageIds: [messages[1]] }],
+      ['dreaming_write', { target: 'event', kind: 'create', title: '重启后继续待写队列', summary: '已验证重启没有重复写入。', scope: 'project', sourceMessageIds: [messages[1]] }],
       ['dreaming_search', { kind: 'experiences', query: 'SqliteLock' }],
-      ['dreaming_experience', { kind: 'create', title: 'SqliteLock 排查', content: '先定位持锁进程，再重试。', scope: 'project', sourceMessageIds: messages.slice(0, 2) }],
+      ['dreaming_write', { target: 'experience', kind: 'create', title: 'SqliteLock 排查', content: '先定位持锁进程，再重试。', scope: 'project', sourceMessageIds: messages.slice(0, 2) }],
       async () => { await inspect.reloadFromStorage(); return ['dreaming_read', { kind: 'experience', id: inspect.listExperiences()[0]!.id }] },
-      async () => { await inspect.reloadFromStorage(); return ['dreaming_experience', { kind: 'update', id: inspect.listExperiences()[0]!.id,
+      async () => { await inspect.reloadFromStorage(); return ['dreaming_write', { target: 'experience', kind: 'update', id: inspect.listExperiences()[0]!.id,
         title: 'SqliteLock 排查', content: '先持久化队列，再关闭持锁进程并重试。重启后核对未重复写入。' }] },
       ['dreaming_read', { kind: 'daily', id: date }],
-      ['dreaming_daily_write', { date, title: 'SQLite 写锁', old_text: '重复占位。', content: '', version: dreamingTopicVersion(originalNote) }],
-      ['memory_expand_topic', { id: topicId }],
-      async () => { await inspect.reloadFromStorage(); return ['dreaming_directory', { topicId, version: inspect.getDreamingTopicVersion(topicId),
+      ['dreaming_write', { target: 'daily', date, title: 'SQLite 写锁', old_text: '重复占位。', content: '', version: dreamingTopicVersion(originalNote) }],
+      ['dreaming_read', { kind: 'topic', id: topicId }],
+      async () => { await inspect.reloadFromStorage(); return ['dreaming_write', { target: 'directory', topicId, version: inspect.getDreamingTopicVersion(topicId),
         operations: [{ kind: 'rename-section', from: '维护', title: '部署与恢复' }] }] },
       ...Array.from({ length: 14 }, (_, index) => ['dreaming_search', { kind: 'raw', query: `unrelated-query-${index}` }] as const),
       ['dreaming_finish', { summary: '本轮已整理' }],
@@ -2926,7 +2935,8 @@ describe('Dreaming Agent orchestration and admin API', () => {
     const steps: Array<readonly [string, Record<string, unknown>]> = [
       ['dreaming_read', { kind: 'event', id: agentCard.eventId! }],
       ['dreaming_read', { kind: 'message', id: updateMessageId }],
-      ['dreaming_event', {
+      ['dreaming_write', {
+        target: 'event',
         kind: 'update',
         id: agentCard.eventId!,
         title: '腾讯实习录用与入职资料',
@@ -3593,6 +3603,9 @@ describe('Dreaming Agent orchestration and admin API', () => {
     const action = { tool: 'memory_expand_topic', args: { id: primary.id, section: '版本发布与安装' } }
     const expanded = await dreamingTool(memory, run, action)
     const expandedResult = expanded.result as any
+    const unified = await dreamingTool(memory, run, { tool: 'dreaming_read', args: { kind: 'topic', id: primary.id, limit: 20 } })
+    expect((unified.result as any).sections.items).toHaveLength(1)
+    await expect(dreamingTool(memory, run, { tool: 'dreaming_read', args: { kind: 'topic', id: primary.id, limit: 21 } })).rejects.toThrow(/0 to 20/)
     expect(expandedResult.chapterEvents).toBeUndefined()
     expect(expandedResult.sections.items).toHaveLength(1)
     expect(expandedResult.sections.items[0].overview).toHaveLength(14)
