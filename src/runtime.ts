@@ -1360,7 +1360,7 @@ export class StrataGateRuntime {
         namespace,
         workspace: this.workspaceLabel(namespace),
         navigationOnly: true,
-        eventRetrieval: { tool: 'memory_search_events', topic_id: id, workspace: namespace, query: '', offset: 0 },
+        eventRetrieval: { tool: 'memory_search', kind: 'events', topic_id: id, workspace: namespace, query: '', offset: 0 },
       }
       return { ...envelope, topic: boundedTopic(topic, envelope) }
     })
@@ -1588,7 +1588,7 @@ export class StrataGateRuntime {
         }
       })
       const sourceHint = event.sourceBlockId
-        ? `For full surrounding conversation turns, call memory_expand_block with id="${event.sourceBlockId}" and target="L4" (readable transcript) or "L5" (complete raw messages).`
+        ? `For full surrounding conversation turns, call memory_read with action="block", id="${event.sourceBlockId}" and target="L4" (readable transcript) or "L5" (complete raw messages).`
         : undefined
       const expanded = {
         ...event,
@@ -1608,8 +1608,8 @@ export class StrataGateRuntime {
     })
   }
 
-  async assess(session: Session, input: RetrievalAssessmentInput, batchId?: string): Promise<unknown> {
-    const batch = this.requireBatch(session, batchId, 'memory_assess')
+  async assess(session: Session, input: RetrievalAssessmentInput, batchId?: string) {
+    const batch = this.requireBatch(session, batchId, 'memory_evidence assess')
     if (batch.status !== 'unresolved') {
       throw new Error(this.batchError(
         session,
@@ -1638,7 +1638,7 @@ export class StrataGateRuntime {
     batchId?: string,
   ): Promise<unknown> {
     const key = String(session.id)
-    const batch = this.requireBatch(session, batchId, 'memory_record_use')
+    const batch = this.requireBatch(session, batchId, 'memory_evidence close')
     if (batch.status !== 'unresolved') {
       throw new Error(this.batchError(
         session,
@@ -1695,7 +1695,7 @@ export class StrataGateRuntime {
       throw new Error(this.batchError(
         session,
         batch,
-        'memory_record_use rejected invalid evidence refs.',
+        'memory_evidence rejected invalid evidence refs.',
         issues,
       ))
     }
@@ -2916,7 +2916,7 @@ export class StrataGateRuntime {
       ...(result.sourceBlockId !== undefined ? { sourceBlockId: result.sourceBlockId } : {}),
       ...(result.weight !== undefined ? { weight: result.weight } : {}),
       namespace: this.namespaceFor(session),
-      detailHint: 'Recorded into the long-term StrataGate memory; recall it with memory_search_events.',
+      detailHint: 'Recorded into the long-term StrataGate memory; recall it with memory_search (kind=events).',
     }
   }
 
@@ -6087,7 +6087,7 @@ function compactRawHit(result: RawSearchHit): Record<string, unknown> {
     message,
     sourceTime: result.message.createdAt,
     ...(result.message.threadId ? { threadId: result.message.threadId } : {}),
-    detailHint: 'Use memory_expand_block with blockId for complete block/source details.',
+    detailHint: 'Use memory_read with action=block and id=blockId for complete block/source details.',
   }
 }
 
@@ -6237,7 +6237,7 @@ function renderActivatedMemory(
     let cost = estimateTokens(prefix + rendered)
     if (tokens + cost > AUTO_MEMORY_TOKEN_BUDGET) {
       if (eventCount > 0) continue
-      rendered = JSON.stringify({ id: event.id, title: compactText(event.title, 80), expand: 'memory_expand_event' })
+      rendered = JSON.stringify({ id: event.id, title: compactText(event.title, 80), expand: 'memory_read(action=event)' })
       cost = estimateTokens(prefix + rendered)
       if (tokens + cost > AUTO_MEMORY_TOKEN_BUDGET) continue
     }

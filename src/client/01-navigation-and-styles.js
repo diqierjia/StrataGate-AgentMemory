@@ -45,7 +45,7 @@ window.__ModuleLoader__.load({
     const STRATAGATE_CLIENT_VERSION = '__STRATAGATE_CLIENT_VERSION__'
     const MEMORY_CITATIONS_KIND = 'stratagate-memory-citations'
     const MEMORY_RETRIEVAL_TOOLS = new Set([
-      'memory_search_events', 'memory_search_graph', 'memory_expand_graph_node',
+      'memory_search', 'memory_read', 'memory_search_events', 'memory_search_graph', 'memory_expand_graph_node',
       'memory_search_elements', 'memory_search_raw', 'memory_get_blocks',
       'memory_expand_block', 'memory_expand_event', 'memory_expand_element',
     ])

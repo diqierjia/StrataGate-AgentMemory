@@ -45,7 +45,7 @@ window.__ModuleLoader__.load({
     const STRATAGATE_CLIENT_VERSION = '__STRATAGATE_CLIENT_VERSION__'
     const MEMORY_CITATIONS_KIND = 'stratagate-memory-citations'
     const MEMORY_RETRIEVAL_TOOLS = new Set([
-      'memory_search_events', 'memory_search_graph', 'memory_expand_graph_node',
+      'memory_search', 'memory_read', 'memory_search_events', 'memory_search_graph', 'memory_expand_graph_node',
       'memory_search_elements', 'memory_search_raw', 'memory_get_blocks',
       'memory_expand_block', 'memory_expand_event', 'memory_expand_element',
     ])
@@ -2046,7 +2046,7 @@ window.__ModuleLoader__.load({
       match: (event) => {
         if (event.type === 'turn/start') return { id: String(event.data.turn), role: 'start' }
         if (event.type === 'stratagate/memory-citations') return { id: String(event.data.turn), role: 'update' }
-        if (event.type === 'tool/call' && (event.data.name === 'memory_record_use' || MEMORY_RETRIEVAL_TOOLS.has(event.data.name))) return { id: String(event.data.turn), role: 'update' }
+        if (event.type === 'tool/call' && (event.data.name === 'memory_evidence' || event.data.name === 'memory_record_use' || MEMORY_RETRIEVAL_TOOLS.has(event.data.name))) return { id: String(event.data.turn), role: 'update' }
         if (event.type === 'tool/result') return { id: String(event.data.turn), role: 'update' }
         return null
       },
@@ -2071,7 +2071,7 @@ window.__ModuleLoader__.load({
           const callIds = new Set(context.state.callIds)
           const retrievalCallIds = new Map(context.state.retrievalCallIds)
           const callId = String(match.event.data.callId)
-          if (match.event.data.name === 'memory_record_use') callIds.add(callId)
+          if (match.event.data.name === 'memory_evidence' || match.event.data.name === 'memory_record_use') callIds.add(callId)
           if (MEMORY_RETRIEVAL_TOOLS.has(match.event.data.name)) retrievalCallIds.set(callId, match.event.seq)
           return { ...context.state, callIds, retrievalCallIds }
         }

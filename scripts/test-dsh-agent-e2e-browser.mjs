@@ -117,7 +117,7 @@ if (!existsSync(activeDbPath)) {
   const { StrataGate } = await import('../packages/core/dist/index.js')
   const seeded = await StrataGate.open({ database: activeDbPath, namespace: targetNamespace, blockTurnSize: 2 })
   await seeded.appendTurn({ user: '梳理 StrataGate 端到端测试与 Evidence Gate 闭环方案', assistant: '已记录真实 DeepSeek Harness 会话记忆与检索门禁机制', threadId: 'seed-1' })
-  await seeded.appendTurn({ user: '确认每日工作笔记与长期事件检索协同', assistant: '支持 memory_search_events 与 memory_daily_write 在同一会话内协同', threadId: 'seed-1' })
+  await seeded.appendTurn({ user: '确认每日工作笔记与长期事件检索协同', assistant: '支持 memory_search 与 memory_daily 在同一会话内协同', threadId: 'seed-1' })
   await seeded.close()
 }
 
@@ -188,7 +188,7 @@ const llmTelemetry = {
   adoptedBatch2Refs: [],
   allAdoptedEventIds: [],
   e2eBaselineEventId: existingE2eEvent?.id || null,
-  e2eBaselineAction: existingE2eEvent ? 'memory_update_event' : 'memory_remember',
+  e2eBaselineAction: existingE2eEvent ? 'memory_event.update' : 'memory_event.create',
 }
 
 function parseToolMessages(messages) {
@@ -255,7 +255,7 @@ const llmServer = createServer(async (req, res) => {
       })
       return
     }
-    const hasMemoryTools = Array.isArray(body.tools) && body.tools.some((t) => (t?.function?.name || t?.name) === 'memory_search_events')
+    const hasMemoryTools = Array.isArray(body.tools) && body.tools.some((t) => (t?.function?.name || t?.name) === 'memory_search')
     if (!hasMemoryTools) {
       writeSseText(res, model, `[E2E测试] 长期记忆引用演进 #${cumulativeRunNumber}`)
       return
@@ -263,7 +263,7 @@ const llmServer = createServer(async (req, res) => {
     llmTelemetry.requests += 1
     const sysText = messages.filter((m) => m.role === 'system' || m.role === 'developer')
       .map((m) => typeof m.content === 'string' ? m.content : JSON.stringify(m.content)).join('\n')
-    if (sysText.includes('memory_search_events') || sysText.includes('StrataGate') || sysText.includes('Evidence Gate')) {
+    if (sysText.includes('memory_search') || sysText.includes('StrataGate') || sysText.includes('Evidence Gate')) {
       llmTelemetry.systemPromptSawStrataGate = true
     }
     llmTelemetry.declaredToolNames = (body.tools || []).map((t) => t?.function?.name || t?.name).filter(Boolean)
@@ -271,14 +271,14 @@ const llmServer = createServer(async (req, res) => {
     llmTelemetry.toolResultsReceived = toolResults.map((r) => ({ tool_call_id: r.tool_call_id, keys: r.parsed ? Object.keys(r.parsed) : [] }))
 
     if (toolResults.length === 0) {
-      llmTelemetry.toolCallsIssued.push('memory_search_events')
-      writeSseToolCall(res, model, 'call_search_1', 'memory_search_events', { query: searchKeyword, limit: 6 })
+      llmTelemetry.toolCallsIssued.push('memory_search')
+      writeSseToolCall(res, model, 'call_search_1', 'memory_search', { kind: 'events', query: searchKeyword, scope: 'current', limit: 6 })
       return
     }
     if (toolResults.length === 1) {
       const s = toolResults[0].parsed || {}
       const batchId = s.batchId
-      const items = Array.isArray(s.results) ? s.results : Array.isArray(s.events) ? s.events : Array.isArray(s.items) ? s.items : []
+      const items = s.groups?.flatMap(group => group.items) ?? s.results ?? s.events ?? s.items ?? []
       const picked = items
         .filter((it) => (it?.id || it?.evidenceRef) && String(it?.id || '') !== String(expandTargetEvent.id))
         .slice(0, 2)
@@ -286,8 +286,8 @@ const llmServer = createServer(async (req, res) => {
       const refs = picked.map((it) => it?.evidenceRef || `event:${it.id}`)
       llmTelemetry.batch1Id = batchId
       llmTelemetry.adoptedBatch1Refs = refs
-      llmTelemetry.toolCallsIssued.push('memory_assess')
-      writeSseToolCall(res, model, 'call_assess_2', 'memory_assess', {
+      llmTelemetry.toolCallsIssued.push('memory_evidence')
+      writeSseToolCall(res, model, 'call_assess_2', 'memory_evidence', { action: 'assess',
         batch_id: batchId,
         verdict: 'sufficient',
         evidence_refs: refs,
@@ -298,16 +298,16 @@ const llmServer = createServer(async (req, res) => {
       return
     }
     if (toolResults.length === 2) {
-      llmTelemetry.toolCallsIssued.push('memory_record_use')
-      writeSseToolCall(res, model, 'call_record_3', 'memory_record_use', {
+      llmTelemetry.toolCallsIssued.push('memory_evidence')
+      writeSseToolCall(res, model, 'call_record_3', 'memory_evidence', { action: 'close',
         batch_id: llmTelemetry.batch1Id,
         evidence_refs: llmTelemetry.adoptedBatch1Refs,
       })
       return
     }
     if (toolResults.length === 3) {
-      llmTelemetry.toolCallsIssued.push('memory_expand_event')
-      writeSseToolCall(res, model, 'call_expand_4', 'memory_expand_event', {
+      llmTelemetry.toolCallsIssued.push('memory_read')
+      writeSseToolCall(res, model, 'call_expand_4', 'memory_read', { action: 'event',
         id: expandTargetEvent.id,
       })
       return
@@ -320,11 +320,12 @@ const llmServer = createServer(async (req, res) => {
         : [`event:${expandTargetEvent.id}`]
       llmTelemetry.batch2Id = batch2Id
       llmTelemetry.adoptedBatch2Refs = expRefs
-      llmTelemetry.toolCallsIssued.push('memory_assess')
-      writeSseToolCall(res, model, 'call_assess_5', 'memory_assess', {
+      llmTelemetry.toolCallsIssued.push('memory_evidence')
+      writeSseToolCall(res, model, 'call_assess_5', 'memory_evidence', { action: 'assess',
         batch_id: batch2Id,
         verdict: 'sufficient',
         evidence_refs: expRefs,
+        used_refs: expRefs,
         fit: '[E2E测试] 第二批完整展开目标长期事件卡片，与第一批历史记忆共同构成跨轮引用证据。',
         missing: 'none',
         next_strategy: 'answer',
@@ -332,20 +333,12 @@ const llmServer = createServer(async (req, res) => {
       return
     }
     if (toolResults.length === 5) {
-      llmTelemetry.toolCallsIssued.push('memory_record_use')
-      writeSseToolCall(res, model, 'call_record_6', 'memory_record_use', {
-        batch_id: llmTelemetry.batch2Id,
-        evidence_refs: llmTelemetry.adoptedBatch2Refs,
-      })
-      return
-    }
-    if (toolResults.length === 6) {
       const allRefs = [...new Set([...llmTelemetry.adoptedBatch1Refs, ...llmTelemetry.adoptedBatch2Refs])]
       llmTelemetry.allAdoptedEventIds = allRefs.map((r) => r.replace(/^event:/, ''))
-      const summaryText = `[E2E测试] 长期记忆与跨轮引用累计基线（累计第 ${cumulativeRunNumber} 次实测）：直接在真实 memory.db 上完成 2 轮检索与展开（memory_search_events + memory_expand_event），同时正式引用 ${allRefs.length} 条长期记忆（${allRefs.join('、')}），验证跨会话引用计数（mention_count）持续累加与长期记忆演进。`
+      const summaryText = `[E2E测试] 长期记忆与跨轮引用累计基线（累计第 ${cumulativeRunNumber} 次实测）：直接在真实 memory.db 上完成 2 轮检索与展开（memory_search + memory_read），同时正式引用 ${allRefs.length} 条长期记忆（${allRefs.join('、')}），验证跨会话引用计数（mention_count）持续累加与长期记忆演进。`
       if (existingE2eEvent) {
-        llmTelemetry.toolCallsIssued.push('memory_update_event')
-        writeSseToolCall(res, model, 'call_evolve_7', 'memory_update_event', {
+        llmTelemetry.toolCallsIssued.push('memory_event')
+        writeSseToolCall(res, model, 'call_evolve_7', 'memory_event', { action: 'update',
           id: existingE2eEvent.id,
           title: e2eBaselineTitle,
           summary: summaryText,
@@ -353,23 +346,22 @@ const llmServer = createServer(async (req, res) => {
           user_authorized: true,
         })
       } else {
-        llmTelemetry.toolCallsIssued.push('memory_remember')
-        writeSseToolCall(res, model, 'call_remember_7', 'memory_remember', {
+        llmTelemetry.toolCallsIssued.push('memory_event')
+        writeSseToolCall(res, model, 'call_remember_7', 'memory_event', { action: 'create',
           content: summaryText,
           category: 'fact',
         })
       }
       return
     }
-    if (toolResults.length === 7) {
-      const memRes = toolResults[6].parsed || {}
-      if (memRes?.event?.id || memRes?.id) {
-        llmTelemetry.e2eBaselineEventId = memRes?.event?.id || memRes?.id
-      }
+    if (toolResults.length === 6) {
+      const memRes = toolResults[5].parsed || {}
+      llmTelemetry.baselineWritten = existingE2eEvent ? memRes.updated === true : memRes.recorded === true
+      llmTelemetry.e2eBaselineEventId = memRes.eventId ?? memRes.event?.id ?? memRes.id
       const allRefs = [...new Set([...llmTelemetry.adoptedBatch1Refs, ...llmTelemetry.adoptedBatch2Refs])]
       const dailyNoteBody = `[E2E测试] 已在真实 DeepSeek Harness 原生记忆库完成第 ${cumulativeRunNumber} 次跨轮实测：通过 2 个检索批次（搜索 + 详情展开）正式采用 ${allRefs.length} 条长期记忆（${allRefs.join('、')}），各条记忆引用计数（mention_count）均已 +1，并同步演进长期测试基线记忆「${e2eBaselineTitle}」（ID: ${llmTelemetry.e2eBaselineEventId || 'created'}）。`
-      llmTelemetry.toolCallsIssued.push('memory_daily_write')
-      writeSseToolCall(res, model, 'call_daily_8', 'memory_daily_write', {
+      llmTelemetry.toolCallsIssued.push('memory_daily')
+      writeSseToolCall(res, model, 'call_daily_8', 'memory_daily', { action: 'write',
         title: dailyNoteTitle,
         content: dailyNoteBody,
       })
@@ -548,6 +540,7 @@ try {
   await sendBtn.click()
 
   await page.getByText(`完成第 ${cumulativeRunNumber} 次长期记忆与跨轮引用实测`).first().waitFor({ state: 'visible', timeout: 45_000 })
+  assert.equal(llmTelemetry.baselineWritten, true, `Expected event write receipt, got keys ${JSON.stringify(llmTelemetry.toolResultsReceived[5]?.keys)}`)
   const citationBar = page.locator('[data-testid="stratagate-answer-citations"]')
   await citationBar.waitFor({ state: 'visible', timeout: 45_000 })
   const citationText = (await citationBar.textContent()) || ''
@@ -625,7 +618,10 @@ try {
     const sections = sgView.locator('button.sg-topic-section-toggle')
     const count = await sections.count()
     for (let i = count - 1; i >= 0; i--) {
-      await sections.nth(i).click()
+      const section = sections.nth(i)
+      if (await section.getAttribute('aria-expanded') !== 'true') await section.click()
+      const showAll = section.locator('xpath=ancestor::section[1]').locator('.sg-topic-show-all[aria-expanded="false"]')
+      if (Number(await section.getAttribute('data-count')) > 9 && await showAll.count()) await showAll.click()
       try {
         await sgView.getByText(e2eBaselineTitle).first().waitFor({ state: 'visible', timeout: 2500 })
         foundBaselineInBook = true
@@ -722,6 +718,7 @@ try {
   dbAfter.close()
 
   assert.ok(latestE2eBaseline, 'Expected [E2E测试] baseline event to exist in database')
+  assert.equal(latestE2eBaseline.title, e2eBaselineTitle)
   assert.ok(totalReceiptsAfter >= totalReceiptsBefore + 2, `Expected at least 2 new usage_receipts rows (${totalReceiptsBefore} -> ${totalReceiptsAfter})`)
   assert.equal(pageErrors.length, 0, `Page errors occurred: ${pageErrors.join('; ')}`)
   assert.equal(llmTelemetry.systemPromptSawStrataGate, true, 'System prompt did not include StrataGate memory instructions')

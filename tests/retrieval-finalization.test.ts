@@ -74,22 +74,22 @@ async function harness(replies: Array<(request: GenerateOptions) => Reply | Prom
   return { ctx, adapter, runtime, agent, memory, event, close: async () => { await ctx.fiber.dispose(); await runtime.close() } }
 }
 
-const retrieve = (): Reply => ({ calls: [{ name: 'memory_search_events', args: { query: 'SQLite' } }] })
+const retrieve = (): Reply => ({ calls: [{ name: 'memory_search', args: { kind: 'events', query: 'SQLite' } }] })
 const assess = (request: GenerateOptions): Reply => ({ calls: batches(request).map((batch) => ({
-  name: 'memory_assess', args: { batch_id: batch.batchId, evidence_refs: batch.evidenceRefs, verdict: 'sufficient', fit: 'Directly records the database decision.', missing: '', next_strategy: 'answer' },
+  name: 'memory_evidence', args: { action: 'assess', batch_id: batch.batchId, evidence_refs: batch.evidenceRefs, verdict: 'sufficient', fit: 'Directly records the database decision.', missing: '', next_strategy: 'answer' },
 })) })
 const record = (used: boolean) => (request: GenerateOptions): Reply => ({ calls: batches(request).map((batch) => ({
-  name: 'memory_record_use', args: { batch_id: batch.batchId, evidence_refs: used ? batch.evidenceRefs : [] },
+  name: 'memory_evidence', args: { action: 'close', batch_id: batch.batchId, evidence_refs: used ? batch.evidenceRefs : [] },
 })) })
 
 describe('retrieval finalization through the real DSH agent loop', () => {
   it('answers after wrong + null assessment and null receipt without retrying or reinforcing evidence', async () => {
     const answer = '这条历史记录不适用于当前问题。'
     const host = await harness([retrieve, (request) => ({ calls: batches(request).map((batch) => ({
-      name: 'memory_assess', args: { batch_id: batch.batchId, verdict: 'wrong', evidence_refs: null,
+      name: 'memory_evidence', args: { action: 'assess', batch_id: batch.batchId, verdict: 'wrong', evidence_refs: null,
         fit: '', missing: 'The retrieved fact does not apply.', next_strategy: 'answer' },
     })) }), (request) => ({ calls: batches(request).map((batch) => ({
-      name: 'memory_record_use', args: { batch_id: batch.batchId, evidence_refs: null },
+      name: 'memory_evidence', args: { action: 'close', batch_id: batch.batchId, evidence_refs: null },
     })) }), () => ({ text: answer })])
     try {
       host.agent.followup(createUserMessage({ content: [{ type: 'text', text: '这个方案适合当前问题吗？' }], source: { kind: 'user' } }))
@@ -107,10 +107,14 @@ describe('retrieval finalization through the real DSH agent loop', () => {
     } finally { await host.close() }
   })
 
-  it('retrieves, assesses, records, then answers exactly once without recovery', async () => {
+  it.each([true, false])('answers exactly once without recovery with combined adoption=%s', async combined => {
     const answer = '本项目选择 SQLite。'
-    const host = await harness([retrieve, assess, record(true), (request) => {
-      expect(request.tools?.some((tool) => tool.name === 'memory_search_events')).toBe(true)
+    const adopt = (request: GenerateOptions): Reply => ({ calls: batches(request).map(batch => ({
+      name: 'memory_evidence', args: { action: 'assess', batch_id: batch.batchId, evidence_refs: batch.evidenceRefs,
+        used_refs: batch.evidenceRefs, verdict: 'sufficient', fit: 'Direct evidence', missing: '', next_strategy: 'answer' },
+    })) })
+    const host = await harness([retrieve, ...(combined ? [adopt] : [assess, record(true)]), (request) => {
+      expect(request.tools?.some((tool) => tool.name === 'memory_search')).toBe(true)
       expect(JSON.stringify(request.messages)).not.toContain('stratagate:final-answer-recovery')
       return { text: answer }
     }])
@@ -125,7 +129,7 @@ describe('retrieval finalization through the real DSH agent loop', () => {
       expect(answers[0]!.seq).toBeGreaterThan(receipt.seq)
       expect(host.runtime.pendingBatchIds(host.agent.session)).toEqual([])
       expect(host.memory.listEvents().find(({ id }) => id === host.event.id)?.weight.mentionCount).toBe(2)
-      expect(host.adapter.requests).toHaveLength(4)
+      expect(host.adapter.requests).toHaveLength(combined ? 3 : 4)
     } finally { await host.close() }
   })
 
@@ -163,7 +167,7 @@ describe('retrieval finalization through the real DSH agent loop', () => {
 
       // Recovery is turn-local: the next turn has tools and no duplicated answer.
       host.adapter.replies.push((request) => {
-        expect(request.tools?.some((tool) => tool.name === 'memory_search_events')).toBe(true)
+        expect(request.tools?.some((tool) => tool.name === 'memory_search')).toBe(true)
         return { text: '下一轮独立回复。' }
       })
       host.agent.followup(createUserMessage({ content: [{ type: 'text', text: '谢谢' }], source: { kind: 'user' } }))
@@ -175,7 +179,7 @@ describe('retrieval finalization through the real DSH agent loop', () => {
   it('degrades without looping or polluting usage if a model ignores cleanup', async () => {
     const host = await harness([retrieve, () => ({ text: '回答。' }), (request) => {
       const batch = batches(request)[0]!
-      expect(request.tools?.some(tool => tool.name === 'memory_search_events')).toBe(true)
+      expect(request.tools?.some(tool => tool.name === 'memory_search')).toBe(true)
       expect(JSON.stringify(request.messages)).toContain(batch.batchId)
       expect(JSON.stringify(request.messages)).toContain(batch.evidenceRefs[0])
       expect(JSON.stringify(request.messages)).toContain('assessment')
@@ -201,13 +205,13 @@ describe('retrieval finalization through the real DSH agent loop', () => {
   it('waits for a later retrieval in the cleanup tool step and records mixed used/unused evidence', async () => {
     const answer = '此前选择 SQLite；请以当前配置为准。'
     const host = await harness([retrieve, assess, () => ({ text: answer }), (request) => ({ calls: [
-      { name: 'memory_record_use', args: { batch_id: batches(request)[0]!.batchId, evidence_refs: batches(request)[0]!.evidenceRefs } },
-      { name: 'memory_search_events', args: { query: 'SQLite' } },
+      { name: 'memory_evidence', args: { action: 'close', batch_id: batches(request)[0]!.batchId, evidence_refs: batches(request)[0]!.evidenceRefs } },
+      { name: 'memory_search', args: { kind: 'events', query: 'SQLite' } },
     ] }), (request) => {
-      expect(request.tools?.some((tool) => tool.name === 'memory_record_use')).toBe(true)
+      expect(request.tools?.some((tool) => tool.name === 'memory_evidence')).toBe(true)
       expect(JSON.stringify(request.messages)).not.toContain('stratagate:final-answer-recovery')
       return { text: '遗漏的第二个批次尚未处理。' }
-    }, (request) => ({ calls: [{ name: 'memory_record_use', args: { batch_id: batches(request).at(-1)!.batchId, evidence_refs: [] } }] }), (request) => {
+    }, (request) => ({ calls: [{ name: 'memory_evidence', args: { action: 'close', batch_id: batches(request).at(-1)!.batchId, evidence_refs: [] } }] }), (request) => {
       expect(request.tools ?? []).toEqual([])
       expect(JSON.stringify(request.messages)).toContain('complete final user-facing answer')
       return { text: answer }
@@ -276,7 +280,7 @@ describe('retrieval finalization through the real DSH agent loop', () => {
       expect(warnings).toContain('new-batch-during-answer')
       expect(warnings).not.toContain('The project selected SQLite.')
       host.adapter.replies.push((request) => {
-        expect(request.tools?.some(tool => tool.name === 'memory_search_events')).toBe(true)
+        expect(request.tools?.some(tool => tool.name === 'memory_search')).toBe(true)
         return { text: '下一轮正常。' }
       })
       host.agent.followup(createUserMessage({ content: [{ type: 'text', text: '继续' }], source: { kind: 'user' } }))
@@ -287,8 +291,8 @@ describe('retrieval finalization through the real DSH agent loop', () => {
 
   it('stops when repeated settlement and retrieval exhaust the cleanup budget', async () => {
     const replaceBatch = (request: GenerateOptions): Reply => ({ calls: [
-      { name: 'memory_record_use', args: { batch_id: batches(request).at(-1)!.batchId, evidence_refs: [] } },
-      { name: 'memory_search_events', args: { query: 'SQLite' } },
+      { name: 'memory_evidence', args: { action: 'close', batch_id: batches(request).at(-1)!.batchId, evidence_refs: [] } },
+      { name: 'memory_search', args: { kind: 'events', query: 'SQLite' } },
     ] })
     const host = await harness([retrieve, () => ({ text: '已有回复。' }), replaceBatch, () => ({ text: '继续清理。' }), replaceBatch, () => ({ text: '再次清理。' })])
     const warn = vi.spyOn(host.ctx.logger, 'warn')
@@ -307,7 +311,7 @@ describe('retrieval finalization through the real DSH agent loop', () => {
 
   it('stays degraded when another listener steers after three incomplete answers', async () => {
     const host = await harness([retrieve, () => ({ text: '已有回复。' }), record(false), () => ({}), () => ({}), () => ({}), (request) => {
-      expect(request.tools?.some(tool => tool.name === 'memory_search_events')).toBe(true)
+      expect(request.tools?.some(tool => tool.name === 'memory_search')).toBe(true)
       return { text: '其他监听器要求的回复。' }
     }])
     let steered = false
@@ -377,7 +381,7 @@ describe('retrieval finalization through the real DSH agent loop', () => {
       expect(lastAssistant.seq).toBeGreaterThan(invalidAssistant.seq)
 
       host.adapter.replies.push((request) => {
-        expect(request.tools?.some((tool) => tool.name === 'memory_search_events')).toBe(true)
+        expect(request.tools?.some((tool) => tool.name === 'memory_search')).toBe(true)
         return { text: '下一轮正常回复。' }
       })
       host.agent.followup(createUserMessage({ content: [{ type: 'text', text: '谢谢' }], source: { kind: 'user' } }))
@@ -401,7 +405,7 @@ describe('retrieval finalization through the real DSH agent loop', () => {
       const end = [...host.agent.session.snapshotEvents()].reverse().find((event) => event.type === 'turn/end')!
       expect(end).toMatchObject({ data: { reason: { kind: reply.finish === 'max-tokens' ? 'max-tokens' : 'completed' } } })
       host.adapter.replies.push((request) => {
-        expect(request.tools?.some((tool) => tool.name === 'memory_search_events')).toBe(true)
+        expect(request.tools?.some((tool) => tool.name === 'memory_search')).toBe(true)
         return { text: '失败后的下一轮正常回复。' }
       })
       host.agent.followup(createUserMessage({ content: [{ type: 'text', text: '继续' }], source: { kind: 'user' } }))

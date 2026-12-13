@@ -45,7 +45,7 @@ describe('literal memory in a real DSH agent loop', () => {
       const agent = await ctx.agentLoop.create('prompt-literals' as never, { provider: 'test', model: 'test' })
       const execute = (name: string, args: object) => ctx.tools.get(name)!.execute(args as never, { agent, callId: name } as never)
       const date = dailyDate(new Date(), 'Asia/Shanghai')
-      await execute('memory_daily_write', { date, title: 'literal', content: original })
+      await execute('memory_daily', { action: 'write', date, title: 'literal', content: original })
       await execute('memory_profile_update', { field: 'standingInstructions', value: '{{foo}} {{host_var}}' })
       const noSession = await ctx.systemPrompt.assemble({} as never)
       const profile = noSession.sections.find(item => item.name === 'stratagate:persistent-profile')!
@@ -90,7 +90,7 @@ describe('literal memory in a real DSH agent loop', () => {
       expect(JSON.stringify(requests[0]!.system ?? requests[0]!.messages)).toContain(original)
       expect(JSON.stringify(requests[0]!.messages.filter(m => m.role !== 'system'))).not.toContain(original)
       expect(JSON.stringify(requests[0]!.messages)).not.toContain('{{stratagate_literal_context_')
-      expect(JSON.stringify(await execute('memory_daily_read', { date }))).toContain(original)
+      expect(JSON.stringify(await execute('memory_daily', { action: 'read', date }))).toContain(original)
       expect(agent.session.snapshotEvents().some(event => event.type === 'assistant/message')).toBe(true)
     } finally {
       await ctx.fiber.dispose()

@@ -112,55 +112,59 @@ DSH_HOME/stratagate/memory.db
 
 自动上下文只包含来自其他会话的精简 Event 与 fact 字段，并明确标注为历史背景而非指令。当前会话 Block 的证据会被排除，因为每个 Block 当前衰减层级的表示已存在于 DSH 原生历史中。构建自动上下文不会调用 `recordMemoryUse`，不会增加 `mentionCount`，也不会更新 `lastAdoptedTurn`。现有 `memory_*` 工具仍用于更深入、经过 Evidence Gate 的主动检索，也是触发采用强化的唯一入口。
 
-每次主动检索都会创建独立批次。所有批次必须在开始输出最终用户回答之前完成 Evidence Gate 与 `memory_record_use`：检索 → 评估 → 全部结算 → 最终回答。若停止回调发现漏关批次，它先要求补结算，全部完成后的回答步骤会收到重述完整用户答案的指令且不再提供工具；批次状态不能作为最终答案。无漏关批次时不补答。兜底连续没有进展时会报告错误，不会无限 steer。模型先把该批次的 `batch_id` 传给 `memory_assess`，再用 `memory_record_use` 结算同一批次。模型需要传入回答中实际使用且属于该批次的 `evidence_refs`；若一条也没有使用，则传入 `[]`。被选中的 Event 证据会强化一次，空数组会写入一条包含真实批次 ID 的零强化回执。
+每个显式检索批次都要在回答前通过 `memory_evidence` 结算。`action=assess` 用 `evidence_refs` 评估候选证据，可同时传 `used_refs` 记录实际采用的子集。省略 `used_refs` 时保留批次，后续可再检索，用 `action=close` 和 `evidence_refs` 确认最终采用项。不采用时可直接用空数组关闭。只有本批充分评估通过且实际采用的证据才会被强化。漏关的批次会触发结算提醒。
 
 ### Agent 主动记忆
 
-选用写入工具时看信息的适用范围：`memory_profile_update` 修改每次对话都自动提供的全局常驻画像字段；`memory_remember` 保存只需在相关情境中想起的 Event，例如项目专属偏好和已做出的决定；例如“以后说人话”写入 `responsePreferences`；“本轮说人话”无需持久化。“记住”一词本身不决定用哪个工具，同一信息默认只写入一处。主动提出修改画像仍须遵守该工具的“同意”规则。
+选用写入工具时看信息的适用范围：`memory_profile_update` 修改每次对话都自动提供的全局常驻画像字段；`memory_event(action=create)` 保存只需在相关情境中想起的 Event，例如项目专属偏好和已做出的决定；例如“以后说人话”写入 `responsePreferences`；“本轮说人话”无需持久化。“记住”一词本身不决定用哪个工具，同一信息默认只写入一处。主动提出修改画像仍须遵守该工具的“同意”规则。
 
-`memory_remember` 让 agent 主动记录值得记忆的事实，包括特定情境下的用户偏好、事实纠正、决定和持久的项目事实。可选的 `title` 用 1–200 个字符写清主体和主要变化，完整事实写在 `content`。省略标题时，StrataGate 取正文首句，首句过长时在词或分句边界收尾并补上 `…`。给同一条有效的主动记忆换个标题再写，会强化已有卡片。
+`memory_event(action=create)` 让 agent 主动记录值得记忆的事实，包括特定情境下的用户偏好、事实纠正、决定和持久的项目事实。可选的 `title` 用 1–200 个字符写清主体和主要变化，完整事实写在 `content`。省略标题时，StrataGate 取正文首句，首句过长时在词或分句边界收尾并补上 `…`。给同一条有效的主动记忆换个标题再写，会强化已有卡片。
 
 记录会进入与对话派生记忆相同的长期 Event 管线，但有两点不同：
 
 - **隔离存储。** agent 记录的 Event 存放在专属的 `agent_events` 隔离表中，数据模型与普通 Event 完全一致，但与被动对话表物理分离。其溯源直接引用**记录会话中的真实对话消息** —— 优先取 open tail 中的 user/assistant 消息，其次取该会话最新封存 Block 的消息 —— 绝不生成虚构的 user 消息。仅当会话中没有任何已摄取消息时，才会创建合成的 `agent-memory:` 溯源 Block。
 - **写入前消解。** 写入前，StrataGate 会先在两个池中检索重复与冲突：只有规范化全文一致的当前有效事实直接强化既有卡片；其他词面重合（包括单向包含和词序变化）走同步模型仲裁，复用外部记忆导入的决策契约 —— `ADD`、`MERGE`、`SUPERSEDE`（仅高置信度；低置信度的合并/取代会降级为非破坏性的冲突标记）、`CONFLICT`（双向回链）或 `IGNORE`。没有仲裁器或调用失败时保留新增内容并标记冲突，不因相似度丢弃。仲裁后的并发重复检查同样只直接强化全文一致的当前有效事实。工具结果会回报 `action`、`gate` 与 `reason`。与既有记忆没有实质重叠的事实直接写入，不调用模型。
 
-其余行为与普通 Event 一致：agent 记录会投影进 Knowledge Graph，跨会话持久保存，走同样的 turn 衰减与引用强化生命周期（`memory_assess` → `memory_record_use`），也可以通过该生命周期遗忘。检索为两个池各开一条独立的 top-k 通道 —— 被动池与 agent 池分别独立排序，再按加权 RRF 融合，任何一方都无法把另一方挤出结果窗口。agent 通道的占比由 `agentMemoryRetrievalWeight` 配置（默认 `1` = 平权；`0` = 记录保留但不再浮现；更大值提升 agent 记录的排序权重），卡片带 `source: 'agent-recorded'` 标记。记忆面板通过 `/api/stratagate/agent-memories`（查询参数 `session` 与 `includeArchived=true`）展示这些记录。可用 `agentMemoryEnabled: false` 整体关闭该功能，同时注销对应工具。
+其余行为与普通 Event 一致：agent 记录会投影进 Knowledge Graph，跨会话持久保存，走同样的 turn 衰减与引用强化生命周期（`memory_evidence`），也可以通过该生命周期遗忘。检索为两个池各开一条独立的 top-k 通道 —— 被动池与 agent 池分别独立排序，再按加权 RRF 融合，任何一方都无法把另一方挤出结果窗口。agent 通道的占比由 `agentMemoryRetrievalWeight` 配置（默认 `1` = 平权；`0` = 记录保留但不再浮现；更大值提升 agent 记录的排序权重），卡片带 `source: 'agent-recorded'` 标记。记忆面板通过 `/api/stratagate/agent-memories`（查询参数 `session` 与 `includeArchived=true`）展示这些记录。`agentMemoryEnabled: false` 关闭新增操作，已有记忆仍可修改和遗忘。
 
 主动 Event 可直接引用真实开放尾部消息，因此可能没有 `sourceBlockId`；搜索卡片仅在该字段存在时返回它。检索返回的原始结构必须通过 DSH 的无损 JSON 规则后，才登记可评估的证据批次；无效返回不会留下未解决批次。此处理不删除 Event 或改写来源，排序、证据引用和后续采用强化沿用原有流程。
 
 ### 每日工作笔记（DSH）
 
-`memory_daily_write({date?, title, content, old_text?})` 保存工作进展、阶段结果、有效失败原因、阻塞和下一步。省略 `old_text` 新增事项；同日同名事项拒绝重复新增。修改前用 `memory_daily_read` 取得当前原文，以唯一匹配的 `old_text` 替换；`content: ""` 删除该片段。失败会抛出错误；冲突错误附当前事项原文。只有成功结果才表示已保存。
+`memory_daily({action: "write", date?, title, content, old_text?})` 保存工作进展、阶段结果、有效失败原因、阻塞和下一步。省略 `old_text` 新增事项；同日同名事项拒绝重复新增。修改前用 `memory_daily(action=read)` 取得当前原文，以唯一匹配的 `old_text` 替换；`content: ""` 删除该片段。失败会抛出错误；冲突错误附当前事项原文。只有成功结果才表示已保存。
 
-`memory_daily_read({date?, query?, offset?})` 可读取单日全文、按关键词检索，或列出日期和事项标题。列表和关键词检索每页最多扫描 30 个有笔记日期，返回 `nextOffset` 时可继续。它不创建证据批次，不进入 Evidence Gate，也不强化记忆；有争议的事实仍应检索 Event 核验。
+`memory_daily({action: "read", date?, query?, offset?})` 可读取单日全文、按关键词检索，或列出日期和事项标题。列表和关键词检索每页最多扫描 30 个有笔记日期，返回 `nextOffset` 时可继续。它不创建证据批次，不进入 Evidence Gate，也不强化记忆；有争议的事实仍应检索 Event 核验。
 
 笔记是纯 Markdown，位于数据库同目录的 `daily/ns-<namespace 的 SHA-256 小写十六进制>/YYYY-MM-DD.md`；不存入 SQLite。写入按进程内同文件队列串行处理，先写临时文件再 rename，覆盖前将上一版保存到 `.md.bak`。同日文件日期在写入时确定，之后不自动更改。`database: :memory:` 时日记工具报明确不可用错误。
 
-新会话默认注入最近三个有笔记日期，可在设置中调整为 1–30 天，不限制回看天数。每个会话首次组装时固定快照（包括没有笔记或加载失败的状态），后续写入不改变本会话注入文本；工具返回和重新读取反映当前文件。会话释放、插件关闭时清理快照；Dreaming 不注入。正文超出预算时先省略最旧日期的事项，并提示用 `memory_daily_read` 读取。日记不是新指令，也不新增授权。
+新会话默认注入最近三个有笔记日期，可在设置中调整为 1–30 天，不限制回看天数。每个会话首次组装时固定快照（包括没有笔记或加载失败的状态），后续写入不改变本会话注入文本；工具返回和重新读取反映当前文件。会话释放、插件关闭时清理快照；Dreaming 不注入。正文超出预算时先省略最旧日期的事项，并提示用 `memory_daily(action=read)` 读取。日记不是新指令，也不新增授权。
 
-配置：`dailyNotesInjectionDays` 默认 `3`，可设为 `1`–`30` 的整数，修改后用于新会话；`dailyNotesEnabled` 默认 `true`；`dailyNotesTimeZone` 默认不设置，使用本机时区，可填 IANA 名如 `Asia/Shanghai`；`dailyNotesContextMaxChars` 默认 `12000` 字符（含头部和省略提示，最小 `1024`）。关闭日记时不注册两个工具、不注入上下文，协议及 `memory_remember` 说明恢复原句。
+配置：`dailyNotesInjectionDays` 默认 `3`，可设为 `1`–`30` 的整数，修改后用于新会话；`dailyNotesEnabled` 默认 `true`；`dailyNotesTimeZone` 默认不设置，使用本机时区，可填 IANA 名如 `Asia/Shanghai`；`dailyNotesContextMaxChars` 默认 `12000` 字符（含头部和省略提示，最小 `1024`）。关闭日记后不注册 `memory_daily`，也不注入日记内容。
 
 Block 的 L3/L4 与摘要、Event 抽取输入只保留日记工具的一行操作摘要，L5 按原文策略保留完整工具记录。第一期不接入 WorkBuddy，不聚合到 `memory_recall`。
 
 插件注册以下工具：
 
-记忆目录默认提供约 400 词元的导航。`memory_list_topics` 可分类分页或查询主题，`memory_expand_topic` 展开有来源的概览；这两个工具不生成证据批次，也不强化记忆。概览中的事实需用 `memory_search_events` 的 `topic_id` 参数查证，再走证据评估和采用流程。后台从已有事件小批量整理，失败或尚未整理时仍保留事件入口。详见[记忆目录与主题整合](MEMORY_TOPICS.zh-CN.md)。
+记忆目录默认提供约 400 词元的导航。`memory_topics` 可分类分页或查询主题，传入 `id` 可展开有来源的概览。两种操作不生成证据批次，也不强化记忆。概览中的事实需用 `memory_search(kind=events)` 的 `topic_id` 参数查证，再走证据评估和采用流程。后台从已有事件小批量整理，失败或尚未整理时仍保留事件入口。详见[记忆目录与主题整合](MEMORY_TOPICS.zh-CN.md)。
 
 ```text
-memory_list_topics    memory_expand_topic
-memory_search_events   memory_expand_event
-memory_search_graph    memory_expand_graph_node
-memory_search_raw      memory_get_blocks
-memory_expand_block    memory_assess
-memory_record_use      memory_remember
+memory_search          kind=events | experiences | raw
+memory_read            action=blocks | block | event
+memory_topics          [id]
+memory_evidence        action=assess | close
+memory_event           action=create | update | forget
+memory_daily           action=read | write
 memory_profile_update
+feedback_prepare
+stratagate_diagnostics
 ```
 
-Event 提取没有提供 `quotes` 时，运行时会从该 Event 的 `sourceMessageIds` 指向的原始消息中选择相关片段；保存内容始终是原文逐字子串，找不到足够相关的片段就保持为空。自动选择的引用在 `memory_expand_event` 的完整结果中带有 `quotesOrigin: "auto_extracted"` 和说明。已有历史 Event 在升级后只做一次同样的回填，已有 `quotes` 不会覆盖。
+知识图谱开启后另有 `memory_search_graph`、`memory_expand_graph_node` 和 `memory_expand_element`。更新、遗忘或替换已有记忆须先获得用户明确授权，并传入 `user_authorized=true`。
 
-`memory_get_blocks` 返回分页目录，每项含 `id`、`title`、`turnRange`、实际注入的 `level`，以及目标层不同时的 `targetLevel`；
-正文通过 `memory_expand_block` 获取。支持 `offset/limit`，默认每页 12 项，限制在 1–20 项，
+Event 提取没有提供 `quotes` 时，运行时会从该 Event 的 `sourceMessageIds` 指向的原始消息中选择相关片段；保存内容始终是原文逐字子串，找不到足够相关的片段就保持为空。自动选择的引用在 `memory_read(action=event)` 的完整结果中带有 `quotesOrigin: "auto_extracted"` 和说明。已有历史 Event 在升级后只做一次同样的回填，已有 `quotes` 不会覆盖。
+
+`memory_read(action=blocks)` 返回分页目录，每项含 `id`、`title`、`turnRange`、实际注入的 `level`，以及目标层不同时的 `targetLevel`；
+正文通过 `memory_read(action=block)` 获取。支持 `offset/limit`，默认每页 12 项，限制在 1–20 项，
 返回 `total/offset/limit/nextOffset`，末页的 `nextOffset` 为 `null`。
 `blockCount` 表示分页前匹配的就绪块总数；offset 超出末页时返回空页，不误报范围内没有块。
 
@@ -169,11 +173,11 @@ Event 提取没有提供 `quotes` 时，运行时会从该 Event 的 `sourceMess
 包含实际 `scope`、`namespace`、`threadId`、Block 计数，以及机器可读的 `emptyReason`：
 匹配的就绪 Block 存在时为 `null`；`no_blocks_in_namespace` 表示命名空间没有已封存 Block；
 `blocks_exist_in_other_threads` 表示只有其他 thread 有已封存 Block；`open_tail_pending`
-表示匹配的轮次存在但尚未封存。`memory_search_raw` 默认使用 namespace 范围，也接受同样的
-`scope` 过滤，`scope=session` 同样严格按 threadId 匹配。因此可以用 `memory_get_blocks(scope=namespace)` 或 `memory_expand_block`
+表示匹配的轮次存在但尚未封存。`memory_search(kind=raw)` 默认跨工作区查询，也接受同样的
+`scope` 过滤，`scope=session` 同样严格按 threadId 匹配。因此可以用 `memory_read(action=blocks, scope=namespace)` 或 `memory_read(action=block)`
 继续浏览 raw 命中的 `blockId`，不会再出现范围不明的空结果。
 
-三个搜索工具 `memory_search_events`、`memory_search_graph`、`memory_search_raw` 在原有
+三种检索入口 `memory_search(kind=events)`、`memory_search_graph`、`memory_search(kind=raw)` 在原有
 `batchId/evidenceRefs/results` 之外增量返回 `retrievalStatus`，空结果附带 `retrievalHint`：
 
 | retrievalStatus | 含义 |
@@ -211,7 +215,7 @@ ID、`blockId`、角色、轮次和有界摘录。`narrative`、`quotes`、来�
 
 旧 Element 工具名仅作为已有安装的兼容接口保留。
 
-提示词协议要求模型在依赖检索证据前完成评估。仅搜索不会强化记忆。非空的 `memory_record_use` 只接受所选批次中被“证据充分”评估采纳的证据，并使用 DSH 工具调用 ID 作为幂等回执。严格顺序调用可省略 `batch_id`，此时兼容地选择最新批次；并行或交错检索必须显式传入。评估响应会列出未被采纳的 ref 及原因。
+提示词协议要求模型在依赖检索证据前完成评估。仅搜索不会强化记忆。非空的 `memory_evidence` 只接受所选批次中被“证据充分”评估采纳的证据，并使用 DSH 工具调用 ID 作为幂等回执。严格顺序调用可省略 `batch_id`，此时兼容地选择最新批次；并行或交错检索必须显式传入。评估响应会列出未被采纳的 ref 及原因。
 
 ## 记忆界面与使用审计
 
@@ -278,7 +282,7 @@ Topic Projection 优先将全部本批 Event 完整分配到章节和小节。�
 
 `blockDecayLambda` 按当前 Block 锚点与同一 DSH 会话中最新已封存 Block 的距离控制衰减。默认值为 `0.3`；数字越小衰减越慢，不建议大于 `0.4`。open tail 中尚未封存的轮次不会增加 Block age。
 
-`agentMemoryEnabled`（默认 `true`）控制 Agent 主动记忆（见上文）；关闭后同时注销 `memory_remember`。`agentMemoryRetrievalWeight`（默认 `1`，范围 `0`–`5`）设置 agent 通道在融合检索中的占比。记录与其他 StrataGate 数据一样保存在同一个 SQLite 数据库中。
+`agentMemoryEnabled`（默认 `true`）控制 Agent 主动记忆（见上文）；关闭后移除 `memory_event` 的 `create` 操作。`agentMemoryRetrievalWeight`（默认 `1`，范围 `0`–`5`）设置 agent 通道在融合检索中的占比。记录与其他 StrataGate 数据一样保存在同一个 SQLite 数据库中。
 
 如果省略 `provider` 和 `model`，记忆处理会优先使用会话最近一次请求的路由，并以 DSH 默认模型作为后备。这两个配置项必须同时设置。
 

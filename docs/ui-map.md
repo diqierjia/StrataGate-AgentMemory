@@ -67,7 +67,7 @@ npm run test:browser
 ```
 
 - **安全保障**：`scripts/test-real-memory-e2e-browser.mjs` 与 `scripts/test-dsh-agent-e2e-browser.mjs` 只在系统临时目录（`tmpdir()`）操作记忆库和每日笔记的复印件，并在测试前后比对原库 `memory.db` 的 SHA-256 哈希与修改时间，确保原库分毫不改。
-- **真实 DeepSeek Harness + Agent 闭环（`npm run test:e2e-dsh-agent`）**：真正拉起 `@deepseek-ai/dsh` Web 宿主并挂载插件与真实记忆库影子副本，在聊天界面切换到真实工作区（如 `DH`）、在输入框输入并发送消息，驱动 Agent 走完“系统提示词注入真实记忆 → `memory_search_events` → `memory_assess` → `memory_record_use` → `memory_daily_write` → 聊天回复底部弹出记忆引用条与检索过程 → 点开记忆引用详情卡片 → 进入设置页 StrataGate 面板核验新写入的每日工作笔记”完整链路，截图保存在 `.artifacts/dsh-agent-e2e/`。
+- **真实 DeepSeek Harness + Agent 闭环（`npm run test:e2e-dsh-agent`）**：真正拉起 `@deepseek-ai/dsh` Web 宿主并挂载插件与真实记忆库影子副本，在聊天界面切换到真实工作区（如 `DH`）、在输入框输入并发送消息，驱动 Agent 走完“系统提示词注入真实记忆 → `memory_search(kind=events)` → `memory_evidence` → `memory_daily(action=write)` → 聊天回复底部弹出记忆引用条与检索过程 → 点开记忆引用详情卡片 → 进入设置页 StrataGate 面板核验新写入的每日工作笔记”完整链路，截图保存在 `.artifacts/dsh-agent-e2e/`。
 - **睁眼看图交证据**：测试运行后会在 `.artifacts/real-memory-e2e/` 与 `.artifacts/dsh-agent-e2e/` 生成真实数据渲染截图与 `report.json`。Agent 修改界面或 Agent 记忆逻辑后必须调用 `view_image` 亲自查看渲染截图，确认长文本不拥挤、Agent 调工具与界面联动正常后再交付。
 
 侧栏入口在新安装时默认显示；用户关闭后，重启和升级会保留隐藏选择，可在“更多 → 显示”中重新开启。
