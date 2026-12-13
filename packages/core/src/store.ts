@@ -994,6 +994,31 @@ export class StrataGate {
     return [...this.summaryJobs.values()];
   }
 
+  listFailedJobDeferrals(): Readonly<Record<string, { version: string; reason: string; updatedAt: string }>> {
+    return this.topicDirectory.snapshot().failedJobDeferrals ?? {};
+  }
+
+  async deferFailedJob(ref: FailedJobRef, reason: string, version: string, claim: { id: string; owner: string; epoch: number }): Promise<boolean> {
+    return this.commitMutation(() => {
+      const state = this.topicDirectory.snapshot();
+      const run = state.dreaming;
+      const now = toUtc8Iso(this.now());
+      if (!run || run.id !== claim.id || run.owner !== claim.owner || run.epoch !== claim.epoch || run.status !== 'running'
+        || !run.leaseUntil || !(Date.parse(run.leaseUntil) > Date.parse(now))) throw new Error('Dreaming claim changed or expired');
+      const job = ref.kind === 'block-summary' ? this.summaryJobs.get(ref.id)
+        : ref.kind === 'event-extraction' ? this.extractionJobs.get(ref.id)
+        : ref.kind === 'graph-projection' ? this.graphProjectionJobs.get(ref.id)
+        : state.jobs.find(item => item.id === ref.id);
+      if (!job || job.status !== 'failed' || job.dismissedAt) throw new Error('未找到可暂留的失败任务');
+      const key = `${ref.kind}\0${ref.id}`;
+      const previous = state.failedJobDeferrals?.[key];
+      if (previous?.version === version && previous.updatedAt === job.updatedAt && previous.reason === reason) return false;
+      (state.failedJobDeferrals ??= {})[key] = { version, reason, updatedAt: job.updatedAt };
+      this.topicDirectory.restore(state);
+      return true;
+    });
+  }
+
   /** Mark failure notices as resolved while retaining their error and source data. */
   async dismissFailedJobs(refs?: readonly FailedJobRef[]): Promise<number> {
     return this.commitMutation(() => {
@@ -1165,6 +1190,7 @@ export class StrataGate {
   listGraphProjectionJobs(): readonly GraphProjectionJob[] {
     return [...this.graphProjectionJobs.values()];
   }
+
 
   /** Navigation only; this never updates retrieval or adoption weights. */
   listMemoryTopics(allowedEventIds?: readonly string[]): MemoryTopic[] {
@@ -1849,8 +1875,8 @@ export class StrataGate {
     return this.commitMutation(() => this.topicDirectory.claim(this.listAllEvents(), toUtc8Iso(this.now()), mode, jobId));
   }
 
-  async completeTopicProjection(jobId: string, result: TopicProjectionResult): Promise<{ topicIds: string[] }> {
-    return this.commitMutation(() => this.topicDirectory.complete(jobId, result, this.listAllEvents(), toUtc8Iso(this.now())));
+  async completeTopicProjection(jobId: string, result: TopicProjectionResult, claim?: { id: string; owner: string; epoch: number }): Promise<{ topicIds: string[] }> {
+    return this.commitMutation(() => this.topicDirectory.complete(jobId, result, this.listAllEvents(), toUtc8Iso(this.now()), claim));
   }
 
   /** Keep the existing Topic attempt leased for the duration of its model work. */
@@ -1858,8 +1884,8 @@ export class StrataGate {
     return this.withDerivationLease('topic', jobId, operation);
   }
 
-  async failTopicProjection(jobId: string, error: unknown): Promise<void> {
-    await this.commitMutation(() => this.topicDirectory.fail(jobId, error, toUtc8Iso(this.now())));
+  async failTopicProjection(jobId: string, error: unknown, claim?: { id: string; owner: string; epoch: number }): Promise<void> {
+    await this.commitMutation(() => this.topicDirectory.fail(jobId, error, toUtc8Iso(this.now()), claim));
   }
 
   /** Queue only this exhausted, still-current input for a new bounded cycle. */
@@ -1867,12 +1893,12 @@ export class StrataGate {
     return this.commitMutation(() => this.topicDirectory.retry(jobId, this.listAllEvents(), toUtc8Iso(this.now()), singleAttempt));
   }
 
-  async retryAndClaimTopicProjection(jobId: string): Promise<TopicProjectionContext> {
+  async retryAndClaimTopicProjection(jobId: string, claim?: { id: string; owner: string; epoch: number }): Promise<TopicProjectionContext> {
     return this.commitMutation(() => {
       const events = this.listAllEvents();
       const now = toUtc8Iso(this.now());
       const queued = this.topicDirectory.retry(jobId, events, now, true);
-      const claimed = this.topicDirectory.claim(events, now, 'all', queued.jobId);
+      const claimed = this.topicDirectory.claim(events, now, 'all', queued.jobId, claim);
       if (!claimed) throw new Error('Topic recovery could not claim its queued job');
       return claimed;
     });

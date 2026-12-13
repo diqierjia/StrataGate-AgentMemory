@@ -126,10 +126,11 @@ export function updateDreamingMemory(state: MemoryTopicState, run: DreamingRun, 
     const trace = command.trace;
     const result = trace.result as { error?: string; content?: string; contentVersion?: string; offset?: number; nextOffset?: number | null; sourceRefs?: Record<string, string>; date?: string; version?: string };
     run.idleModelSteps = 0;
+    const writeTarget = trace.tool === 'dreaming_write' ? String(trace.args.target ?? '') : '';
     if (!result?.error) {
-      if (trace.tool === 'dreaming_directory') {
+      if (trace.tool === 'dreaming_directory' || writeTarget === 'directory') {
         run.phase = 'prune';
-      } else if (trace.tool === 'dreaming_event' || trace.tool === 'dreaming_experience' || trace.tool === 'dreaming_daily_write') {
+      } else if (trace.tool === 'dreaming_event' || trace.tool === 'dreaming_experience' || trace.tool === 'dreaming_daily_write' || trace.tool === 'dreaming_write') {
         if (run.phase !== 'prune') run.phase = 'consolidate';
       } else if (trace.tool === 'dreaming_read' || trace.tool === 'dreaming_search' || trace.tool === 'dreaming_workspace' || trace.tool === 'memory_list_topics' || trace.tool === 'memory_expand_topic') {
         if (!run.phase || run.phase === 'orient') run.phase = 'gather';
@@ -137,7 +138,7 @@ export function updateDreamingMemory(state: MemoryTopicState, run: DreamingRun, 
       run.activity = dreamingPhaseActivity(run.phase ?? 'orient');
     }
     if (trace.tool === 'dreaming_search' && trace.args.kind === 'experiences' && !result?.error) run.searchedExperiences = true;
-    if (trace.tool === 'dreaming_daily_write' && result.date && result.version) {
+    if ((trace.tool === 'dreaming_daily_write' || writeTarget === 'daily') && result.date && result.version) {
       (run.discoveryVersions ??= {})[`note:${result.date}`] = result.version;
       run.changedBatches++;
       recordDreamingChange(run, { items: [{ kind: 'daily-note', id: result.date, label: `${result.date} 每日笔记`, date: result.date }] });
@@ -161,11 +162,11 @@ export function updateDreamingMemory(state: MemoryTopicState, run: DreamingRun, 
     const same = run.lastToolSignature === signature;
     run.lastToolSignature = signature;
     run.idleCalls = same ? run.idleCalls + 1 : 0;
-    run.trace.push({ tool: trace.tool, args: { kind: trace.args.kind, id: trace.args.id, offset: trace.args.offset },
+    run.trace.push({ tool: trace.tool, args: { ...(trace.args.target !== undefined ? { target: trace.args.target } : {}), kind: trace.args.kind, id: trace.args.id, offset: trace.args.offset },
       result: result?.error ? { error: result.error.slice(0, 500) } : { ok: true } });
     if (run.trace.length > 12) run.trace.shift();
-    if (result?.error && ['dreaming_directory', 'dreaming_event', 'dreaming_experience', 'dreaming_daily_write'].includes(trace.tool)) {
-      run.lastWriteFailure = { args: { tool: trace.tool, kind: trace.args.kind, id: trace.args.id }, error: result.error.slice(0, 500) };
+    if (result?.error && ['dreaming_write', 'dreaming_directory', 'dreaming_event', 'dreaming_experience', 'dreaming_daily_write'].includes(trace.tool)) {
+      run.lastWriteFailure = { args: { tool: trace.tool, ...(trace.args.target !== undefined ? { target: trace.args.target } : {}), kind: trace.args.kind, id: trace.args.id }, error: result.error.slice(0, 500) };
     }
     if (run.status === 'pausing' || run.idleCalls >= 11) {
       run.status = 'paused'; run.leaseUntil = null; run.activity = '已暂停';

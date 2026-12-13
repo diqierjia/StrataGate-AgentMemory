@@ -1,4 +1,5 @@
-import { effectiveGraphNodeView, estimateTokens, dreamingEventVersion, dreamingPhaseActivity, memoryTopicEventFingerprint, memoryTopicMembershipSections, memoryTopicOverviewMatchesSection, renderBlock,
+import { createRequire } from 'node:module'
+import { DERIVATION_MAX_ATTEMPTS, TOPIC_MAX_ATTEMPTS, effectiveGraphNodeView, estimateTokens, dreamingEventVersion, dreamingPhaseActivity, memoryTopicEventFingerprint, memoryTopicMembershipSections, memoryTopicOverviewMatchesSection, renderBlock,
   dreamingEventContent, dreamingEventContentVersion, dreamingTopicVersion, DREAMING_SOURCE_PAGE_CHARACTERS,
   normalizeMemoryTopicLabel,
   type BlockLevel, type DreamingEventRollbackRecord, type DreamingRun, type EventCard, type MemoryTopic, type StrataGate } from '@diqier/stratagate'
@@ -130,14 +131,66 @@ export function dreamingEvents(memory: StrataGate, run: DreamingRun): EventCard[
   return memory.listAllEvents().filter(event => event.status !== 'forgotten' && event.status !== 'archived'
     && run.sourceVersions[event.id] === memoryTopicEventFingerprint(event))
 }
+export interface DreamingFailedJobItem {
+  kind: 'block-summary' | 'event-extraction' | 'graph-projection' | 'topic-projection'
+  id: string
+  blockId?: string
+  sourceEventIds?: string[]
+  attempts: number
+  lastError: string
+  updatedAt: string
+  category: 'terminal' | 'waiting' | 'deferred'
+  deferral?: { version: string; reason: string }
+}
+
+export const STRATAGATE_VERSION = String((createRequire(import.meta.url)('../package.json') as { version: string }).version)
+
+/** Lightweight read-only list of actionable failed jobs for Dreaming inspection (zero hydration). */
+export function listDreamingFailedJobs(memory: StrataGate, version = STRATAGATE_VERSION): DreamingFailedJobItem[] {
+  const items: DreamingFailedJobItem[] = []
+  const deferrals = memory.listFailedJobDeferrals()
+  const classify = (kind: DreamingFailedJobItem['kind'], id: string, job: { attempts: number; nextRetryAt: string | null; updatedAt: string }) => {
+    const deferral = deferrals[`${kind}\0${id}`]
+    if (deferral && deferral.version === version && deferral.updatedAt === job.updatedAt) return { category: 'deferred' as const, deferral: { version: deferral.version, reason: deferral.reason } }
+    const max = kind === 'topic-projection' ? TOPIC_MAX_ATTEMPTS : DERIVATION_MAX_ATTEMPTS
+    return { category: job.attempts < max && job.nextRetryAt && Number.isFinite(Date.parse(job.nextRetryAt)) ? 'waiting' as const : 'terminal' as const }
+  }
+  for (const job of memory.listSummaryJobs()) {
+    if (job.status !== 'failed' || job.dismissedAt) continue
+    items.push({ kind: 'block-summary', id: job.blockId, blockId: job.blockId, attempts: job.attempts,
+      lastError: safeSlice(job.lastError ?? '', 240), updatedAt: job.updatedAt, ...classify('block-summary', job.blockId, job) })
+  }
+  for (const job of memory.listExtractionJobs()) {
+    if (job.status !== 'failed' || job.dismissedAt) continue
+    items.push({ kind: 'event-extraction', id: job.blockId, blockId: job.blockId, attempts: job.attempts,
+      lastError: safeSlice(job.lastError ?? '', 240), updatedAt: job.updatedAt, ...classify('event-extraction', job.blockId, job) })
+  }
+  for (const job of memory.listGraphProjectionJobs()) {
+    if (job.status !== 'failed' || job.dismissedAt) continue
+    items.push({ kind: 'graph-projection', id: job.id, sourceEventIds: job.sourceEventIds.slice(0, 8), attempts: job.attempts,
+      lastError: safeSlice(job.lastError ?? '', 240), updatedAt: job.updatedAt, ...classify('graph-projection', job.id, job) })
+  }
+  for (const job of memory.listTopicProjectionJobs()) {
+    if (job.status !== 'failed' || job.dismissedAt || job.superseded) continue
+    items.push({ kind: 'topic-projection', id: job.id, sourceEventIds: job.sourceEventIds.slice(0, 8), attempts: job.attempts,
+      lastError: safeSlice(job.lastError ?? '', 240), updatedAt: job.updatedAt, ...classify('topic-projection', job.id, job) })
+  }
+  return items
+}
+
 /** Deliberately bypasses Runtime's chat evidence batches and record-use hooks. */
 export async function dreamingTool(memory: StrataGate, run: DreamingRun, action: DreamingAction,
   notes?: { store: DailyNotes; namespace: string }): Promise<{ result: unknown; evidenceIds: string[] }> {
   const { tool, args } = action
   const events = dreamingEvents(memory, run)
+  if (tool === 'dreaming_search' && run.scope === 'memory' && args.kind === 'failed_jobs') {
+    const query = typeof args.query === 'string' ? args.query.trim().toLowerCase() : ''
+    const items = listDreamingFailedJobs(memory).filter(item => (!args.status || item.category === args.status) && (!args.jobKind || item.kind === args.jobKind) && (!query
+      || `${item.kind} ${item.id} ${item.lastError}`.toLowerCase().includes(query)))
+    return { result: page(items, args), evidenceIds: [] }
+  }
   if (tool === 'dreaming_search' && run.scope === 'memory' && args.kind === 'changes') {
-    if (typeof args.query !== 'string') throw new Error('query is required')
-    const query = args.query.trim().toLowerCase()
+    const query = typeof args.query === 'string' ? args.query.trim().toLowerCase() : ''
     const matches = (text: string) => !query || text.toLowerCase().includes(query)
     // Use the saved discovery list, so resumed runs still expose their entire
     // change set. Full text remains available through the normal read tools.
@@ -175,7 +228,7 @@ export async function dreamingTool(memory: StrataGate, run: DreamingRun, action:
   const allowed = new Set(events.map(event => event.id))
   const topics = memory.listMemoryTopics([...allowed]).filter(topic => !topic.isFallback)
   const evidenceIds: string[] = []
-  if (tool === 'memory_list_topics') {
+  if (tool === 'memory_list_topics' || (tool === 'dreaming_search' && args.kind === 'topics')) {
     const listed = topicPage(topics, events, {
       ...(typeof args.query === 'string' ? { query: args.query } : {}),
       offset: integer(args.offset, 0, Number.MAX_SAFE_INTEGER), limit: Math.max(1, integer(args.limit, 12, 20)),
@@ -201,7 +254,7 @@ export async function dreamingTool(memory: StrataGate, run: DreamingRun, action:
     }
     return { result: listed, evidenceIds }
   }
-  if (tool === 'memory_expand_topic') {
+  if (tool === 'memory_expand_topic' || (tool === 'dreaming_read' && args.kind === 'topic')) {
     const topic = topics.find(t => t.id === args.id)
     if (!topic) throw new Error('Unknown topic')
     const membershipSections = memoryTopicMembershipSections(topic)
@@ -533,6 +586,20 @@ export function dreamingPayload(memory: StrataGate, run: DreamingRun, timeZone =
       noteDates: (unit.noteDates ?? []).slice(0, DREAMING_CHANGE_PREVIEW_LIMIT), graphEnabled: memory.graphEnabled,
       ...(directoryOverview ? { directoryOverview } : {}),
       ...(Object.keys(todayAndChanged).length ? { todayAndChanged } : {}),
+      ...(() => {
+        const all = listDreamingFailedJobs(memory)
+        const terminal = all.filter(job => job.category === 'terminal').sort((a, b) => a.updatedAt.localeCompare(b.updatedAt))
+        const groups = [...new Set(terminal.map(job => job.kind))].map(kind => terminal.filter(job => job.kind === kind))
+        const preview: DreamingFailedJobItem[] = []
+        while (preview.length < DREAMING_CHANGE_PREVIEW_LIMIT && groups.some(group => group.length)) {
+          for (const group of groups) { const job = group.shift(); if (job && preview.length < DREAMING_CHANGE_PREVIEW_LIMIT) preview.push(job) }
+        }
+        const waiting = all.filter(job => job.category === 'waiting').length
+        const deferred = all.filter(job => job.category === 'deferred').length
+        return { ...(terminal.length ? { failedJobs: preview, failedJobsCount: terminal.length } : {}),
+          ...(waiting ? { waitingFailedJobs: `${waiting} 条等待后台自动重试；可用 dreaming_search(kind:"failed_jobs", status:"waiting") 查看。` } : {}),
+          ...(deferred ? { deferredFailedJobs: `${deferred} 条疑似程序问题已在当前版本记录，无需重复排查；可用 dreaming_search(kind:"failed_jobs", status:"deferred") 查看。` } : {}) }
+      })(),
       lastWriteFailure: run.lastWriteFailure ? { error: run.lastWriteFailure.error } : null,
       savedChanges: run.changedBatches,
     }

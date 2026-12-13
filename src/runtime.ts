@@ -93,7 +93,7 @@ import { EventDuplicateMaintenance, sourceContext } from './event-duplicate-main
 import { eventDuplicateMergeCompatible, eventDuplicateManualMergeBlockReason, eventDuplicateFingerprint, validEventMergeDraft, type EventDuplicatePair, type EventMergeDraft } from '@diqier/stratagate'
 import { containsCredentials, DiagnosticsRecorder, type DiagnosticStage } from './diagnostics.js'
 import { boundedTopic, renderMemoryDirectory, topicPage, type TopicListOptions } from './topics.js'
-import { dreamingTool, dreamingPayload, dreamingEstimatedTokens, dreamingStatus, enrichDreamingChanges, type DreamingAction } from './dreaming.js'
+import { dreamingTool, dreamingPayload, dreamingEstimatedTokens, dreamingStatus, enrichDreamingChanges, listDreamingFailedJobs, STRATAGATE_VERSION, type DreamingAction } from './dreaming.js'
 import type { DreamingRun, DreamingCommand, DreamingDirectoryOperation, DreamingEventEdit, DreamingExperienceEdit } from '@diqier/stratagate'
 import { DailyLetters, type ArchivedLetter, type DreamingLetterJob } from './letters.js'
 
@@ -3763,10 +3763,21 @@ export class StrataGateRuntime {
     let result: unknown
     let evidenceIds: string[] = []
     try {
+      const isUnifiedWrite = run.scope === 'memory' && action.tool === 'dreaming_write'
+      const writeTarget = isUnifiedWrite ? String(action.args.target ?? '') : ''
+      if (isUnifiedWrite && !['event', 'experience', 'daily', 'directory', 'job'].includes(writeTarget)) {
+        throw new Error('dreaming_write 需要指定有效的 target（event / experience / daily / directory / job）。')
+      }
+      if (writeTarget === 'event' && !['create', 'update', 'merge', 'supersede', 'delete'].includes(String(action.args.kind))) {
+        throw new Error('target="event" 的 kind 必须是 create、update、merge、supersede 或 delete。')
+      }
+      if (writeTarget === 'experience' && !['create', 'update', 'merge', 'delete'].includes(String(action.args.kind))) {
+        throw new Error('target="experience" 的 kind 必须是 create、update、merge 或 delete。')
+      }
       if (action.tool === 'dreaming_workspace') {
         if (run.scope !== 'memory' || !workspaceRoot || !this.isWorkspaceNamespace(namespace)) throw new Error('该记忆空间无法读取工作区。')
         result = await dreamingWorkspace(workspaceRoot, action.args)
-      } else if (action.tool === 'dreaming_directory') {
+      } else if (action.tool === 'dreaming_directory' || writeTarget === 'directory') {
         const next = await this.dreamingMutate(namespace, run, { kind: 'apply', operations: action.args.operations as DreamingDirectoryOperation[],
           ...(typeof action.args.topicId === 'string' ? { topicId: action.args.topicId } : {}),
           ...(typeof action.args.version === 'string' ? { topicVersion: action.args.version } : {}) })
@@ -3778,13 +3789,16 @@ export class StrataGateRuntime {
       } else if (action.tool === 'dreaming_finish') {
         const next = await this.dreamingMutate(namespace, run, this.finishDreamingOperation(run))
         return { status: next.status, completed: next.cursor, total: next.units.length, changedBatches: next.changedBatches }
-      } else if (run.scope === 'memory' && (action.tool === 'dreaming_event' || action.tool === 'dreaming_experience')) {
+      } else if (run.scope === 'memory' && (action.tool === 'dreaming_event' || action.tool === 'dreaming_experience' || writeTarget === 'event' || writeTarget === 'experience')) {
         const claim = { id, owner: this.dreamingOwner, epoch: run.epoch }
         if (containsCredentials(JSON.stringify(action.args))) throw new Error('未保存：内容疑似包含凭据或密钥。')
-        result = await this.retryExternalImportWrite(namespace, memory => action.tool === 'dreaming_event'
+        const isEvent = action.tool === 'dreaming_event' || writeTarget === 'event'
+        result = await this.retryExternalImportWrite(namespace, memory => isEvent
           ? memory.editDreamingEvent(claim, action.args as unknown as DreamingEventEdit)
           : memory.editDreamingExperience(claim, action.args as unknown as DreamingExperienceEdit))
-      } else if (run.scope === 'memory' && action.tool === 'dreaming_daily_write') {
+      } else if (writeTarget === 'job') {
+        result = await this.executeDreamingJobAction(namespace, run, action.args)
+      } else if (run.scope === 'memory' && (action.tool === 'dreaming_daily_write' || writeTarget === 'daily')) {
         if (!this.dailyNotesEnabled) throw new Error('每日笔记未开启')
         if (typeof action.args.date !== 'string' || !(action.args.version === undefined || typeof action.args.version === 'string')) {
           throw new Error('请指定日期及读取的版本；仅创建不存在的日期时使用空版本。')
@@ -3825,56 +3839,104 @@ export class StrataGateRuntime {
     return { sessionId: await this.dreamingHost.open(namespace, run) }
   }
 
+  private async countRemainingFailedJobs(namespace: string): Promise<number> {
+    const opened = await this.openAdminMemory(namespace)
+    try {
+      await this.refreshExternalImportMemory(namespace, opened.memory)
+      return listDreamingFailedJobs(opened.memory).length
+    } finally { if (opened.owned) await opened.memory.close() }
+  }
+
+  /** Deterministic pre-Dreaming cleanup only: dismisses already-superseded/dead jobs and hands live failures to the Dreaming Agent. */
   private async recoverFailedJobsForDreaming(namespace: string): Promise<NonNullable<DreamingRun['failedJobRecovery']>> {
     const existing = this.failedJobRecoveryRuns.get(namespace)
     if (existing) return existing
     const task = (async () => {
-      let settled = await this.retryExternalImportWrite(namespace, memory => memory.settleStaleFailedJobs())
-      const list = async (): Promise<FailedJobRef[]> => {
-        const snapshot = await this.adminSnapshot(namespace)
-        if (!snapshot) return []
-        const stale = new Set(staleFailedJobs(snapshot).map(job => `${job.kind}\0${job.id}`))
-        const terminal = (job: { status: string; attempts: number; nextRetryAt: string | null; dismissedAt?: string | undefined }) =>
-          job.status === 'failed' && !job.dismissedAt && (job.attempts >= DERIVATION_MAX_ATTEMPTS || !job.nextRetryAt || !Number.isFinite(Date.parse(job.nextRetryAt)))
-        return [
-          ...snapshot.summaryJobs.filter(terminal).map(job => ({ kind: 'block-summary' as const, id: job.blockId })),
-          ...snapshot.extractionJobs.filter(terminal).map(job => ({ kind: 'event-extraction' as const, id: job.blockId })),
-          ...snapshot.graphProjectionJobs.filter(terminal).map(job => ({ kind: 'graph-projection' as const, id: job.id })),
-          ...(snapshot.memoryTopicState?.jobs ?? []).filter(terminal).map(job => ({ kind: 'topic-projection' as const, id: job.id })),
-        ].filter(job => !stale.has(`${job.kind}\0${job.id}`))
-      }
-      let retried = 0; let recovered = 0
-      for (const job of (await list()).slice(0, 20)) {
-        if (this.closed || !this.models.isReady()) break
-        if (!(await list()).some(current => current.kind === job.kind && current.id === job.id)) continue
-        if (job.kind === 'graph-projection' && (!this.graphEnabled || this.graphStore().graphSettings().paused)) continue
-        if (job.kind === 'topic-projection' && typeof this.models.topicProjector !== 'function') continue
-        retried++
-        try {
-          if (job.kind === 'topic-projection') await this.recoverFailedTopic(namespace, job.id)
-          else await this.adminRetryJob(namespace, job.kind, job.id, true)
-          recovered++
-        } catch (error) { this.onIngestError(error) }
-      }
-      settled += await this.retryExternalImportWrite(namespace, memory => memory.settleStaleFailedJobs())
-      return { settled, retried, recovered, remainingFailed: (await list()).length }
+      const settled = await this.retryExternalImportWrite(namespace, memory => memory.settleStaleFailedJobs())
+      const remainingFailed = await this.countRemainingFailedJobs(namespace)
+      return { settled, retried: 0, recovered: 0, remainingFailed }
     })()
     this.failedJobRecoveryRuns.set(namespace, task)
     try { return await task } finally { if (this.failedJobRecoveryRuns.get(namespace) === task) this.failedJobRecoveryRuns.delete(namespace) }
   }
 
-  private async recoverFailedTopic(namespace: string, id: string): Promise<void> {
+  private async executeDreamingJobAction(namespace: string, run: DreamingRun, args: Record<string, unknown>): Promise<unknown> {
+    const jobAction = String(args.kind ?? '')
+    const jobKind = String(args.jobKind ?? '') as FailedJobRef['kind']
+    const jobId = typeof args.id === 'string' ? args.id.trim() : ''
+    if (jobAction !== 'retry' && jobAction !== 'dismiss' && jobAction !== 'defer') throw new Error('target="job" 的 kind 必须是 retry、dismiss 或 defer。')
+    if (!['block-summary', 'event-extraction', 'graph-projection', 'topic-projection'].includes(jobKind)) {
+      throw new Error('target="job" 需要指定有效的 jobKind（block-summary / event-extraction / graph-projection / topic-projection）。')
+    }
+    if (!jobId) throw new Error('target="job" 需要指定 id。')
+    const current = run.failedJobRecovery ?? { settled: 0, retried: 0, recovered: 0, remainingFailed: 0 }
+    if (jobAction === 'defer') {
+      const reason = typeof args.reason === 'string' ? args.reason.trim() : ''
+      if (!reason || reason.length > 500) throw new Error('暂留需要填写简短 reason（1–500 字）。')
+      const deferred = await this.retryExternalImportWrite(namespace, memory => memory.deferFailedJob({ kind: jobKind, id: jobId }, reason, STRATAGATE_VERSION,
+        { id: run.id, owner: this.dreamingOwner, epoch: run.epoch }))
+      const remainingFailed = await this.countRemainingFailedJobs(namespace)
+      await this.retryExternalImportWrite(namespace, memory => memory.recordDreamingFailedJobRecovery(run.id, this.dreamingOwner, run.epoch,
+        { ...current, deferred: (current.deferred ?? 0) + (deferred ? 1 : 0), remainingFailed }))
+      return { target: 'job', kind: 'defer', jobKind, id: jobId, deferred, version: STRATAGATE_VERSION, remainingFailed }
+    }
+    if (jobAction === 'dismiss') {
+      const dismissed = await this.retryExternalImportWrite(namespace, memory => memory.dismissFailedJobs([{ kind: jobKind, id: jobId }]))
+      const remainingFailed = await this.countRemainingFailedJobs(namespace)
+      const nextRecovery = { ...current, dismissed: (current.dismissed ?? 0) + dismissed, remainingFailed }
+      await this.retryExternalImportWrite(namespace, memory =>
+        memory.recordDreamingFailedJobRecovery(run.id, this.dreamingOwner, run.epoch, nextRecovery))
+      return { target: 'job', kind: 'dismiss', jobKind, id: jobId, dismissed, remainingFailed,
+        ...(typeof args.reason === 'string' && args.reason.trim() ? { reason: args.reason.trim().slice(0, 500) } : {}) }
+    }
+    if (this.closed || !this.models.isReady()) {
+      return { target: 'job', kind: 'retry', jobKind, id: jobId, recovered: false, error: '当前模型未就绪，暂无法重试。' }
+    }
+    if (jobKind === 'graph-projection' && (!this.graphEnabled || this.graphStore().graphSettings().paused)) {
+      return { target: 'job', kind: 'retry', jobKind, id: jobId, recovered: false, error: '知识图谱未启用或已暂停，跳过重试。' }
+    }
+    if (jobKind === 'topic-projection' && typeof this.models.topicProjector !== 'function') {
+      return { target: 'job', kind: 'retry', jobKind, id: jobId, recovered: false, error: '当前未配置主题目录模型，无法重试。' }
+    }
+    let recovered = false
+    let errorMessage: string | undefined
+    try {
+      if (jobKind === 'topic-projection') await this.recoverFailedTopic(namespace, jobId, { id: run.id, owner: this.dreamingOwner, epoch: run.epoch })
+      else await this.adminRetryJob(namespace, jobKind, jobId, true)
+      recovered = true
+    } catch (error) {
+      this.onIngestError(error)
+      errorMessage = error instanceof Error ? error.message : String(error)
+    }
+    const settledNow = await this.retryExternalImportWrite(namespace, memory => memory.settleStaleFailedJobs())
+    const remainingFailed = await this.countRemainingFailedJobs(namespace)
+    const nextRecovery = {
+      ...current,
+      settled: current.settled + settledNow,
+      retried: current.retried + 1,
+      recovered: current.recovered + (recovered ? 1 : 0),
+      remainingFailed,
+    }
+    await this.retryExternalImportWrite(namespace, memory =>
+      memory.recordDreamingFailedJobRecovery(run.id, this.dreamingOwner, run.epoch, nextRecovery))
+    return {
+      target: 'job', kind: 'retry', jobKind, id: jobId, recovered, remainingFailed,
+      ...(errorMessage ? { error: errorMessage } : {}),
+    }
+  }
+
+  private async recoverFailedTopic(namespace: string, id: string, claim?: { id: string; owner: string; epoch: number }): Promise<void> {
     const update = this.settingsTail.catch(() => {}).then(async () => {
       const { memory, owned } = await this.openAdminMemory(namespace, { derivation: true })
       try {
         await this.refreshExternalImportMemory(namespace, memory)
-        const job = await this.retryTopicWrite(namespace, memory, () => memory.retryAndClaimTopicProjection(id))
+        const job = await this.retryTopicWrite(namespace, memory, () => memory.retryAndClaimTopicProjection(id, claim))
         try {
           const result = await this.models.runDetached(`stratagate-recovery:${namespace}`, () =>
             memory.runTopicProjectionModel(job.jobId, () => this.models.topicProjector(job)), undefined, namespace)
-          await this.retryTopicWrite(namespace, memory, () => memory.completeTopicProjection(job.jobId, result))
+          await this.retryTopicWrite(namespace, memory, () => memory.completeTopicProjection(job.jobId, result, claim))
         } catch (error) {
-          await this.retryTopicWrite(namespace, memory, () => memory.failTopicProjection(job.jobId, error))
+          await this.retryTopicWrite(namespace, memory, () => memory.failTopicProjection(job.jobId, error, claim))
           throw error
         }
       } finally { if (owned) await memory.close() }

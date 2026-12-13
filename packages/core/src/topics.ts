@@ -143,6 +143,7 @@ export interface TopicBootstrapState {
 }
 
 export interface MemoryTopicState {
+  failedJobDeferrals?: Record<string, { version: string; reason: string; updatedAt: string }>;
   dreaming?: DreamingRun;
   dreamingWatermark?: Record<string, string>;
   lastAutoDreamingAt?: string;
@@ -801,10 +802,19 @@ export class MemoryTopicDirectory {
     return result;
   }
 
-  claim(events: readonly EventCard[], now: string, mode: TopicProjectionMode = 'all', jobId?: string): TopicProjectionContext | null {
+  private assertDreamingClaim(claim: { id: string; owner: string; epoch: number }, now: string): void {
+    const run = this.state.dreaming;
+    if (!run || run.id !== claim.id || run.owner !== claim.owner || run.epoch !== claim.epoch
+      || run.status !== 'running' || !run.leaseUntil || !(Date.parse(run.leaseUntil) > Date.parse(now))) {
+      throw new TopicProjectionError('source-changed', 'Dreaming claim changed or expired; projection rejected.');
+    }
+  }
+
+  claim(events: readonly EventCard[], now: string, mode: TopicProjectionMode = 'all', jobId?: string, claim?: { id: string; owner: string; epoch: number }): TopicProjectionContext | null {
     // Durable namespace-level arbitration, also checked inside the commit so
     // another process cannot claim work after the user starts Dreaming.
-    if (this.dreamingReservesDirectory()) return null;
+    if (claim) this.assertDreamingClaim(claim, now);
+    else if (this.dreamingReservesDirectory()) return null;
     if (this.state.bootstrap?.projectorVersion !== MEMORY_TOPIC_PROJECTOR_VERSION) {
       throw new Error('Topic Bootstrap must be initialized at writer open before claiming work.');
     }
@@ -955,11 +965,12 @@ export class MemoryTopicDirectory {
     return structuredClone(job.context);
   }
 
-  complete(id: string, result: TopicProjectionResult, events: readonly EventCard[], now: string): { topicIds: string[] } {
+  complete(id: string, result: TopicProjectionResult, events: readonly EventCard[], now: string, claim?: { id: string; owner: string; epoch: number }): { topicIds: string[] } {
+    if (claim) this.assertDreamingClaim(claim, now);
     const job = this.requireJob(id);
     if (job.status === 'completed') return { topicIds: [...job.topicIds] };
     if (job.status !== 'running' || !job.context) throw new Error(`Topic projection ${id} is not running`);
-    if (this.dreamingReservesDirectory() && !this.state.dreaming?.waitingForProjection) {
+    if (!claim && this.dreamingReservesDirectory() && !this.state.dreaming?.waitingForProjection) {
       throw new TopicProjectionError('source-changed', 'Dreaming owns the directory; late projection result rejected.');
     }
     if (Date.parse(job.leaseUntil ?? job.updatedAt) <= Date.parse(now)) throw new TopicProjectionError('source-changed', 'Topic projection lease expired; stale result rejected.');
@@ -1118,7 +1129,8 @@ export class MemoryTopicDirectory {
     return { topicIds: [...job.topicIds] };
   }
 
-  fail(id: string, error: unknown, now: string): void {
+  fail(id: string, error: unknown, now: string, claim?: { id: string; owner: string; epoch: number }): void {
+    if (claim) this.assertDreamingClaim(claim, now);
     const job = this.state.jobs.find((candidate) => candidate.id === id);
     if (!job || job.status !== 'running') return;
     const diagnostic = error instanceof TopicProjectionError ? safeTopicDiagnostics(error.diagnostics) : undefined;
