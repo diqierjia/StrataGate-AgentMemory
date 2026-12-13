@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.11
+
+- 自动召回排除来自当前会话的事件；首个候选超出容量时保留导航信息，并继续尝试后续候选，提高可用容量利用率。
+
 ## 0.4.10
 
 - 将 Dreaming V2 工具收拢为 `dreaming_search`、`dreaming_read`、`dreaming_write`、`dreaming_finish`（按需附加 `dreaming_workspace`），修正 Topic 展开按小节数（上限 20）分页的说明与边界校验。
