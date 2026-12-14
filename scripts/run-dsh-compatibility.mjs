@@ -12,7 +12,7 @@ const manifest = JSON.parse(readFileSync(join(packageRoot, 'package.json'), 'utf
 const version = process.env.DSH_VERSION
 const supported = version && evaluatePluginCompatibility(manifest, {}, version) === undefined
 if (!version || (!manifest.dshWorkshop.compatibility.dshVersions.includes(version) && !supported)) {
-  throw new Error('DSH_VERSION must be a recorded legacy verification host or satisfy the declared DSH compatibility range below 0.3.0-0; prereleases within that range are included')
+  throw new Error('DSH_VERSION must be a recorded legacy verification host or satisfy the declared DSH compatibility range below 0.4.0-0; prereleases within that range are included')
 }
 
 function run(command, args, cwd, env = {}) {

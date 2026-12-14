@@ -8,6 +8,7 @@ import {
   assertCompatibleDshRuntime,
   classifyDshRuntime,
   assertDshHostContract,
+  dshToolSchemas,
   type DshRuntimePackageVersions,
 } from '../src/dsh-compatibility.js'
 
@@ -17,6 +18,7 @@ const common = {
 } as const
 
 function versions(version: string): DshRuntimePackageVersions {
+  const dsh03VendorFamily = satisfies(version, '>=0.3.0-0 <0.4.0-0', { includePrerelease: true })
   const dsh022VendorFamily = (() => {
     try {
       return satisfies(version, '>=0.2.2-0 <0.3.0-0', { includePrerelease: true })
@@ -27,7 +29,9 @@ function versions(version: string): DshRuntimePackageVersions {
   return {
     ...common,
     ...(!['0.1.2-rc.1', '0.1.5-rc.2', '0.1.6-alpha.1'].includes(version)
-      ? dsh022VendorFamily
+      ? dsh03VendorFamily
+        ? { '@deepseek-ai/cordis': '4.2.0', '@deepseek-ai/schemastery': '3.20.0' }
+        : dsh022VendorFamily
         ? { '@deepseek-ai/cordis': '4.1.0', '@deepseek-ai/schemastery': '3.19.0' }
         : { '@deepseek-ai/cordis': '4.0.4', '@deepseek-ai/schemastery': '3.18.4' }
       : {}),
@@ -48,7 +52,7 @@ function versions(version: string): DshRuntimePackageVersions {
 describe('DSH runtime compatibility', () => {
   const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
 
-  it.each(['0.2.0-alpha.1', '0.2.0-alpha.99', '0.2.0-beta.3', '0.2.0-rc.1', '0.2.0-rc.2', '0.2.0-rc.99', '0.2.0', '0.2.0+build.1', '0.2.1-rc.1', '0.2.1', '0.2.2-beta.1', '0.2.2-rc.1', '0.2.99', '0.2.99+build.1'])('passes the real host installation check for DSH %s', (version) => {
+  it.each(['0.2.0-alpha.1', '0.2.0-alpha.99', '0.2.0-beta.3', '0.2.0-rc.1', '0.2.0-rc.2', '0.2.0-rc.99', '0.2.0', '0.2.0+build.1', '0.2.1-rc.1', '0.2.1', '0.2.2-beta.1', '0.2.2-rc.1', '0.2.99', '0.2.99+build.1', '0.3.0-rc.1'])('passes the real host installation check for DSH %s', (version) => {
     expect(evaluatePluginCompatibility(manifest, {}, version)).toBeUndefined()
   })
 
@@ -60,7 +64,7 @@ describe('DSH runtime compatibility', () => {
     expect(Object.keys(requirements)).toHaveLength(11)
   })
 
-  it.each(['0.3.0-0', '0.3.0-alpha.1', '0.3.0-rc.1', '0.3.0', '0.4.0', '1.0.0', '2.0.0-rc.1'])('rejects unverified API generations at installation and startup: %s', (version) => {
+  it.each(['0.4.0-0', '0.4.0', '1.0.0', '2.0.0-rc.1'])('rejects unverified API generations at installation and startup: %s', (version) => {
     expect(evaluatePluginCompatibility(manifest, {}, version)?.runtimeVersion).toBe(version)
     expect(() => classifyDshRuntime(versions(version))).toThrow(/unsupported or mixed core runtime/)
   })
@@ -69,12 +73,12 @@ describe('DSH runtime compatibility', () => {
     const lock = JSON.parse(readFileSync(new URL('../package-lock.json', import.meta.url), 'utf8'))
     expect(lock.packages[''].peerDependencies).toEqual(manifest.peerDependencies)
     expect(lock.packages[''].engines).toEqual(manifest.engines)
-    expect(manifest.engines.dsh).toBe('>=0.1.7-rc.1 <0.3.0-0')
-    expect(manifest.peerDependencies['@deepseek-ai/cordis']).toBe('~4.0.4 || ~4.1.0')
-    expect(manifest.peerDependencies['@deepseek-ai/schemastery']).toBe('~3.18.4 || ~3.19.0')
+    expect(manifest.engines.dsh).toBe('>=0.1.7-rc.1 <0.4.0-0')
+    expect(manifest.peerDependencies['@deepseek-ai/cordis']).toBe('~4.0.4 || ~4.1.0 || ~4.2.0')
+    expect(manifest.peerDependencies['@deepseek-ai/schemastery']).toBe('~3.18.4 || ~3.19.0 || ~3.20.0')
     for (const [name, range] of Object.entries(manifest.peerDependencies)) {
       if (!name.startsWith('@deepseek-ai/dsh-')) continue
-      expect(range).toBe('>=0.1.7-rc.1 <0.3.0-0')
+      expect(range).toBe('>=0.1.7-rc.1 <0.4.0-0')
     }
   })
 
@@ -136,6 +140,12 @@ describe('DSH runtime compatibility', () => {
       '@deepseek-ai/cordis': '4.0.4',
       '@deepseek-ai/schemastery': '3.18.4',
     })).toThrow(/unsupported or mixed core runtime/)
+  })
+
+  it('accepts the 0.3 vendor family and rejects mixed vendors', () => {
+    expect(classifyDshRuntime(versions('0.3.0-rc.1')).cliVersion).toBe('0.3.0-rc.1')
+    expect(() => classifyDshRuntime({ ...versions('0.3.0-rc.1'), '@deepseek-ai/cordis': '4.1.0' })).toThrow(/unsupported or mixed core runtime/)
+    expect(() => classifyDshRuntime({ ...versions('0.3.0-rc.1'), '@deepseek-ai/schemastery': '3.19.0' })).toThrow(/unsupported or mixed core runtime/)
   })
 
   const sessionFormatPackages = [
@@ -220,7 +230,7 @@ describe('DSH runtime compatibility', () => {
 describe('DSH host interface preflight', () => {
   function host() {
     return {
-      tools: { register: vi.fn(), get: vi.fn() },
+      tools: { register: vi.fn(), get: vi.fn(), schemas: vi.fn() },
       systemPrompt: { section: vi.fn() },
       llm: { stream: vi.fn(), listProviders: vi.fn() },
       agentDefaultModel: { currentSelection: vi.fn() },
@@ -235,6 +245,14 @@ describe('DSH host interface preflight', () => {
     }
   })
 
+  it('rejects a host without either tool schema interface', () => {
+    const ctx = host()
+    Reflect.set(ctx.tools, 'schemas', undefined)
+    expect(() => assertDshHostContract(ctx as unknown as Parameters<typeof assertDshHostContract>[0])).toThrow('tools.schemas or tools.getAll')
+    Reflect.set(ctx.tools, 'getAll', vi.fn())
+    expect(() => assertDshHostContract(ctx as unknown as Parameters<typeof assertDshHostContract>[0])).not.toThrow()
+  })
+
   it.each([
     ['tools', 'register'], ['tools', 'get'], ['systemPrompt', 'section'],
     ['llm', 'stream'], ['llm', 'listProviders'], ['agentDefaultModel', 'currentSelection'],
@@ -243,5 +261,20 @@ describe('DSH host interface preflight', () => {
     Reflect.set(ctx[service], method, 'changed-interface')
     expect(() => assertDshHostContract(ctx as unknown as Parameters<typeof assertDshHostContract>[0]))
       .toThrow(`${service}.${method}`)
+  })
+})
+
+
+describe('DSH tool schema compatibility', () => {
+  it('reads scoped 0.3 entries and projects only model schema fields', () => {
+    const agent = {}
+    const getAll = vi.fn(() => [{ name: 'memory_search_events', description: 'Search', parameters: { type: 'object' }, execute: () => {}, output: {} }])
+    expect(dshToolSchemas({ getAll }, agent)).toEqual([{ name: 'memory_search_events', description: 'Search', parameters: { type: 'object' } }])
+    expect(getAll).toHaveBeenCalledWith(agent)
+  })
+  it('retains the legacy schemas API and rejects missing APIs', () => {
+    const schemas = vi.fn(() => [{ name: 'memory_assess' }])
+    expect(dshToolSchemas({ schemas }, {})).toEqual([{ name: 'memory_assess', description: undefined, parameters: undefined }])
+    expect(() => dshToolSchemas({}, {})).toThrow(/missing tools.schemas and tools.getAll/)
   })
 })
