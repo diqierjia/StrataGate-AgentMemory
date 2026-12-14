@@ -19,7 +19,7 @@ import { registerMemoryTools } from './tools.js'
 import { observeModelStream } from './diagnostics.js'
 import { AGENT_FEEDBACK_ENABLED } from './feedback-policy.js'
 import { registerAdminRoutes } from './web.js'
-import { assertCompatibleDshRuntime, assertDshHostContract } from './dsh-compatibility.js'
+import { assertCompatibleDshRuntime, assertDshHostContract, dshToolSchemas } from './dsh-compatibility.js'
 import { installRetrievalFinalization } from './retrieval-finalization.js'
 import { migrateLegacyCitationSessions } from './legacy-session.js'
 import { hostSupportsSectionInterpolateFalse, protectPromptLiterals } from './prompt-context-literal.js'
@@ -211,7 +211,9 @@ export async function apply(ctx: Context, config: StrataGateConfig): Promise<() 
     const addedSections: typeof assembled.sections = []
     const addedContexts: typeof assembled.contexts = []
     const finalize = () => {
-      const protectedSections = protectPromptLiterals(addedSections, assembled.variables, hostSupportsSectionInterpolateFalse())
+      const sectionOrders: Record<string, number> = { 'stratagate:persistent-profile': 20000, 'stratagate:memory-directory': 20001, 'stratagate:daily-notes': 20002 }
+      const orderedSections = addedSections.map(section => ({ ...section, order: sectionOrders[section.name]! }))
+      const protectedSections = protectPromptLiterals(orderedSections, assembled.variables, hostSupportsSectionInterpolateFalse())
       const varsAfterSections = protectedSections.variables ?? assembled.variables
       const protectedContexts = protectPromptLiterals(addedContexts, varsAfterSections)
       const variables = protectedContexts.variables ?? protectedSections.variables
@@ -251,7 +253,7 @@ export async function apply(ctx: Context, config: StrataGateConfig): Promise<() 
     const dailyNotes = await runtime.buildDailyContext(session)
     if (dailyNotes) addedSections.push({ name: 'stratagate:daily-notes', text: dailyNotes })
     if (autoMemory) addedContexts.push(autoMemory)
-    const toolSchemas = ctx.tools.schemas(context.agent).filter(({ name }) => name.startsWith('memory_') || name === 'feedback_prepare' || name === 'stratagate_diagnostics')
+    const toolSchemas = dshToolSchemas(ctx.tools, context.agent).filter(({ name }) => name.startsWith('memory_') || name === 'feedback_prepare' || name === 'stratagate_diagnostics')
     runtime.trackDiagnosticSession(String(session.id), runtime.namespaceFor(session), estimateTokens(JSON.stringify({
       sections: [...assembled.sections.filter(({ name }) => name.startsWith('tool:stratagate-')), ...addedSections],
       contexts: addedContexts, tools: toolSchemas,

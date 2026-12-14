@@ -59,6 +59,9 @@ describe('literal memory in a real DSH agent loop', () => {
       expect(renderPrompt(noSession)).toContain('{{foo}} {{host_var}}')
       expect(renderContextSnapshot(noSession)).toContain('peer=HOST_EXPANDED')
       const assembly = await ctx.systemPrompt.assemble({ agent })
+      const additions = assembly.sections.filter(item => item.name.startsWith('stratagate:'))
+      expect(additions.length).toBeGreaterThan(0)
+      expect(additions.map(item => [item.name, (item as { order?: number }).order])).toEqual(expect.arrayContaining([['stratagate:persistent-profile', 20000], ['stratagate:daily-notes', 20002]]))
       const daily = assembly.sections.find(item => item.name === 'stratagate:daily-notes')!
       if (hostSupportsSectionInterpolateFalse()) {
         expect((daily as { interpolate?: boolean }).interpolate).toBe(false)

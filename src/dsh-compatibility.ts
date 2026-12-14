@@ -49,9 +49,21 @@ export function assertDshMethods(scope: string, value: unknown, methods: readonl
   }
 }
 
+/** Read model-facing tool fields across the old and scoped registry APIs. */
+export function dshToolSchemas(tools: unknown, agent: unknown): Array<{ name: string; description: string | undefined; parameters: unknown }> {
+  const registry = tools as { schemas?: (scope: unknown) => Array<{ name: string; description?: string; parameters?: unknown }>; getAll?: (scope: unknown) => ReadonlyArray<{ name: string; description?: string; parameters?: unknown }> }
+  const entries = typeof registry.schemas === 'function' ? registry.schemas(agent) : registry.getAll?.(agent)
+  if (!entries) throw new Error('StrataGate cannot inspect this DSH host: missing tools.schemas and tools.getAll')
+  return entries.map(({ name, description, parameters }) => ({ name, description, parameters }))
+}
+
 /** Run before migration, opening the database, or registering plugin services. */
 export function assertDshHostContract(ctx: Context): void {
   assertDshMethods('tools', ctx.tools, ['register', 'get'])
+  const tools = ctx.tools as unknown as { schemas?: unknown; getAll?: unknown }
+  if (typeof tools.schemas !== 'function' && typeof tools.getAll !== 'function') {
+    throw new Error('StrataGate cannot use this DSH host: missing required interface tools.schemas or tools.getAll. Use a compatible host or plugin version.')
+  }
   assertDshMethods('systemPrompt', ctx.systemPrompt, ['section'])
   assertDshMethods('llm', ctx.llm, ['stream', 'listProviders'])
   assertDshMethods('agentDefaultModel', ctx.agentDefaultModel, ['currentSelection'])

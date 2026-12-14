@@ -8,6 +8,7 @@ import {
   assertCompatibleDshRuntime,
   classifyDshRuntime,
   assertDshHostContract,
+  dshToolSchemas,
   type DshRuntimePackageVersions,
 } from '../src/dsh-compatibility.js'
 
@@ -229,7 +230,7 @@ describe('DSH runtime compatibility', () => {
 describe('DSH host interface preflight', () => {
   function host() {
     return {
-      tools: { register: vi.fn(), get: vi.fn() },
+      tools: { register: vi.fn(), get: vi.fn(), schemas: vi.fn() },
       systemPrompt: { section: vi.fn() },
       llm: { stream: vi.fn(), listProviders: vi.fn() },
       agentDefaultModel: { currentSelection: vi.fn() },
@@ -244,6 +245,14 @@ describe('DSH host interface preflight', () => {
     }
   })
 
+  it('rejects a host without either tool schema interface', () => {
+    const ctx = host()
+    Reflect.set(ctx.tools, 'schemas', undefined)
+    expect(() => assertDshHostContract(ctx as unknown as Parameters<typeof assertDshHostContract>[0])).toThrow('tools.schemas or tools.getAll')
+    Reflect.set(ctx.tools, 'getAll', vi.fn())
+    expect(() => assertDshHostContract(ctx as unknown as Parameters<typeof assertDshHostContract>[0])).not.toThrow()
+  })
+
   it.each([
     ['tools', 'register'], ['tools', 'get'], ['systemPrompt', 'section'],
     ['llm', 'stream'], ['llm', 'listProviders'], ['agentDefaultModel', 'currentSelection'],
@@ -252,5 +261,20 @@ describe('DSH host interface preflight', () => {
     Reflect.set(ctx[service], method, 'changed-interface')
     expect(() => assertDshHostContract(ctx as unknown as Parameters<typeof assertDshHostContract>[0]))
       .toThrow(`${service}.${method}`)
+  })
+})
+
+
+describe('DSH tool schema compatibility', () => {
+  it('reads scoped 0.3 entries and projects only model schema fields', () => {
+    const agent = {}
+    const getAll = vi.fn(() => [{ name: 'memory_search_events', description: 'Search', parameters: { type: 'object' }, execute: () => {}, output: {} }])
+    expect(dshToolSchemas({ getAll }, agent)).toEqual([{ name: 'memory_search_events', description: 'Search', parameters: { type: 'object' } }])
+    expect(getAll).toHaveBeenCalledWith(agent)
+  })
+  it('retains the legacy schemas API and rejects missing APIs', () => {
+    const schemas = vi.fn(() => [{ name: 'memory_assess' }])
+    expect(dshToolSchemas({ schemas }, {})).toEqual([{ name: 'memory_assess', description: undefined, parameters: undefined }])
+    expect(() => dshToolSchemas({}, {})).toThrow(/missing tools.schemas and tools.getAll/)
   })
 })
