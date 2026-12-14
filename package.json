@@ -128,12 +128,14 @@
       "dispose": "supported"
     },
     "compatibility": {
-      "currentVersion": "0.2.2-rc.1",
+      "currentVersion": "0.3.0-rc.1",
       "dshVersions": [
         "0.1.7-rc.1",
         "0.1.7-rc.2",
         "0.2.0-rc.1",
-        "0.2.0-rc.2"
+        "0.2.0-rc.2",
+        "0.2.1-rc.5",
+        "0.2.2-rc.1"
       ]
     },
     "permissions": [
@@ -163,23 +165,23 @@
     "access": "public"
   },
   "engines": {
-    "dsh": ">=0.1.7-rc.1 <0.3.0-0",
+    "dsh": ">=0.1.7-rc.1 <0.4.0-0",
     "node": "^22.19.0 || >=24.0.0"
   },
   "peerDependencies": {
-    "@deepseek-ai/cordis": "~4.0.4 || ~4.1.0",
-    "@deepseek-ai/dsh-agent-default-model": ">=0.1.7-rc.1 <0.3.0-0",
-    "@deepseek-ai/dsh-client-ui-conversation": ">=0.1.7-rc.1 <0.3.0-0",
-    "@deepseek-ai/dsh-llm": ">=0.1.7-rc.1 <0.3.0-0",
-    "@deepseek-ai/dsh-native-command": ">=0.1.7-rc.1 <0.3.0-0",
-    "@deepseek-ai/dsh-session": ">=0.1.7-rc.1 <0.3.0-0",
-    "@deepseek-ai/dsh-session-format": ">=0.1.7-rc.1 <0.3.0-0",
-    "@deepseek-ai/dsh-session-format-catalog": ">=0.1.7-rc.1 <0.3.0-0",
-    "@deepseek-ai/dsh-session-format-v0-to-v1": ">=0.1.7-rc.1 <0.3.0-0",
-    "@deepseek-ai/dsh-settings": ">=0.1.7-rc.1 <0.3.0-0",
-    "@deepseek-ai/dsh-system-prompt": ">=0.1.7-rc.1 <0.3.0-0",
-    "@deepseek-ai/dsh-tools": ">=0.1.7-rc.1 <0.3.0-0",
-    "@deepseek-ai/schemastery": "~3.18.4 || ~3.19.0"
+    "@deepseek-ai/cordis": "~4.0.4 || ~4.1.0 || ~4.2.0",
+    "@deepseek-ai/dsh-agent-default-model": ">=0.1.7-rc.1 <0.4.0-0",
+    "@deepseek-ai/dsh-client-ui-conversation": ">=0.1.7-rc.1 <0.4.0-0",
+    "@deepseek-ai/dsh-llm": ">=0.1.7-rc.1 <0.4.0-0",
+    "@deepseek-ai/dsh-native-command": ">=0.1.7-rc.1 <0.4.0-0",
+    "@deepseek-ai/dsh-session": ">=0.1.7-rc.1 <0.4.0-0",
+    "@deepseek-ai/dsh-session-format": ">=0.1.7-rc.1 <0.4.0-0",
+    "@deepseek-ai/dsh-session-format-catalog": ">=0.1.7-rc.1 <0.4.0-0",
+    "@deepseek-ai/dsh-session-format-v0-to-v1": ">=0.1.7-rc.1 <0.4.0-0",
+    "@deepseek-ai/dsh-settings": ">=0.1.7-rc.1 <0.4.0-0",
+    "@deepseek-ai/dsh-system-prompt": ">=0.1.7-rc.1 <0.4.0-0",
+    "@deepseek-ai/dsh-tools": ">=0.1.7-rc.1 <0.4.0-0",
+    "@deepseek-ai/schemastery": "~3.18.4 || ~3.19.0 || ~3.20.0"
   },
   "peerDependenciesMeta": {
     "@deepseek-ai/cordis": {

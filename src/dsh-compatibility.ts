@@ -35,7 +35,7 @@ export type DshRuntimePackageVersions = Readonly<Record<(typeof RUNTIME_PACKAGES
 
 export const STRATAGATE_MESSAGE_SOURCE_KIND = 'plugin:stratagate-memory' as const
 
-const DSH_RUNTIME_RANGE = '>=0.1.7-rc.1 <0.3.0-0'
+const DSH_RUNTIME_RANGE = '>=0.1.7-rc.1 <0.4.0-0'
 const SESSION_FORMAT_RUNTIME_RANGE = '>=0.2.0-0'
 const DSH_022_VENDOR_RUNTIME_RANGE = '>=0.2.2-0 <0.3.0-0'
 const SEMVER_OPTIONS = { includePrerelease: true }
@@ -118,7 +118,11 @@ export function classifyDshRuntime(packageVersions: DshRuntimePackageVersions): 
   const sameSessionFormatFamily = !satisfies(dshVersion, SESSION_FORMAT_RUNTIME_RANGE, SEMVER_OPTIONS)
     || SESSION_FORMAT_PACKAGES.every((name) => packageVersions[name] === dshVersion)
   const dsh022VendorFamily = satisfies(dshVersion, DSH_022_VENDOR_RUNTIME_RANGE, SEMVER_OPTIONS)
-  const compatibleVendors = dsh022VendorFamily
+  const dsh03VendorFamily = satisfies(dshVersion, '>=0.3.0-0 <0.4.0-0', SEMVER_OPTIONS)
+  const compatibleVendors = dsh03VendorFamily
+      ? isCompatiblePatch(packageVersions['@deepseek-ai/cordis'], 4, 2, 0)
+        && isCompatiblePatch(packageVersions['@deepseek-ai/schemastery'], 3, 20, 0)
+      : dsh022VendorFamily
       ? isCompatiblePatch(packageVersions['@deepseek-ai/cordis'], 4, 1, 0)
         && isCompatiblePatch(packageVersions['@deepseek-ai/schemastery'], 3, 19, 0)
       : isCompatiblePatch(packageVersions['@deepseek-ai/cordis'], 4, 0, 4)
@@ -135,7 +139,7 @@ export function classifyDshRuntime(packageVersions: DshRuntimePackageVersions): 
     'StrataGate cannot start because this DSH profile resolves an unsupported or mixed core runtime. '
     + `Resolved: ${found}. Supported DSH versions: ${DSH_RUNTIME_RANGE} (including prereleases). `
     + 'Core DSH packages must share one version; DSH 0.2.0 and later also require matching Session Format packages. '
-    + 'DSH 0.2.2 and later require Cordis 4.1.x from 4.1.0 and Schemastery 3.19.x from 3.19.0; earlier supported hosts require Cordis 4.0.x from 4.0.4 and Schemastery 3.18.x from 3.18.4. '
+    + 'DSH 0.3.x requires Cordis 4.2.x and Schemastery 3.20.x; DSH 0.2.2.x requires Cordis 4.1.x from 4.1.0 and Schemastery 3.19.x from 3.19.0; earlier supported hosts require Cordis 4.0.x from 4.0.4 and Schemastery 3.18.x from 3.18.4. '
     + 'Reinstall or update stratagate-dsh through `dsh plugin --profile <name> add <package>` so the host supplies its peers.',
   )
 }
