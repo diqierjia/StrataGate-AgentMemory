@@ -4,7 +4,7 @@ import LlmRuntime from '@deepseek-ai/dsh-llm'
 import type { Session } from '@deepseek-ai/dsh-session'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
-import { StrataGate, type GraphNode } from '@diqier/stratagate'
+import { StrataGate, estimateTokens, type GraphNode } from '@diqier/stratagate'
 import { SqliteStorage } from '@diqier/stratagate/sqlite'
 import { describe, expect, it, vi } from 'vitest'
 import type { DshModelBridge } from '../src/llm.js'
@@ -52,6 +52,67 @@ async function harness(kind: 'ordinary' | 'agent' | 'mixed' | 'empty', agentMemo
 }
 
 describe('memory_search_events through the real DSH output boundary', () => {
+  it('excludes current blocks before the automatic top 20 without narrowing explicit search', async () => {
+    const host = await harness('ordinary')
+    try {
+      const turn = { user: 'SQLite', assistant: 'ok', threadId: String(host.session.id) }
+      await host.memory.appendTurn(turn, { deferDerivation: true })
+      const block = (await host.memory.appendTurn(turn, { deferDerivation: true })).sealedBlock!
+      for (let index = 0; index < 21; index++) {
+        await host.memory.addEvent({ id: `current-${index}`, title: 'SQLite', summary: 'SQLite',
+          sourceBlockId: block.id, sourceMessageIds: [block.l5Raw[0]!.id] })
+      }
+      await host.memory.pinEvent('current-0')
+      host.runtime.noteClaimedUserMessage(host.session, [{ type: 'text', text: 'SQLite' }])
+      const context = await host.runtime.buildAutoContext(host.session)
+      expect(context).toContain('ordinary-sqlite')
+      expect(context).not.toContain('current-')
+      expect(host.runtime.pendingBatchIds(host.session)).toEqual([])
+      const batch = await host.runtime.searchEvents(host.session, 'SQLite', { limit: 20 }) as Batch
+      expect(groupedItems(batch)).toHaveLength(20)
+      expect(groupedItems(batch).every(item => String(item.id).startsWith('current-'))).toBe(true)
+    } finally { await host.close() }
+  })
+
+  it('identifies current agent records by message provenance before and after sealing', async () => {
+    const host = await harness('mixed')
+    try {
+      const recorded = host.memory.listAgentEvents()[0]!
+      for (const sealed of [false, true]) {
+        if (sealed) await host.memory.appendTurn({ user: 'SQLite', assistant: 'ok', threadId: String(host.session.id) }, { deferDerivation: true })
+        host.runtime.noteClaimedUserMessage(host.session, [{ type: 'text', text: 'SQLite' }])
+        const context = await host.runtime.buildAutoContext(host.session)
+        expect(context).toContain('ordinary-sqlite')
+        expect(context).not.toContain(`"id":"${recorded.id}"`)
+        expect(context).not.toContain(recorded.summary)
+        const explicit = await host.runtime.searchEvents(host.session, 'SQLite') as Batch
+        expect(groupedItems(explicit).map(item => item.id)).toContain(recorded.id)
+      }
+    } finally { await host.close() }
+  })
+
+  it('keeps an expandable lead and admits shorter events after oversized candidates', async () => {
+    const host = await harness('ordinary')
+    try {
+      const block = host.memory.listBlocks()[0]!
+      for (let index = 0; index < 7; index++) {
+        await host.memory.addEvent({ id: `extra-${index}`, title: 'SQLite', summary: index < 2 ? '迁移'.repeat(550) : 'backup',
+          sourceBlockId: block.id, sourceMessageIds: [block.l5Raw[0]!.id] })
+      }
+      const events = host.memory.listEvents().slice(1)
+      vi.spyOn(host.memory, 'searchEvents').mockResolvedValue(events.map(event => ({ event, score: 1 })))
+      await host.memory.pinEvent('extra-0')
+      host.runtime.noteClaimedUserMessage(host.session, [{ type: 'text', text: 'SQLite' }])
+      const context = await host.runtime.buildAutoContext(host.session)
+      expect(context).toContain('"id":"extra-0"')
+      expect(context).toContain('memory_expand_event')
+      expect(context).toContain('backup')
+      expect(context.match(/^- /gm)).toHaveLength(4)
+      expect(estimateTokens(context)).toBeLessThanOrEqual(900)
+      expect(events[0]!.summary).toHaveLength(1100)
+    } finally { await host.close() }
+  })
+
   it.each(['ordinary', 'empty'] as const)('settles rejected %s evidence with null refs through real argument validation', async (kind) => {
     const host = await harness(kind)
     try {

@@ -1858,20 +1858,31 @@ export class StrataGateRuntime {
     // current thread's Block surface still needs the normal request-path sync.
     if (this.config.namespaceMode === 'global') return ''
     const openTail = memory.listOpenTail(threadId)
-    const recentRaw = [...memory.listBlocks().filter(block => block.threadId === threadId).sort((a, b) => a.sequence - b.sequence).flatMap(block => block.l5Raw), ...openTail]
+    const currentBlocks = memory.listBlocks().filter(block => block.threadId === threadId)
+    const currentBlockIds = new Set(currentBlocks.map(block => block.id))
+    const recentRaw = [...currentBlocks.sort((left, right) => left.sequence - right.sequence).flatMap(block => block.l5Raw), ...openTail]
     const recent = recentTurns(recentRaw, 2)
     memory.hydrateMessages(recent.map(message => message.id))
     const activationQuery = [pendingUserInputs?.join('\n\n') ?? currentUserMessage(session), renderMessages(recent)]
       .filter(Boolean)
       .join('\n\n')
-    // Semantic lane: when embedding is unconfigured this is undefined and the
-    // search below behaves exactly as before (lexical only).
-    const vectorRanking = activationQuery
-      ? await this.computeVectorRanking(memory, activationQuery)
+    const currentMessageIds = new Set(recentRaw.map(message => message.id))
+    const currentEventIds = new Set<string>()
+    const eligible = new Set<string>()
+    for (const event of memory.listAllEvents()) {
+      const fromCurrent = event.sourceBlockId !== undefined
+        ? currentBlockIds.has(event.sourceBlockId)
+        : event.sourceMessageIds.length > 0 && event.sourceMessageIds.every(id => currentMessageIds.has(id))
+      if (fromCurrent) currentEventIds.add(event.id)
+      else if (event.status === 'active') eligible.add(event.id)
+    }
+    const vectorRanking = activationQuery && eligible.size > 0
+      ? await this.computeVectorRanking(memory, activationQuery, undefined, eligible)
       : undefined
     const eventHits = activationQuery
       ? await memory.searchEvents(activationQuery, {
           limit: 20,
+          eventIds: [...eligible],
           agentMemoryWeight: this.agentMemoryRetrievalWeight,
           ...(vectorRanking ? { vectorRanking, vectorWeight: this.vectorWeight } : {}),
         })
@@ -1896,30 +1907,16 @@ export class StrataGateRuntime {
       }))
     }
 
-    const events = activatedEvents(memory, eventHits)
-    const currentBlockIds = new Set(memory.listBlocks()
-      .filter((block) => block.threadId === threadId)
-      .map(({ id }) => id))
-    const currentEventIds = new Set(memory.listAllEvents()
-      .filter((event) => event.sourceBlockId !== undefined && currentBlockIds.has(event.sourceBlockId))
-      .map(({ id }) => id))
-    const longTermEvents = events
-      .filter((event) => !currentEventIds.has(event.id))
-      .slice(0, AUTO_EVENT_LIMIT)
+    const events = activatedEvents(memory, eventHits, eligible)
     graphResults = graphResults
       .filter((result) => !(result.provenanceEventIds ?? result.node.sourceEventIds).some((id) => currentEventIds.has(id)))
-      .slice(0, AUTO_ELEMENT_LIMIT)
 
     // Rerank: after de-duplication, before slot allocation, refine the
     // candidates for the slots above. Passive recall only — an explicit tool
     // search must stay deterministic. A 5-second hard timeout lives inside the
     // bridge; on timeout or error the original fused order is kept untouched.
-    let rankedLongTermEvents = longTermEvents
-    if (this.embedding.rerankReady && activationQuery && longTermEvents.length > 1) {
-      const reranked = await this.rerankEvents(activationQuery, events
-        .filter((event) => !currentEventIds.has(event.id)))
-      if (reranked) rankedLongTermEvents = reranked.slice(0, AUTO_EVENT_LIMIT)
-    }
+    const rankedLongTermEvents = this.embedding.rerankReady && activationQuery && events.length > 1
+      ? await this.rerankEvents(activationQuery, events) ?? events : events
 
     return renderActivatedMemory(rankedLongTermEvents, this.graphEnabled ? graphResults : [])
   }
@@ -1957,6 +1954,7 @@ export class StrataGateRuntime {
     memory: StrataGate,
     query: string,
     filters?: SearchOptions,
+    eligible?: ReadonlySet<string>,
   ): Promise<string[] | undefined> {
     // vectorWeight 0 means "no semantic ranking at all". Returning before any
     // HTTP call matters: otherwise a query embedding (and the backfill sweep it
@@ -1969,17 +1967,18 @@ export class StrataGateRuntime {
     // it needs its own guard.
     const queryTokens = query.trim().split(/[\s\p{P}\p{S}]+/u).filter(Boolean)
     if (queryTokens.length === 0) return undefined
-    const queryVector = await this.embedding.embedQuery(query)
-    if (!queryVector) return undefined
-
     const model = this.config.embeddingModel!.trim()
+    const excluded = this.agentMemoryRetrievalWeight <= 0 ? new Set(memory.listAgentEvents().map(event => event.id)) : undefined
     const activeEvents = memory.listAllEvents()
+      .filter(event => (!eligible || eligible.has(event.id)) && !excluded?.has(event.id))
       .filter((event) => event.status === 'active' || event.status === 'superseded')
       // Structured filters belong to every lane. The host hands this lane bare
       // Event ids, so without this predicate a semantically similar Event with
       // the wrong participants / type / date range would still be fused in.
       .filter((event) => filters === undefined || eventMatchesSearchFilters(event, filters))
     if (activeEvents.length === 0) return undefined
+    const queryVector = await this.embedding.embedQuery(query)
+    if (!queryVector) return undefined
 
     const records = memory.listEventVectorRecords(model)
     const scored: Array<{ id: string; score: number }> = []
@@ -6130,11 +6129,11 @@ export function blockSurfaceMessage(event: SessionEvent | undefined): BlockSurfa
   return footer() ?? marker()
 }
 
-function activatedEvents(memory: StrataGate, relevance: readonly EventSearchResult[]): EventCard[] {
-  const activeHits = relevance.filter(({ event }) => event.status === 'active')
+function activatedEvents(memory: StrataGate, relevance: readonly EventSearchResult[], eligible: ReadonlySet<string>): EventCard[] {
+  const activeHits = relevance.filter(({ event }) => event.status === 'active' && eligible.has(event.id))
   const allowed = new Map(activeHits.map(({ event }) => [event.id, event]))
   for (const event of memory.listAllEvents()) {
-    if (event.status === 'active' && (event.weight.pinned || event.criticality === 'safety')) {
+    if (eligible.has(event.id) && event.status === 'active' && (event.weight.pinned || event.criticality === 'safety')) {
       allowed.set(event.id, event)
     }
   }
@@ -6222,7 +6221,8 @@ function renderActivatedMemory(
   let nodeCount = 0
 
   for (const event of events) {
-    const rendered = JSON.stringify({
+    if (eventCount >= AUTO_EVENT_LIMIT) break
+    let rendered = JSON.stringify({
       id: event.id,
       title: event.title,
       summary: event.summary,
@@ -6233,8 +6233,14 @@ function renderActivatedMemory(
       happenedEnd: event.temporal.happenedEnd,
       temporal: event.temporal,
     })
-    const cost = estimateTokens(`\nEvents:\n- ${rendered}`)
-    if (tokens + cost > AUTO_MEMORY_TOKEN_BUDGET) break
+    const prefix = eventCount === 0 ? '\nEvents:\n- ' : '\n- '
+    let cost = estimateTokens(prefix + rendered)
+    if (tokens + cost > AUTO_MEMORY_TOKEN_BUDGET) {
+      if (eventCount > 0) continue
+      rendered = JSON.stringify({ id: event.id, title: compactText(event.title, 80), expand: 'memory_expand_event' })
+      cost = estimateTokens(prefix + rendered)
+      if (tokens + cost > AUTO_MEMORY_TOKEN_BUDGET) continue
+    }
     if (eventCount === 0) lines.push('Events:')
     lines.push(`- ${rendered}`)
     tokens += cost
@@ -6242,6 +6248,7 @@ function renderActivatedMemory(
   }
 
   for (const result of graphResults) {
+    if (nodeCount >= AUTO_ELEMENT_LIMIT) break
     const node = result.node
     const rendered = JSON.stringify({
       nodeId: node.id,
@@ -6259,8 +6266,8 @@ function renderActivatedMemory(
       historicalRelations: result.historicalEdges?.map(({ relation, status, validFrom, validTo }) => ({ relation, status, validFrom, validTo })),
       timeline: result.timeline,
     })
-    const cost = estimateTokens(`\nKnowledgeGraph:\n- ${rendered}`)
-    if (tokens + cost > AUTO_MEMORY_TOKEN_BUDGET) break
+    const cost = estimateTokens((nodeCount === 0 ? '\nKnowledgeGraph:\n- ' : '\n- ') + rendered)
+    if (tokens + cost > AUTO_MEMORY_TOKEN_BUDGET) continue
     if (nodeCount === 0) lines.push('KnowledgeGraph:')
     lines.push(`- ${rendered}`)
     tokens += cost
