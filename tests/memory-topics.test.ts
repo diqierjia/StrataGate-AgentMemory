@@ -311,7 +311,7 @@ describe('memory topic runtime boundaries', () => {
       expect(expanded).toMatchObject({
         namespace, navigationOnly: true,
         topic: { id: topic.id, sourceEventIds: expect.arrayContaining(['event-pnpm', 'event-migration']) },
-        eventRetrieval: { tool: 'memory_search_events', topic_id: topic.id },
+        eventRetrieval: { tool: 'memory_search', kind: 'events', topic_id: topic.id },
       })
       expect(expanded).not.toHaveProperty('batchId')
       expect(expanded).not.toHaveProperty('evidenceRefs')
@@ -500,7 +500,7 @@ describe('memory topic runtime boundaries', () => {
       await seed(database, namespace, events)
       const rendered = await runtime.buildMemoryDirectory(session)
       expect(estimateTokens(rendered)).toBeLessThanOrEqual(400)
-      expect(rendered).toMatch(/memory_list_topics|分页/u)
+      expect(rendered).toMatch(/memory_topics|分页/u)
       const collected = new Set<string>()
       let offset = 0
       for (let pages = 0; pages < 10; pages += 1) {

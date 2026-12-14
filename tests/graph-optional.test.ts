@@ -54,7 +54,7 @@ describe('installation Graph toggle', () => {
     const registered = new Map<string, unknown>()
     registerMemoryTools({ tools: { register: (tool: { name: string }) => { registered.set(tool.name, tool); return () => { registered.delete(tool.name) } } } } as never, value)
     expect([...registered.keys()]).not.toContain('memory_search_graph')
-    expect([...registered.keys()]).toEqual(expect.arrayContaining(['memory_search_events', 'memory_list_topics', 'memory_profile_update']))
+    expect([...registered.keys()]).toEqual(expect.arrayContaining(['memory_search', 'memory_topics', 'memory_profile_update']))
     await enable(value)
     expect([...registered.keys()]).toEqual(expect.arrayContaining(['memory_search_graph', 'memory_expand_graph_node', 'memory_expand_element']))
     await value.adminGraphControl('disable')

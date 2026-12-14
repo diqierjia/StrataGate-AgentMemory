@@ -46,7 +46,7 @@ describe('shared memory directory order', () => {
     expect(context).not.toContain('临时修复细节')
     expect(context).not.toContain('.0')
     expect(context).toContain('不是事实证据')
-    expect(context).toContain('memory_search_events(topic_id)')
+    expect(context).toContain('memory_search(kind=events, topic_id)')
     expect(estimateTokens(context)).toBeLessThanOrEqual(MEMORY_DIRECTORY_TOKEN_BUDGET)
     expect(JSON.stringify({ chapter, events })).toBe(before)
   })
@@ -90,8 +90,8 @@ describe('shared memory directory order', () => {
     const context = renderMemoryDirectory(chapters, [])
     expect(estimateTokens(context)).toBeLessThanOrEqual(MEMORY_DIRECTORY_TOKEN_BUDGET)
     expect(context).toContain('目录已裁剪')
-    expect(context).toContain('memory_list_topics(category, offset)')
-    expect(context).toContain('memory_expand_topic(id)')
+    expect(context).toContain('memory_topics(category, offset)')
+    expect(context).toContain('memory_topics(id)')
     for (const chapter of chapters) {
       expect(context).toContain(`- ${chapter.id}：${chapter.title}；${chapter.description}`)
       expect(context).toContain(`  - ${chapter.id} 类别 0`)
@@ -114,7 +114,7 @@ describe('shared memory directory order', () => {
     events[4]!.criticality = 'preference'
     const context = renderMemoryDirectory(chapters, events)
     expect(estimateTokens(context)).toBeLessThanOrEqual(MEMORY_DIRECTORY_TOKEN_BUDGET)
-    expect(context).toContain('memory_list_topics(category, offset)')
+    expect(context).toContain('memory_topics(category, offset)')
     for (const { id } of topicNavigation(chapters, events).categories) expect(context).toContain(`${id}（`)
   })
 

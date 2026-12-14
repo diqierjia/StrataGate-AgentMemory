@@ -240,13 +240,13 @@ export function buildMemoryDerivationMessages(messages: readonly RawMessage[]): 
 }
 
 function dailyToolSummary(trace: ToolTrace): string | undefined {
-  if (trace.name !== 'memory_daily_write' && trace.name !== 'memory_daily_read') return undefined;
+  if (!['memory_daily', 'memory_daily_write', 'memory_daily_read'].includes(trace.name)) return undefined;
   let result = trace.result;
   if (typeof result === 'string') { try { result = JSON.parse(result); } catch { result = {}; } }
   const saved = result && typeof result === 'object' ? result as Record<string, unknown> : {};
   const args = trace.arguments ?? {};
   const oneLine = (value: unknown) => String(value ?? '').replace(/[\r\n]+/g, ' ');
-  return trace.name === 'memory_daily_write'
+  return trace.name === 'memory_daily_write' || (trace.name === 'memory_daily' && args.action === 'write')
     ? `更新了 ${oneLine(saved.date ?? args.date ?? '今天')} 日记：《${oneLine(args.title)}》`
     : `读取了每日笔记（${oneLine(args.date ?? args.query ?? '最近日期')}）`;
 }

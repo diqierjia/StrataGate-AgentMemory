@@ -51,7 +51,7 @@ async function harness(kind: 'ordinary' | 'agent' | 'mixed' | 'empty', agentMemo
   return { ctx, runtime, memory, session, call, close: async () => { await ctx.fiber.dispose(); await runtime.close() } }
 }
 
-describe('memory_search_events through the real DSH output boundary', () => {
+describe('memory_search through the real DSH output boundary', () => {
   it('excludes current blocks before the automatic top 20 without narrowing explicit search', async () => {
     const host = await harness('ordinary')
     try {
@@ -105,7 +105,7 @@ describe('memory_search_events through the real DSH output boundary', () => {
       host.runtime.noteClaimedUserMessage(host.session, [{ type: 'text', text: 'SQLite' }])
       const context = await host.runtime.buildAutoContext(host.session)
       expect(context).toContain('"id":"extra-0"')
-      expect(context).toContain('memory_expand_event')
+      expect(context).toContain('memory_read(action=event)')
       expect(context).toContain('backup')
       expect(context.match(/^- /gm)).toHaveLength(4)
       expect(estimateTokens(context)).toBeLessThanOrEqual(900)
@@ -113,19 +113,76 @@ describe('memory_search_events through the real DSH output boundary', () => {
     } finally { await host.close() }
   })
 
+  it('assesses two refs and records only the one actually used, once', async () => {
+    const host = await harness('mixed')
+    try {
+      const search = await host.call('memory_search', { kind: 'events', query: 'SQLite' })
+      if (search.isError) throw search.error
+      const batch = search.value as unknown as Batch
+      expect(batch.evidenceRefs).toHaveLength(2)
+      const selected = [batch.evidenceRefs[1]!]
+      const input = {
+        action: 'assess', batch_id: batch.batchId, verdict: 'sufficient', evidence_refs: batch.evidenceRefs,
+        fit: 'Both discuss SQLite.', missing: '', next_strategy: 'answer', used_refs: selected,
+      }
+      expect(await host.call('memory_evidence', input)).toMatchObject({
+        isError: false, value: { recorded: true, batchId: batch.batchId, incremented: 1, evidenceRefs: selected, citations: [expect.anything()] },
+      })
+      expect(host.runtime.pendingBatchIds(host.session)).toEqual([])
+      expect(await host.call('memory_evidence', input)).toMatchObject({ isError: true })
+      expect(host.memory.exportSnapshot().usageReceipts).toMatchObject([{ audit: { batchId: batch.batchId, evidenceRefs: selected } }])
+    } finally { await host.close() }
+  })
+
+  it('rejects unassessed refs and permits recovery without reinforcing anything', async () => {
+    const host = await harness('mixed')
+    try {
+      const search = await host.call('memory_search', { kind: 'events', query: 'SQLite' })
+      if (search.isError) throw search.error
+      const { batchId, evidenceRefs } = search.value as unknown as Batch
+      const input = {
+        action: 'assess', batch_id: batchId, verdict: 'sufficient', evidence_refs: [evidenceRefs[0]],
+        fit: 'Only the first source fits.', missing: '', next_strategy: 'answer',
+      }
+      expect(await host.call('memory_evidence', { ...input, used_refs: [evidenceRefs[1]] })).toMatchObject({ isError: true })
+      expect(host.runtime.pendingBatchIds(host.session)).toEqual([batchId])
+      expect(host.memory.exportSnapshot().usageReceipts).toHaveLength(0)
+      expect(await host.call('memory_evidence', { ...input, used_refs: [] })).toMatchObject({
+        isError: false, value: { recorded: true, incremented: 0, citations: [] },
+      })
+    } finally { await host.close() }
+  })
+
+  it('rejects missing or conflicting operation fields before dispatch', async () => {
+    const host = await harness('ordinary')
+    try {
+      for (const [name, input] of [
+        ['memory_event', { action: 'forget', id: 'ordinary-sqlite', user_authorized: true, summary: 'wrong action' }],
+        ['memory_event', { action: 'update', user_authorized: true, content: 'missing id' }],
+        ['memory_event', { action: 'create', content: 'test', id: 'ordinary-sqlite' }],
+        ['memory_read', { action: 'block' }],
+        ['memory_search', { kind: 'raw', query: 'SQLite', topic_id: 'ignored' }],
+        ['memory_daily', { action: 'read', title: 'unexpected', content: 'no write' }],
+        ['memory_daily', { action: 'write', title: 'missing content' }],
+      ] as const) expect(await host.call(name, input)).toMatchObject({ isError: true })
+      expect(host.runtime.pendingBatchIds(host.session)).toEqual([])
+      expect(host.memory.listAllEvents()).toHaveLength(1)
+    } finally { await host.close() }
+  })
+
   it.each(['ordinary', 'empty'] as const)('settles rejected %s evidence with null refs through real argument validation', async (kind) => {
     const host = await harness(kind)
     try {
-      const outcome = await host.call('memory_search_events', { query: 'SQLite' })
+      const outcome = await host.call('memory_search', { kind: 'events', query: 'SQLite' })
       expect(outcome.isError).toBe(false)
       if (outcome.isError) throw outcome.error
       const batch = outcome.value as unknown as Batch
       const before = structuredClone(host.memory.listAllEvents())
-      expect(await host.call('memory_assess', {
+      expect(await host.call('memory_evidence', { action: 'assess',
         batch_id: batch.batchId, verdict: 'wrong', evidence_refs: null,
         fit: '', missing: 'No evidence adopted.', next_strategy: 'answer',
       })).toMatchObject({ isError: false, value: { verdict: 'wrong', evidenceRefs: [], rejectedEvidenceRefs: [] } })
-      expect(await host.call('memory_record_use', { batch_id: batch.batchId, evidence_refs: null }))
+      expect(await host.call('memory_evidence', { action: 'close', batch_id: batch.batchId, evidence_refs: null }))
         .toMatchObject({ isError: false, value: { batchId: batch.batchId, incremented: 0, eventIds: [] } })
       expect(host.runtime.pendingBatchIds(host.session)).toEqual([])
       expect(host.memory.listAllEvents()).toEqual(before)
@@ -137,10 +194,11 @@ describe('memory_search_events through the real DSH output boundary', () => {
     'rejects missing or malformed refs without settling the batch: %j', async (refs) => {
       const host = await harness('ordinary')
       try {
-        await host.call('memory_search_events', { query: 'SQLite' })
-        for (const name of ['memory_assess', 'memory_record_use']) {
-          expect(await host.call(name, {
-            ...(name === 'memory_assess' ? { verdict: 'wrong', fit: '', missing: 'unused', next_strategy: 'answer' } : {}),
+        await host.call('memory_search', { kind: 'events', query: 'SQLite' })
+        for (const action of ['assess', 'close']) {
+          expect(await host.call('memory_evidence', {
+            action,
+            ...(action === 'assess' ? { verdict: 'wrong', fit: '', missing: 'unused', next_strategy: 'answer' } : {}),
             ...refs,
           })).toMatchObject({ isError: true, error: { info: { code: 'INVALID_ARGS' } } })
         }
@@ -156,7 +214,7 @@ describe('memory_search_events through the real DSH output boundary', () => {
       const before = structuredClone({ events: host.memory.listEvents(), agentEvents: host.memory.listAgentEvents() })
       const expected = await host.memory.searchEvents('SQLite', { limit: 20, agentMemoryWeight: 1, trackRetrieval: false })
       const capture = vi.spyOn(host.runtime, 'searchEvents')
-      const outcome = await host.call('memory_search_events', { query: 'SQLite', limit: 20 })
+      const outcome = await host.call('memory_search', { kind: 'events', query: 'SQLite', limit: 20 })
       const raw = await capture.mock.results[0]!.value as Batch
       // No stringify/clone before the actual ToolRuntime receives this value.
       expect(outcome, JSON.stringify(outcome)).toMatchObject({ isError: false })
@@ -177,10 +235,10 @@ describe('memory_search_events through the real DSH output boundary', () => {
       expect(stable(host.memory.listEvents())).toEqual(stable(before.events))
       expect(stable(host.memory.listAgentEvents())).toEqual(stable(before.agentEvents))
       expect(host.runtime.pendingBatchIds(host.session)).toEqual([raw.batchId])
-      expect(await host.call('memory_assess', { batch_id: raw.batchId, evidence_refs: raw.evidenceRefs,
+      expect(await host.call('memory_evidence', { action: 'assess', batch_id: raw.batchId, evidence_refs: raw.evidenceRefs,
         verdict: 'sufficient', fit: 'Direct source Event records.', missing: '', next_strategy: 'answer',
       })).toMatchObject({ isError: false, value: { batchId: raw.batchId, verdict: 'sufficient' } })
-      expect(await host.call('memory_record_use', { batch_id: raw.batchId, evidence_refs: raw.evidenceRefs }))
+      expect(await host.call('memory_evidence', { action: 'close', batch_id: raw.batchId, evidence_refs: raw.evidenceRefs }))
         .toMatchObject({ isError: false, value: { batchId: raw.batchId, incremented: groupedItems(raw).length, eventIds: groupedItems(raw).map(({ id }) => id) } })
       const after = [...host.memory.listEvents(), ...host.memory.listAgentEvents()]
       for (const event of after) expect(event.weight.mentionCount).toBe([...before.events, ...before.agentEvents].find(({ id }) => id === event.id)!.weight.mentionCount + 1)
@@ -193,9 +251,9 @@ describe('memory_search_events through the real DSH output boundary', () => {
     try {
       const event = host.memory.listAgentEvents()[0]!
       for (let i = 1; i <= 3; i++) {
-        const outcome = await host.call('memory_search_events', { query: 'SQLite' })
+        const outcome = await host.call('memory_search', { kind: 'events', query: 'SQLite' })
         expect(outcome).toMatchObject({ isError: false, value: { batchId: `batch_${i}`, evidenceRefs: [`event:${event.id}`] } })
-        expect(await host.call('memory_record_use', { batch_id: `batch_${i}`, evidence_refs: [] }))
+        expect(await host.call('memory_evidence', { action: 'close', batch_id: `batch_${i}`, evidence_refs: [] }))
           .toMatchObject({ isError: false, value: { incremented: 0 } })
         expect(host.runtime.pendingBatchIds(host.session)).toEqual([])
       }
@@ -206,12 +264,12 @@ describe('memory_search_events through the real DSH output boundary', () => {
     const host = await harness('mixed')
     try {
       const agent = host.memory.listAgentEvents()[0]!
-      const expand = await host.call('memory_expand_event', { id: agent.id })
+      const expand = await host.call('memory_read', { action: 'event', id: agent.id })
       expect(expand).toMatchObject({ isError: false })
       if (expand.isError) throw new Error('DSH rejected agent expansion')
       expect((expand.value as unknown as Batch).results).toMatchObject({ id: agent.id, sourceMessageIds: agent.sourceMessageIds })
       for (const [name, args] of [
-        ['memory_search_graph', { query: 'SQLite' }], ['memory_search_raw', { query: 'SQLite' }], ['memory_list_topics', {}],
+        ['memory_search_graph', { query: 'SQLite' }], ['memory_search', { kind: 'raw', query: 'SQLite' }], ['memory_topics', {}],
       ] as const) expect(await host.call(name, args)).toMatchObject({ isError: false })
     } finally { await host.close() }
   })
@@ -220,7 +278,7 @@ describe('memory_search_events through the real DSH output boundary', () => {
     const host = await harness('ordinary')
     try {
       if (mode !== 'no-prior-batch') {
-        const existing = await host.call('memory_search_events', { query: 'SQLite' })
+        const existing = await host.call('memory_search', { kind: 'events', query: 'SQLite' })
         expect(existing.isError).toBe(false)
       }
       const pending = host.runtime.pendingBatchIds(host.session)
@@ -229,26 +287,30 @@ describe('memory_search_events through the real DSH output boundary', () => {
         ? { event: { ...normal, temporal: { ...normal.temporal, conflictsWithEventIds: [undefined] as unknown as string[] } }, score: 1 }
         : { event: normal, score: Number.NaN }
       vi.spyOn(host.memory, 'searchEvents').mockResolvedValueOnce([invalid])
-      const failed = await host.call('memory_search_events', { query: 'SQLite' })
+      const failed = await host.call('memory_search', { kind: 'events', query: 'SQLite' })
       expect(failed).toMatchObject({ isError: true, error: { message: 'StrataGate retrieval output is not lossless JSON' } })
       expect(host.runtime.pendingBatchIds(host.session)).toEqual(pending)
-      const next = await host.call('memory_search_events', { query: 'SQLite' })
+      const next = await host.call('memory_search', { kind: 'events', query: 'SQLite' })
       expect(next).toMatchObject({ isError: false, value: { batchId: `batch_${pending.length + 1}` } })
       if (next.isError) throw new Error('Recovery search failed')
       const nextBatch = next.value as unknown as Batch
-      await host.call('memory_record_use', { batch_id: nextBatch.batchId, evidence_refs: [] })
+      await host.call('memory_evidence', { action: 'close', batch_id: nextBatch.batchId, evidence_refs: [] })
       if (!pending.length) return
       // Explicitly close the new good call; the old pending batch remains valid.
-      const assessed = await host.call('memory_assess', { evidence_refs: [], verdict: 'wrong', fit: '', missing: 'unused', next_strategy: 'answer' })
+      const assessed = await host.call('memory_evidence', { action: 'assess', evidence_refs: [], verdict: 'wrong', fit: '', missing: 'unused', next_strategy: 'answer' })
       expect(assessed.isError).toBe(true)
       // A settled latest call stays latest, so use the original ID explicitly.
-      expect(await host.call('memory_assess', { batch_id: pending[0], evidence_refs: [], verdict: 'wrong', fit: '', missing: 'unused', next_strategy: 'answer' }))
+      expect(await host.call('memory_evidence', { action: 'assess', batch_id: pending[0], evidence_refs: [], verdict: 'wrong', fit: '', missing: 'unused', next_strategy: 'answer' }))
         .toMatchObject({ isError: false, value: { batchId: pending[0] } })
     } finally { await host.close() }
   })
 })
 
-const searchTools = ['memory_search_events', 'memory_search_graph', 'memory_search_raw'] as const
+function runSearch(host: Awaited<ReturnType<typeof harness>>, kind: string, args: object, session = host.session) {
+  return kind === 'memory_search_graph' ? host.call(kind, args, session) : host.call('memory_search', { kind, ...args }, session)
+}
+
+const searchTools = ['events', 'memory_search_graph', 'raw'] as const
 const noMatchHint = '本次检索未找到匹配，不能据此断言相关记忆不存在。'
 
 function seedGraph(memory: StrataGate): GraphNode {
@@ -268,27 +330,27 @@ describe('search scope status through the real DSH output boundary', () => {
     try {
       seedGraph(host.memory)
       const before = structuredClone(host.memory.listAllEvents())
-      expect(await host.call(name, { query: 'SQLite' })).toMatchObject({
+      expect(await runSearch(host, name, { query: 'SQLite' })).toMatchObject({
         isError: false, value: { retrievalStatus: 'matched', groups: expect.arrayContaining([expect.objectContaining({ items: expect.arrayContaining([expect.any(Object)]) })]) },
       })
-      const outcome = await host.call(name, { query: 'watermelon' })
+      const outcome = await runSearch(host, name, { query: 'watermelon' })
       expect(outcome).toMatchObject({ isError: false, value: {
         retrievalStatus: 'no_match', retrievalHint: noMatchHint, groups: [], evidenceRefs: [],
       } })
       if (outcome.isError) throw outcome.error
       const batch = outcome.value as unknown as Batch
       // A hint cannot be selected as evidence, even on an empty batch.
-      expect(await host.call('memory_assess', { batch_id: batch.batchId, evidence_refs: ['retrievalHint'],
+      expect(await host.call('memory_evidence', { action: 'assess', batch_id: batch.batchId, evidence_refs: ['retrievalHint'],
         verdict: 'sufficient', fit: 'status', missing: '', next_strategy: 'answer',
       })).toMatchObject({ isError: false, value: {
         verdict: 'partial', evidenceRefs: [], rejectedEvidenceRefs: [{ ref: 'retrievalHint', reason: 'not_in_batch' }],
       } })
-      expect(await host.call('memory_record_use', { batch_id: batch.batchId, evidence_refs: ['retrievalHint'] }))
+      expect(await host.call('memory_evidence', { action: 'close', batch_id: batch.batchId, evidence_refs: ['retrievalHint'] }))
         .toMatchObject({ isError: true })
-      expect(await host.call('memory_assess', { batch_id: batch.batchId, evidence_refs: [],
+      expect(await host.call('memory_evidence', { action: 'assess', batch_id: batch.batchId, evidence_refs: [],
         verdict: 'wrong', fit: '', missing: 'No match', next_strategy: 'answer',
       })).toMatchObject({ isError: false })
-      expect(await host.call('memory_record_use', { batch_id: batch.batchId, evidence_refs: [] }))
+      expect(await host.call('memory_evidence', { action: 'close', batch_id: batch.batchId, evidence_refs: [] }))
         .toMatchObject({ isError: false, value: { incremented: 0, evidenceRefs: [], citations: [] } })
       expect(host.memory.listAllEvents().map(({ weight }) => weight.mentionCount))
         .toEqual(before.map(({ weight }) => weight.mentionCount))
@@ -300,7 +362,7 @@ describe('search scope status through the real DSH output boundary', () => {
     try {
       await host.memory.appendTurn({ user: 'SQLite', assistant: 'Noted.', threadId: String(host.session.id) }, { deferDerivation: true })
       expect(host.memory.listOpenTail()).not.toHaveLength(0)
-      expect(await host.call(name, { query: 'SQLite' })).toMatchObject({ isError: false, value: {
+      expect(await runSearch(host, name, { query: 'SQLite' })).toMatchObject({ isError: false, value: {
         retrievalStatus: 'scope_empty', retrievalHint: expect.stringContaining('当前搜索范围'), groups: [], evidenceRefs: [],
       } })
     } finally { await host.close() }
@@ -315,14 +377,14 @@ describe('search scope status through the real DSH output boundary', () => {
         { query: 'SQLite', offset: 100 },
         { query: 'watermelon', topic_id: topic.id },
         { query: '', topic_id: topic.id, offset: 100 },
-      ]) expect(await host.call('memory_search_events', args)).toMatchObject({ isError: false, value: {
+      ]) expect(await host.call('memory_search', { kind: 'events', ...args })).toMatchObject({ isError: false, value: {
         retrievalStatus: 'no_match', retrievalHint: noMatchHint, groups: [], evidenceRefs: [],
       } })
       expect(await host.runtime.searchEvents(host.session, 'SQLite', { eventIds: [] })).toMatchObject({
         retrievalStatus: 'no_match', groups: [],
       })
       // A zero-length presentation window must not turn an existing corpus into scope_empty.
-      expect(await host.call('memory_search_raw', { query: 'SQLite', limit: 0 })).toMatchObject({
+      expect(await host.call('memory_search', { kind: 'raw', query: 'SQLite', limit: 0 })).toMatchObject({
         isError: false, value: { retrievalStatus: 'no_match', groups: [] },
       })
     } finally { await host.close() }
@@ -332,14 +394,14 @@ describe('search scope status through the real DSH output boundary', () => {
     const host = await harness('ordinary')
     try {
       for (let i = 0; i < 2; i++) await host.memory.appendTurn({ user: 'SQLite legacy', assistant: 'Saved.' }, { deferDerivation: true })
-      expect(await host.call('memory_search_raw', { query: 'SQLite', scope: 'session' })).toMatchObject({
+      expect(await host.call('memory_search', { kind: 'raw', query: 'SQLite', scope: 'session' })).toMatchObject({
         isError: false, value: { retrievalStatus: 'scope_empty', groups: [] },
       })
-      expect(await host.call('memory_search_raw', { query: 'SQLite' })).toMatchObject({
+      expect(await host.call('memory_search', { kind: 'raw', query: 'SQLite' })).toMatchObject({
         isError: false, value: { retrievalStatus: 'matched' },
       })
       for (let i = 0; i < 2; i++) await host.memory.appendTurn({ user: 'Banana', assistant: 'Saved.', threadId: String(host.session.id) }, { deferDerivation: true })
-      const outcome = await host.call('memory_search_raw', { query: 'SQLite', scope: 'session' })
+      const outcome = await host.call('memory_search', { kind: 'raw', query: 'SQLite', scope: 'session' })
       expect(outcome).toMatchObject({ isError: false, value: { retrievalStatus: 'no_match', groups: [] } })
       expect(JSON.stringify(outcome)).not.toContain('previous')
       expect(JSON.stringify(outcome)).not.toContain('legacy')
@@ -351,7 +413,7 @@ describe('search scope status through the real DSH output boundary', () => {
     try {
       seedGraph(host.memory)
       const otherSession = { ...host.session, id: 'empty-other-namespace', header: { ...host.session.header, id: 'empty-other-namespace' } } as Session
-      const outcome = await host.call(name, { query: 'SQLite', scope: 'current' }, otherSession)
+      const outcome = await runSearch(host, name, { query: 'SQLite', scope: 'current' }, otherSession)
       expect(outcome).toMatchObject({ isError: false, value: { retrievalStatus: 'scope_empty', groups: [] } })
       expect(JSON.stringify(outcome)).not.toContain('ordinary-sqlite')
       expect(JSON.stringify(outcome)).not.toContain('sqlite-node')
@@ -363,11 +425,11 @@ describe('search scope status through the real DSH output boundary', () => {
     try {
       seedGraph(host.memory)
       host.memory.listAllEvents()[0]!.status = status
-      for (const name of ['memory_search_events', 'memory_search_graph']) {
-        expect(await host.call(name, { query: 'watermelon' })).toMatchObject({ isError: false, value: {
+      for (const name of ['events', 'memory_search_graph']) {
+        expect(await runSearch(host, name, { query: 'watermelon' })).toMatchObject({ isError: false, value: {
           retrievalStatus: status === 'superseded' ? 'no_match' : 'scope_empty', groups: [],
         } })
-        expect(await host.call(name, { query: 'SQLite' })).toMatchObject({ isError: false, value: {
+        expect(await runSearch(host, name, { query: 'SQLite' })).toMatchObject({ isError: false, value: {
           retrievalStatus: status === 'superseded' ? 'matched' : 'scope_empty',
         } })
       }
@@ -394,7 +456,7 @@ describe('search scope status through the real DSH output boundary', () => {
     for (const weight of [0, 1]) {
       const host = await harness('agent', weight)
       try {
-        expect(await host.call('memory_search_events', { query: 'watermelon' })).toMatchObject({
+        expect(await host.call('memory_search', { kind: 'events', query: 'watermelon' })).toMatchObject({
           isError: false, value: { retrievalStatus: weight === 0 ? 'scope_empty' : 'no_match', groups: [] },
         })
       } finally { await host.close() }
@@ -402,30 +464,30 @@ describe('search scope status through the real DSH output boundary', () => {
   })
 
   it.each([
-    ['memory_search_events', 'hasSearchableEvents'],
+    ['events', 'hasSearchableEvents'],
     ['memory_search_graph', 'hasSearchableGraphNodes'],
-    ['memory_search_raw', 'hasSearchableRawMessages'],
+    ['raw', 'hasSearchableRawMessages'],
   ] as const)('%s explicitly reports unknown with an older core lacking scope metadata', async (name, probe) => {
     const host = await harness('ordinary')
     try {
       Object.defineProperty(host.memory, probe, { value: undefined, configurable: true })
-      expect(await host.call(name, { query: 'watermelon' })).toMatchObject({ isError: false, value: {
+      expect(await runSearch(host, name, { query: 'watermelon' })).toMatchObject({ isError: false, value: {
         retrievalStatus: 'unknown', retrievalHint: expect.stringContaining('无法可靠判断'), groups: [], evidenceRefs: [],
       } })
     } finally { await host.close() }
   })
 
   it.each([
-    ['memory_search_events', 'searchEvents', 'hasSearchableEvents'],
+    ['events', 'searchEvents', 'hasSearchableEvents'],
     ['memory_search_graph', 'searchGraphNodes', 'hasSearchableGraphNodes'],
-    ['memory_search_raw', 'searchRawMemory', 'hasSearchableRawMessages'],
+    ['raw', 'searchRawMemory', 'hasSearchableRawMessages'],
   ] as const)('%s preserves errors from both retrieval and scope inspection, with no phantom batch', async (name, search, probe) => {
     const host = await harness('ordinary')
     try {
       const pending = host.runtime.pendingBatchIds(host.session)
       for (const method of [search, probe]) {
         const spy = vi.spyOn(host.memory, method).mockImplementationOnce(() => { throw new Error('retrieval failed') })
-        expect(await host.call(name, { query: 'watermelon' })).toMatchObject({
+        expect(await runSearch(host, name, { query: 'watermelon' })).toMatchObject({
           isError: true, error: { message: 'retrieval failed' },
         })
         expect(host.runtime.pendingBatchIds(host.session)).toEqual(pending)
@@ -449,10 +511,10 @@ describe('search scope status through the real DSH output boundary', () => {
     const host = await harness('ordinary')
     const index = vi.spyOn(SqliteStorage.prototype, 'searchRawMessageIds').mockImplementation(() => { throw new Error('index query failed') })
     try {
-      expect(await host.call('memory_search_raw', { query: 'SQLite' })).toMatchObject({
+      expect(await host.call('memory_search', { kind: 'raw', query: 'SQLite' })).toMatchObject({
         isError: false, value: { retrievalStatus: 'matched' },
       })
-      expect(await host.call('memory_search_raw', { query: 'watermelon' })).toMatchObject({
+      expect(await host.call('memory_search', { kind: 'raw', query: 'watermelon' })).toMatchObject({
         isError: false, value: { retrievalStatus: 'no_match', retrievalHint: noMatchHint, groups: [] },
       })
       expect(index).toHaveBeenCalledTimes(2)
@@ -484,7 +546,7 @@ describe('search scope status through the real DSH output boundary', () => {
     } finally { await host.close() }
   })
 
-  it('adopts >8 whitespace-padded evidence_refs through DSH memory_assess and memory_record_use', async () => {
+  it('adopts >8 whitespace-padded evidence_refs through DSH memory_evidence assess and close', async () => {
     const host = await harness('ordinary')
     try {
       const block = host.memory.listBlocks()[0]!
@@ -497,13 +559,13 @@ describe('search scope status through the real DSH output boundary', () => {
           sourceMessageIds: [block.l5Raw[0]!.id],
         })
       }
-      const outcome = await host.call('memory_search_events', { query: 'SQLite', limit: 20 })
+      const outcome = await host.call('memory_search', { kind: 'events', query: 'SQLite', limit: 20 })
       expect(outcome.isError).toBe(false)
       if (outcome.isError) throw outcome.error
       const batch = outcome.value as unknown as Batch
       expect(batch.evidenceRefs.length).toBe(12)
       const paddedRefs = batch.evidenceRefs.map((ref) => `  ${ref}  `)
-      expect(await host.call('memory_assess', {
+      expect(await host.call('memory_evidence', { action: 'assess',
         batch_id: batch.batchId,
         verdict: 'sufficient',
         evidence_refs: paddedRefs,
@@ -519,7 +581,7 @@ describe('search scope status through the real DSH output boundary', () => {
           rejectedEvidenceRefs: [],
         },
       })
-      expect(await host.call('memory_record_use', {
+      expect(await host.call('memory_evidence', { action: 'close',
         batch_id: batch.batchId,
         evidence_refs: paddedRefs,
       })).toMatchObject({

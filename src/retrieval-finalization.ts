@@ -72,7 +72,7 @@ export function installRetrievalFinalization(ctx: Context, runtime: StrataGateRu
       degrade(agent.session, recovery, 'cleanup-no-progress'); return
     }
     recoveries.set(agent.session, { turn, phase: 'closing', pending: new Set(pending), remainingStops: recovery ? recovery.remainingStops - 1 : pending.length, answerAttempts: 0 })
-    steer(agent, `StrataGate unresolved retrieval batches (assessment null means not assessed): ${JSON.stringify(runtime.pendingBatches(agent.session))}. For each batch: if its evidence is sufficient and will actually be used in the answer, complete any necessary memory_assess and call memory_record_use with batch_id and the actually adopted evidence_refs; do not repeat retrieval. If the batch was not adopted or its evidence is insufficient, close it directly with evidence_refs: []. Answer honestly using existing reliable information and express uncertainty where facts cannot be confirmed. This is the evidence-processing phase; after receipts you will be instructed to produce the complete answer.`)
+    steer(agent, `StrataGate unresolved retrieval batches (assessment null means not assessed): ${JSON.stringify(runtime.pendingBatches(agent.session))}. Use memory_evidence with batch_id. For sufficient evidence, assess with used_refs or close an already assessed batch with the actually adopted evidence_refs. Do not repeat retrieval. If unused or insufficient, close directly with evidence_refs: []. Answer honestly using existing reliable information and express uncertainty where facts cannot be confirmed. This is the evidence-processing phase; after receipts you will be instructed to produce the complete answer.`)
   })
 
   ctx.on('system-prompt/assemble', async (_assembly, context, next) => {

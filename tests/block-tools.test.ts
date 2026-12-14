@@ -56,9 +56,9 @@ describe('block tools through the real DSH output boundary', () => {
     try {
       const tools = host.ctx.tools.schemas()
       expect(tools.map(({ name }) => name)).not.toContain('memory_search_elements')
-      expect(tools.find(({ name }) => name === 'memory_assess')!.parameters)
+      expect(tools.find(({ name }) => name === 'memory_evidence')!.parameters)
         .toMatchObject({ properties: { next_strategy: { enum: expect.not.arrayContaining(['search_elements']) } } })
-      expect(tools.find(({ name }) => name === 'memory_get_blocks')!.parameters.properties)
+      expect(tools.find(({ name }) => name === 'memory_read')!.parameters.properties)
         .toMatchObject({ offset: { type: 'integer' }, limit: { type: 'integer' } })
     } finally { await host.close() }
   })
@@ -73,7 +73,7 @@ describe('block tools through the real DSH output boundary', () => {
       const pages: Page[] = []
       let offset = 0
       do {
-        const page = await host.call('memory_get_blocks', { offset })
+        const page = await host.call('memory_read', { action: 'blocks', offset })
         pages.push(page)
         expect(page).toMatchObject({ scope: 'session', total: 25, blockCount: 25, offset, limit: 12, emptyReason: null })
         expect(page.evidenceRefs).toEqual(page.results.map(({ id, level }) => `block:${id}:level:${level}`))
@@ -86,14 +86,14 @@ describe('block tools through the real DSH output boundary', () => {
       const ids = pages.flatMap(({ results }) => results.map(({ id }) => id))
       expect(ids).toEqual(host.memory.listBlocks().map(({ id }) => id))
       expect(new Set(ids).size).toBe(25)
-      const expanded = await host.call('memory_expand_block', { id: ids.at(-1), target: 'L5' })
+      const expanded = await host.call('memory_read', { action: 'block', id: ids.at(-1), target: 'L5' })
       expect(expanded.results).toMatchObject({ id: ids.at(-1), level: 5, content: expect.stringContaining(largeText) })
       expect(Buffer.byteLength(JSON.stringify(expanded))).toBeGreaterThan(197_000)
-      expect(await host.call('memory_get_blocks', { offset: 100, limit: 2 }))
+      expect(await host.call('memory_read', { action: 'blocks', offset: 100, limit: 2 }))
         .toMatchObject({ results: [], total: 25, offset: 100, limit: 2, nextOffset: null, emptyReason: null, evidenceRefs: [] })
-      expect(await host.call('memory_get_blocks', { offset: -10, limit: 0 }))
+      expect(await host.call('memory_read', { action: 'blocks', offset: -10, limit: 0 }))
         .toMatchObject({ offset: 0, limit: 1, nextOffset: 1, results: [expect.objectContaining({ id: ids[0] })] })
-      expect((await host.call('memory_get_blocks', { limit: 100 })).results).toHaveLength(20)
+      expect((await host.call('memory_read', { action: 'blocks', limit: 100 })).results).toHaveLength(20)
     } finally { await host.close() }
   })
 
@@ -104,21 +104,21 @@ describe('block tools through the real DSH output boundary', () => {
       await host.memory.appendTurn({ user: 'scope-marker other', assistant: 'Saved.', threadId: 'other-session' })
       await host.memory.appendTurn({ user: 'scope-marker legacy', assistant: 'Saved.' })
       const recorded = await host.memory.recordAgentEvent({ content: 'scope-marker agent recorded source' })
-      const page = await host.call('memory_get_blocks', {})
+      const page = await host.call('memory_read', { action: 'blocks'})
       expect(page.results.map(({ id }) => id)).toEqual([own.id])
       expect(page).toMatchObject({ total: 1, blockCount: 1 })
-      const all = await host.call('memory_get_blocks', { scope: 'namespace' })
+      const all = await host.call('memory_read', { action: 'blocks', scope: 'namespace' })
       expect(all.results.map(({ id }) => id)).toEqual(host.memory.listBlocks().map(({ id }) => id))
       expect(all.total).toBe(4)
-      const raw = await host.call('memory_search_raw', { query: 'scope-marker', scope: 'session', limit: 20 })
+      const raw = await host.call('memory_search', { kind: 'raw', query: 'scope-marker', scope: 'session', limit: 20 })
       expect((raw as any).groups.flatMap((group: any) => group.items)).toHaveLength(1)
       expect((raw as any).groups[0].items[0]).toMatchObject({ blockId: own.id, message: { threadId: String(host.session.id) } })
-      const rawAll = await host.call('memory_search_raw', { query: 'scope-marker', scope: 'namespace', limit: 20 })
+      const rawAll = await host.call('memory_search', { kind: 'raw', query: 'scope-marker', scope: 'namespace', limit: 20 })
       expect((rawAll as any).groups.flatMap((group: any) => group.items)).toHaveLength(4)
       const source = host.memory.listBlocks().find(({ id }) => id === recorded.sourceBlockId)!
       const rawBefore = structuredClone(source.l5Raw)
       for (const target of ['L3', 'L4', 'L5']) {
-        const expanded = await host.call('memory_expand_block', { id: source.id, target })
+        const expanded = await host.call('memory_read', { action: 'block', id: source.id, target })
         expect(expanded.results).toMatchObject({ content: 'Recorded: scope-marker agent recorded source' })
       }
       expect(host.memory.listBlocks().find(({ id }) => id === source.id)!.l5Raw).toEqual(rawBefore)
@@ -130,12 +130,12 @@ describe('block tools through the real DSH output boundary', () => {
     try {
       await host.memory.appendTurn({ user: 'Legacy pending', assistant: 'Saved.' })
       await host.memory.appendTurn({ user: 'Other pending', assistant: 'Saved.', threadId: 'other-session' })
-      expect(await host.call('memory_get_blocks', {}))
+      expect(await host.call('memory_read', { action: 'blocks'}))
         .toMatchObject({ results: [], total: 0, openTailCount: 0, emptyReason: 'no_blocks_in_namespace', nextOffset: null })
-      expect(await host.call('memory_get_blocks', { scope: 'namespace' }))
+      expect(await host.call('memory_read', { action: 'blocks', scope: 'namespace' }))
         .toMatchObject({ results: [], openTailCount: 4, emptyReason: 'open_tail_pending' })
       await host.memory.appendTurn({ user: 'Own pending', assistant: 'Saved.', threadId: String(host.session.id) })
-      expect(await host.call('memory_get_blocks', {}))
+      expect(await host.call('memory_read', { action: 'blocks'}))
         .toMatchObject({ results: [], openTailCount: 2, emptyReason: 'open_tail_pending' })
     } finally { await host.close() }
   })
@@ -144,11 +144,11 @@ describe('block tools through the real DSH output boundary', () => {
     const host = await harness(1)
     try {
       const tools = host.ctx.tools.schemas()
-      const blocksTool = tools.find(({ name }) => name === 'memory_get_blocks')!
+      const blocksTool = tools.find(({ name }) => name === 'memory_read')!
       expect(blocksTool.parameters.properties).toMatchObject({
         order: { type: 'string', enum: ['oldest', 'latest'] },
       })
-      const expandBlockTool = tools.find(({ name }) => name === 'memory_expand_block')!
+      const expandBlockTool = tools.find(({ name }) => name === 'memory_read')!
       const targetDescription = String((expandBlockTool.parameters.properties as Record<string, { description?: string }>).target?.description ?? '')
       expect(targetDescription).toContain('"L0"')
       expect(targetDescription).toContain('"L4"')
@@ -159,15 +159,15 @@ describe('block tools through the real DSH output boundary', () => {
       const b2 = (await host.memory.appendTurn({ user: 'Second turn', assistant: 'Reply 2', threadId: String(host.session.id) })).sealedBlock!
       const b3 = (await host.memory.appendTurn({ user: 'Third turn', assistant: 'Reply 3', threadId: String(host.session.id) })).sealedBlock!
 
-      const oldest = await host.call('memory_get_blocks', { limit: 2 })
+      const oldest = await host.call('memory_read', { action: 'blocks', limit: 2 })
       expect(oldest).toMatchObject({ order: 'oldest', latestBlockId: b3.id, latestBlockTurnRange: [b3.startTurn, b3.endTurn] })
       expect(oldest.results.map(({ id }) => id)).toEqual([b1.id, b2.id])
 
-      const latest = await host.call('memory_get_blocks', { order: 'latest', limit: 2 })
+      const latest = await host.call('memory_read', { action: 'blocks', order: 'latest', limit: 2 })
       expect(latest).toMatchObject({ order: 'latest', latestBlockId: b3.id, latestBlockTurnRange: [b3.startTurn, b3.endTurn], nextOffset: 2 })
       expect(latest.results.map(({ id }) => id)).toEqual([b3.id, b2.id])
 
-      const nextPage = await host.call('memory_get_blocks', { order: 'latest', offset: 2, limit: 2 })
+      const nextPage = await host.call('memory_read', { action: 'blocks', order: 'latest', offset: 2, limit: 2 })
       expect(nextPage.results.map(({ id }) => id)).toEqual([b1.id])
       expect(nextPage.nextOffset).toBeNull()
     } finally { await host.close() }
@@ -206,7 +206,7 @@ describe('block tools through the real DSH output boundary', () => {
       const userMsg = block.l5Raw[0]!
       const assistantMsg = block.l5Raw[1]!
       const event = sealed.extractedEvents[0]!
-      const expanded = await host.call('memory_expand_event', { id: event.id }) as unknown as {
+      const expanded = await host.call('memory_read', { action: 'event', id: event.id }) as unknown as {
         results: {
           id: string
           sourceHint?: string
@@ -215,7 +215,7 @@ describe('block tools through the real DSH output boundary', () => {
       }
       expect(expanded.results.id).toBe(event.id)
       expect(expanded.results.sourceHint).toContain(block.id)
-      expect(expanded.results.sourceHint).toContain('memory_expand_block')
+      expect(expanded.results.sourceHint).toContain('memory_read')
       expect(expanded.results.sourceHint).toContain('L4')
       expect(expanded.results.sourceHint).toContain('L5')
       expect(expanded.results.sourceMessages).toHaveLength(2)

@@ -85,7 +85,7 @@ describe('sessionMemoryEnabled end-to-end toggle', () => {
   it('switches memoryProtocol wording when Session Memory compression is disabled', () => {
     const enabledText = memoryProtocol(true, 3, true, true)
     const disabledText = memoryProtocol(true, 3, true, false)
-    expect(enabledText).toContain('memory_expand_block')
+    expect(enabledText).toContain('memory_read')
     expect(disabledText).toContain('Session Memory compression is disabled')
     expect(disabledText).toContain('manages conversation context natively')
   })

@@ -1328,7 +1328,7 @@ describe('StrataGate Web client contract', () => {
 
     const started = conversationDefinition.start({}, { event: { type: 'turn/start', seq: 0, data: { turn: 8 } } })
     const searchEarlier = conversationDefinition.update({ state: started }, {
-      event: { type: 'tool/call', seq: 1, data: { turn: 8, callId: 'search-earlier', name: 'memory_search_events' } },
+      event: { type: 'tool/call', seq: 1, data: { turn: 8, callId: 'search-earlier', name: 'memory_search' } },
     })
     const searchedEarlier = conversationDefinition.update({ state: searchEarlier }, {
       event: {
@@ -1344,7 +1344,7 @@ describe('StrataGate Web client contract', () => {
       },
     })
     const searchLater = conversationDefinition.update({ state: searchedEarlier }, {
-      event: { type: 'tool/call', seq: 3, data: { turn: 8, callId: 'search-later', name: 'memory_search_raw' } },
+      event: { type: 'tool/call', seq: 3, data: { turn: 8, callId: 'search-later', name: 'memory_read' } },
     })
     const searchedLater = conversationDefinition.update({ state: searchLater }, {
       event: {
@@ -1360,7 +1360,7 @@ describe('StrataGate Web client contract', () => {
       },
     })
     const trackedLater = conversationDefinition.update({ state: searchedLater }, {
-      event: { type: 'tool/call', seq: 5, data: { turn: 8, callId: 'record-use-later', name: 'memory_record_use' } },
+      event: { type: 'tool/call', seq: 5, data: { turn: 8, callId: 'record-use-later', name: 'memory_evidence' } },
     })
     const completedLater = conversationDefinition.update({ state: trackedLater }, {
       event: {

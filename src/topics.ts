@@ -153,7 +153,7 @@ function lineText(value: string, maximum: number): string {
 export function renderMemoryDirectory(topics: readonly MemoryTopic[], events: readonly EventCard[]): string {
   const { entries, categories } = topicNavigation(topics, events)
   if (entries.length === 0) return ''
-  const header = '[StrataGate 记忆目录]\n仅供导航，不是事实证据。需要主题脉络时用 memory_expand_topic；需要事实证据可直接 memory_search_events(topic_id)，也可直接搜索事件/图谱。'
+  const header = '[StrataGate 记忆目录]\n仅供导航，不是事实证据。需要主题脉络时用 memory_topics；需要事实证据可直接 memory_search(kind=events, topic_id)，也可直接搜索事件/图谱。'
   const byId = new Map(topics.map((topic) => [topic.id, topic]))
   const chapters = entries.map((entry) => ({
     ...entry,
@@ -168,7 +168,7 @@ export function renderMemoryDirectory(topics: readonly MemoryTopic[], events: re
 
   // Reserve the route to omitted chapters/sections before admitting any content.
   const branches = categories.map(({ id, label, count }) => `${id}（${label} ${count}）`).join('；')
-  const navigation = `${header}\n共 ${entries.length} 项；分类：${branches}。目录已裁剪；完整目录用 memory_list_topics(category, offset) 分页；query 可查主题，小节用 memory_expand_topic(id)。`
+  const navigation = `${header}\n共 ${entries.length} 项；分类：${branches}。目录已裁剪；完整目录用 memory_topics(category, offset) 分页；query 可查主题，小节用 memory_topics(id)。`
   let selected = chapters.map((chapter) => ({ ...chapter, sections: [] as string[] }))
   if (estimateTokens(render(navigation, selected)) > MEMORY_DIRECTORY_TOKEN_BUDGET) {
     selected = []

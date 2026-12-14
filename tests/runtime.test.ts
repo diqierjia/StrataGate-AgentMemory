@@ -201,7 +201,7 @@ describe('DSH runtime ingestion', () => {
     } finally { await runtime.close(); await rm(directory, { recursive: true, force: true }) }
   })
 
-  it('memory_search_events recovers historical malformed participants without losing valid Events', async () => {
+  it('memory_search recovers historical malformed participants without losing valid Events', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'stratagate-issue-102-tool-'))
     const database = join(directory, 'memory.db')
     const config: ResolvedConfig = {
@@ -228,12 +228,12 @@ describe('DSH runtime ingestion', () => {
       runtime = new StrataGateRuntime(config, fakeModels)
       const register = vi.fn()
       registerMemoryTools({ tools: { register } } as unknown as Parameters<typeof registerMemoryTools>[0], runtime)
-      const tool = register.mock.calls.map(([registered]) => registered).find(({ name }) => name === 'memory_search_events')!
+      const tool = register.mock.calls.map(([registered]) => registered).find(({ name }) => name === 'memory_search')!
       const exec = { agent: { session } }
-      const batch = await tool.execute({ query: 'SQLite' }, exec) as { results: Array<{ id: string; temporal: unknown }> }
+      const batch = await tool.execute({ kind: 'events', query: 'SQLite' }, exec) as { results: Array<{ id: string; temporal: unknown }> }
       expect(groupedItems<any>(batch).map(({ id }) => id)).toEqual(expect.arrayContaining([healthy.id, dirty.id]))
       expect(groupedItems<any>(batch).find(({ id }) => id === dirty.id)!.temporal).toEqual({ eventType: 'decision' })
-      const filtered = await tool.execute({ query: '', participants: ['用户'] }, exec) as { results: Array<{ id: string }> }
+      const filtered = await tool.execute({ kind: 'events', query: '', participants: ['用户'] }, exec) as { results: Array<{ id: string }> }
       expect(groupedItems<any>(filtered).map(({ id }) => id)).toEqual([healthy.id])
     } finally {
       await runtime.close()
@@ -2522,7 +2522,7 @@ describe('DSH runtime ingestion', () => {
         invalidRefs,
         eventBatch.batchId,
       )).rejects.toSatisfy((error: Error) => {
-        expect(error.message).toContain('memory_record_use rejected invalid evidence refs')
+        expect(error.message).toContain('memory_evidence rejected invalid evidence refs')
         expect(error.message).toContain(eventBatch.batchId)
         expect(error.message).toContain(graphRef)
         expect(error.message).toContain('event:not-real')
@@ -2649,7 +2649,7 @@ function sessionWithId(id: string): Session {
 }
 
 describe('DSH runtime agent memory', () => {
-  it('binds memory_remember to the current user message before the turn is ingested', async () => {
+  it('binds memory_event to the current user message before the turn is ingested', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'stratagate-agent-current-source-'))
     const runtime = new StrataGateRuntime(agentRuntimeConfig(join(directory, 'memory.db')), fakeModels)
     const activeSession = {

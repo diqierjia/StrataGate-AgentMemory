@@ -144,7 +144,7 @@
       match: (event) => {
         if (event.type === 'turn/start') return { id: String(event.data.turn), role: 'start' }
         if (event.type === 'stratagate/memory-citations') return { id: String(event.data.turn), role: 'update' }
-        if (event.type === 'tool/call' && (event.data.name === 'memory_record_use' || MEMORY_RETRIEVAL_TOOLS.has(event.data.name))) return { id: String(event.data.turn), role: 'update' }
+        if (event.type === 'tool/call' && (event.data.name === 'memory_evidence' || event.data.name === 'memory_record_use' || MEMORY_RETRIEVAL_TOOLS.has(event.data.name))) return { id: String(event.data.turn), role: 'update' }
         if (event.type === 'tool/result') return { id: String(event.data.turn), role: 'update' }
         return null
       },
@@ -169,7 +169,7 @@
           const callIds = new Set(context.state.callIds)
           const retrievalCallIds = new Map(context.state.retrievalCallIds)
           const callId = String(match.event.data.callId)
-          if (match.event.data.name === 'memory_record_use') callIds.add(callId)
+          if (match.event.data.name === 'memory_evidence' || match.event.data.name === 'memory_record_use') callIds.add(callId)
           if (MEMORY_RETRIEVAL_TOOLS.has(match.event.data.name)) retrievalCallIds.set(callId, match.event.seq)
           return { ...context.state, callIds, retrievalCallIds }
         }

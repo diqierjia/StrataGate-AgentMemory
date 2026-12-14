@@ -155,7 +155,7 @@ export const Config = z.object({
     .comment('默认 0.015（未采纳事件半衰期约 46 轮）；数字越小，长期记忆权重衰减越慢，0 表示不衰减。'),
   ingestSubagents: z.boolean().default(false),
   agentMemoryEnabled: z.boolean().default(true)
-    .description('启用 agent 主动记忆（memory_remember）')
+    .description('启用 agent 主动记忆（memory_event create）')
     .comment('开启后 agent 可以把值得记忆的事实写入长期记忆 Event 管线：进入数据库、参与知识图谱、跨会话共享；写入前会自动检测并消解重复与冲突。'),
   agentMemoryRetrievalWeight: z.number().step(0.05).min(0).max(5).default(1)
     .description('主动记忆在检索中的占比权重')

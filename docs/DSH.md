@@ -108,13 +108,13 @@ Activated memory uses the current human message plus the latest two open-tail tu
 
 Automatic context contains only compact Event and fact fields from other conversations and is explicitly marked as historical background rather than instructions. Current-session Block evidence is excluded because each Block's current decayed representation already exists in native DSH history. Building automatic context never calls `recordMemoryUse`, increments `mentionCount`, or changes `lastAdoptedTurn`. The existing `memory_*` tools remain available for deeper, evidence-gated retrieval and are the only path to adoption reinforcement.
 
-Every explicit retrieval creates an independent batch. All batches must complete Evidence Gate and `memory_record_use` before the final user answer starts: retrieve → assess → close all batches → answer. If the stop callback finds omitted receipts, it first steers cleanup; after all receipts succeed, the answer step receives an instruction to restate the complete user answer and exposes no tools. Internal batch status must never replace the answer. Normal turns do not repeat answers. Recovery with no progress reports an error instead of steering indefinitely. The model passes its `batch_id` to `memory_assess`, then closes that same batch with `memory_record_use`. It passes the exact `evidence_refs` from that batch used in its answer, or `[]` when it used none. Selected Event evidence is reinforced once; an empty list writes a zero-increment receipt with the real batch ID.
+Settle each explicit retrieval batch with `memory_evidence` before answering. `action=assess` evaluates `evidence_refs`. Include `used_refs` to close immediately with the subset actually used, or omit it to continue investigating. Later, `action=close` takes the final selection in `evidence_refs`. Close an unused batch directly with an empty array. Only sufficiently assessed, actually used evidence is reinforced. Unresolved batches trigger a reminder before the final answer.
 
 ### Agent-recorded memory
 
-Choose by scope: `memory_profile_update` changes a global Persistent Profile field supplied to every future conversation without retrieval; `memory_remember` stores an Event surfaced when relevant, such as a project-specific preference or a past decision. For example, “Speak plainly from now on” belongs in `responsePreferences`; “Speak plainly this time” needs no durable storage. The word "remember" does not select a tool, and the same information should normally be stored in one place. An inferred Profile change still requires the consent specified by that tool.
+Choose by scope: `memory_profile_update` changes a global Persistent Profile field supplied to every future conversation without retrieval; `memory_event(action=create)` stores an Event surfaced when relevant, such as a project-specific preference or a past decision. For example, “Speak plainly from now on” belongs in `responsePreferences`; “Speak plainly this time” needs no durable storage. The word "remember" does not select a tool, and the same information should normally be stored in one place. An inferred Profile change still requires the consent specified by that tool.
 
-`memory_remember` lets the agent record facts proactively: context-specific user preferences or
+`memory_event(action=create)` lets the agent record facts proactively: context-specific user preferences or
 corrections, decisions, and durable project facts when they need to be recalled in relevant situations.
 The optional `title` names the subject and main change in 1–200 characters. Put the complete fact in
 `content`. When you omit `title`, StrataGate uses the first sentence and adds an ellipsis if the
@@ -139,7 +139,7 @@ two differences:
 
 Everything else is ordinary Event behavior: agent recordings project into the Knowledge
 Graph, persist across sessions, decay and reinforce through the same turn-based lifecycle
-(`memory_assess` → `memory_record_use`), and can be forgotten through that lifecycle.
+(`memory_evidence`), and can be forgotten through that lifecycle.
 Retrieval gives each pool its own top-k lane — the passive pool and the agent pool are
 ranked independently, then fused with weighted RRF, so neither pool can crowd the other
 out of the result window. The agent lane's share is the configurable
@@ -147,30 +147,34 @@ out of the result window. The agent lane's share is the configurable
 never surface; higher values boost agent recordings), and cards carry
 `source: 'agent-recorded'`. The memory dashboard lists them under
 `/api/stratagate/agent-memories` (query parameters `session` and `includeArchived=true`).
-The feature can be disabled entirely with `agentMemoryEnabled: false`, which also
-unregisters the tool.
+Setting `agentMemoryEnabled: false` disables creation while retaining update and forget operations.
 
 The plugin registers these tools:
 
 ```text
-memory_search_events   memory_expand_event
-memory_search_graph    memory_expand_graph_node
-memory_search_raw      memory_get_blocks
-memory_expand_block    memory_assess
-memory_record_use      memory_remember
+memory_search          kind=events | experiences | raw
+memory_read            action=blocks | block | event
+memory_topics          [id]
+memory_evidence        action=assess | close
+memory_event           action=create | update | forget
+memory_daily           action=read | write
 memory_profile_update
+feedback_prepare
+stratagate_diagnostics
 ```
+
+Enabling the graph adds `memory_search_graph`, `memory_expand_graph_node` and `memory_expand_element`. Updating, forgetting or superseding existing memories requires explicit user consent and `user_authorized=true`.
 
 When Event extraction leaves `quotes` empty, the runtime selects a relevant
 fragment from the raw messages referenced by `sourceMessageIds`. Saved text is
 always a verbatim substring; when no sufficiently relevant fragment exists,
-the field stays empty. `memory_expand_event` marks an automatically selected
+the field stays empty. `memory_read(action=event)` marks an automatically selected
 quote with `quotesOrigin: "auto_extracted"` and a short notice. Existing Events
 are backfilled once on upgrade, without replacing any existing `quotes`.
 
-`memory_get_blocks` returns a paginated directory: each row contains `id`,
+`memory_read(action=blocks)` returns a paginated directory: each row contains `id`,
 `title`, `turnRange`, the injected `level`, and `targetLevel` when the decay target differs.
-Read source content with `memory_expand_block`.
+Read source content with `memory_read(action=block)`.
 It accepts `offset` and `limit` (default 12, bounded to 1–20), and returns `total`,
 `offset`, `limit`, and `nextOffset` (`null` at the end). `blockCount` counts all matching
 ready blocks before pagination. An offset past the end returns an empty page without
@@ -183,11 +187,11 @@ session, or global namespace. Every response includes the selected `scope`,
 matching ready blocks exist; `no_blocks_in_namespace` means the namespace has no sealed
 blocks, `blocks_exist_in_other_threads` means only another thread has sealed
 blocks, and `open_tail_pending` means matching turns exist but have not sealed yet.
-`memory_search_raw` defaults to namespace scope and uses the same strict thread filter for `scope=session`,
-so a raw hit's `blockId` can be followed by `memory_get_blocks(scope=namespace)`
-or `memory_expand_block` without an unexplained visibility mismatch.
+`memory_search(kind=raw)` defaults to all workspaces and uses the same strict thread filter for `scope=session`,
+so a raw hit's `blockId` can be followed by `memory_read(action=blocks, scope=namespace)`
+or `memory_read(action=block)` without an unexplained visibility mismatch.
 
-The three search tools (`memory_search_events`, `memory_search_graph`, `memory_search_raw`)
+The three search paths (`memory_search(kind=events)`, `memory_search_graph`, `memory_search(kind=raw)`)
 add `retrievalStatus` to the existing `batchId/evidenceRefs/results` response and
 include `retrievalHint` for empty results:
 
@@ -238,7 +242,7 @@ full graph facts/edges, and nearby raw messages are available through the corres
 
 Legacy Element tool names remain available only for compatibility with existing installations.
 
-The prompt protocol requires assessment before relying on retrieved evidence. Search does not strengthen a memory. Non-empty `memory_record_use` submissions accept only evidence adopted by a sufficient assessment of the selected batch and use the DSH tool call id as an idempotency receipt. `batch_id` may be omitted for compatibility in strictly sequential flows, where it selects the latest batch; parallel or interleaved retrievals must pass it explicitly. Assessment responses list rejected refs and their reasons.
+The prompt protocol requires assessment before relying on retrieved evidence. Search does not strengthen a memory. Non-empty `memory_evidence` submissions accept only evidence adopted by a sufficient assessment of the selected batch and use the DSH tool call id as an idempotency receipt. `batch_id` may be omitted for compatibility in strictly sequential flows, where it selects the latest batch; parallel or interleaved retrievals must pass it explicitly. Assessment responses list rejected refs and their reasons.
 
 ## Memory UI and usage audit
 
@@ -295,7 +299,7 @@ Only explicit `finish=max-tokens` splits a failed batch in half, with at most fo
 
 `blockDecayLambda` controls decay by the distance between a Block's pointer anchor and the latest sealed Block in the same DSH session. It defaults to `0.3`. Smaller values decay more slowly; values above `0.4` are not recommended. Turns in the open tail do not increase Block age.
 
-`agentMemoryEnabled` (default `true`) controls agent-recorded memory (see above); disabling it also unregisters `memory_remember`. `agentMemoryRetrievalWeight` (default `1`, range `0`–`5`) sets the agent lane's share in merged retrieval. Recordings are stored in the same SQLite database as the rest of StrataGate data.
+`agentMemoryEnabled` (default `true`) controls agent-recorded memory (see above); disabling it removes the `create` action from `memory_event`. `agentMemoryRetrievalWeight` (default `1`, range `0`–`5`) sets the agent lane's share in merged retrieval. Recordings are stored in the same SQLite database as the rest of StrataGate data.
 
 If `provider` and `model` are omitted, memory processing uses the session's latest request route, then the DSH default model as fallback. They must be configured as a pair.
 

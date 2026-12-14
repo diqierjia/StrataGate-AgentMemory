@@ -176,25 +176,29 @@ describe('daily DSH integration', () => {
       const protocol = prompt.sections.find(section => section.name === 'tool:stratagate-memory')!.text
       expect(protocol.includes('Daily notes:')).toBe(enabled)
       expect(protocol.includes('Use memory_search_graph for')).toBe(false)
-      expect(ctx.tools.get('memory_remember')!.description.includes('正在推进的工作进展')).toBe(enabled)
-      expect(Boolean(ctx.tools.get('memory_daily_write'))).toBe(enabled)
-      expect(Boolean(ctx.tools.get('memory_daily_read'))).toBe(enabled)
+      expect(protocol.includes('memory_daily(action=write)')).toBe(enabled)
+      expect(Boolean(ctx.tools.get('memory_daily'))).toBe(enabled)
+      const names = ctx.tools.schemas(agent).map(tool => tool.name).sort()
+      expect(names).toEqual([
+        'memory_topics', 'memory_search', 'memory_read', 'memory_evidence', 'memory_event',
+        'memory_profile_update', 'feedback_prepare', 'stratagate_diagnostics', ...(enabled ? ['memory_daily'] : []),
+      ].sort())
       expect(prompt.sections.some(section => section.name === 'stratagate:daily-notes')).toBe(enabled)
       if (!enabled) return
       expect(protocol).toContain('Notes from the 7 most recent dates')
       const execute = (name: string, args: object) => ctx.tools.get(name)!.execute(args as never, { agent, callId: 'daily-call' } as never)
-      await execute('memory_daily_write', { date: '2026-10-28', title: 'A', content: '当前：原始' })
+      await execute('memory_daily', { action: 'write', date: '2026-10-28', title: 'A', content: '当前：原始' })
       // Empty first snapshot is fixed too.
       expect((await assemble(agent)).sections.find(section => section.name === 'stratagate:daily-notes')!.text).toContain('No daily notes yet')
-      for (let d = 1; d <= 8; d++) await execute('memory_daily_write', { date: `2026-10-${String(d).padStart(2, '0')}`, title: 'A', content: 'earlier progress' })
+      for (let d = 1; d <= 8; d++) await execute('memory_daily', { action: 'write', date: `2026-10-${String(d).padStart(2, '0')}`, title: 'A', content: 'earlier progress' })
       const other = { session: makeSession('daily-2') } as Agent
       const context = (await assemble(other)).sections.find(section => section.name === 'stratagate:daily-notes')!.text
       expect(context).toContain('当前：原始')
       expect((context.match(/^# 2026-/gm) || []).length).toBe(7)
       expect(context).not.toContain('# 2026-10-02')
-      await execute('memory_daily_write', { date: '2026-10-28', title: 'A', old_text: '原始', content: '更新' })
+      await execute('memory_daily', { action: 'write', date: '2026-10-28', title: 'A', old_text: '原始', content: '更新' })
       expect((await assemble(other)).sections.find(section => section.name === 'stratagate:daily-notes')!.text).toBe(context)
-      const read = await execute('memory_daily_read', { date: '2026-10-28' })
+      const read = await execute('memory_daily', { action: 'read', date: '2026-10-28' })
       expect(read).not.toHaveProperty('batchId')
       // Actual finalization hook must neither steer nor block after this read.
       const steer = vi.fn()
@@ -210,10 +214,11 @@ describe('daily DSH integration', () => {
       expect(failed.sections.find(section => section.name === 'stratagate:daily-notes')!.text).toContain('This is a read failure, not an empty record.')
     } finally { await ctx.fiber.dispose() }
   })
-  it('retains L5 tool originals but strips daily bodies from readable and Event extraction inputs', () => {
+  it.each([true, false])('retains L5 originals but strips daily bodies from readable and Event extraction inputs (legacy=%s)', legacy => {
+    const writeName = legacy ? 'memory_daily_write' : 'memory_daily'
     const messages: RawMessage[] = [{ id: '1', role: 'assistant', content: '记录进度', createdAt: new Date().toISOString(), toolCalls: [
-      { name: 'memory_daily_write', arguments: { date: '2026-10-28', title: 'A', content: 'BODY_NOT_FOR_EVENT', old_text: 'STALE_BODY' }, result: { date: '2026-10-28', content: 'RESULT_BODY' } },
-      { name: 'memory_daily_read', arguments: { query: 'SQLite' }, result: { content: 'READ_BODY' } },
+      { name: writeName, arguments: { ...(legacy ? {} : { action: 'write' }), date: '2026-10-28', title: 'A', content: 'BODY_NOT_FOR_EVENT', old_text: 'STALE_BODY' }, result: { date: '2026-10-28', content: 'RESULT_BODY' } },
+      { name: legacy ? 'memory_daily_read' : 'memory_daily', arguments: { ...(legacy ? {} : { action: 'read' }), query: 'SQLite' }, result: { content: 'READ_BODY' } },
     ] }]
     const layers = deterministicBlockLayers(messages)
     for (const text of [layers.l3Condensed, layers.l4Readable, JSON.stringify(buildMemoryDerivationMessages(messages))]) {
@@ -225,7 +230,7 @@ describe('daily DSH integration', () => {
     const event = (type: string, data: unknown) => ({ type, data, time: Date.now(), seq: 1 }) as never
     folder.accept(session, event('turn/start', { turn: 1 }))
     folder.accept(session, event('user/message', { source: { kind: 'user' }, content: [{ type: 'text', text: '工作' }] }))
-    folder.accept(session, event('tool/call', { turn: 1, callId: 'daily', name: 'memory_daily_write', arguments: JSON.stringify(messages[0]!.toolCalls![0]!.arguments) }))
+    folder.accept(session, event('tool/call', { turn: 1, callId: 'daily', name: writeName, arguments: JSON.stringify(messages[0]!.toolCalls![0]!.arguments) }))
     const folded = folder.accept(session, event('turn/end', { turn: 1, reason: { kind: 'completed' } }))
     expect(folded!.assistantToolCalls![0]!.arguments!.content).toBe('BODY_NOT_FOR_EVENT')
   })

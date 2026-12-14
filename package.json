@@ -1,6 +1,6 @@
 {
   "name": "stratagate-dsh",
-  "version": "0.4.12",
+  "version": "0.4.13",
   "description": "Recent conversations stay vivid. Older ones fade into summaries, not oblivion. StrataGate gives DeepSeek Harness six-layer, time-decaying memory, while lasting events and relationships settle into a knowledge graph. Bring your memories from other AIs with you—no need to start over.",
   "type": "module",
   "main": "./dist/index.js",
@@ -149,10 +149,10 @@
       "credentials:none"
     ],
     "capability": {
-      "id": "memory_search_events",
+      "id": "memory_search",
       "kind": "tool",
-      "invocation": "Invoke memory_search_events with a project-memory query after profile activation.",
-      "expected": "The DSH tool registry exposes memory_search_events and returns an evidence-gated retrieval batch."
+      "invocation": "Invoke memory_search with kind=events and a project-memory query after profile activation.",
+      "expected": "The DSH tool registry exposes memory_search and returns an evidence-gated retrieval batch."
     },
     "evidence": {
       "install": "tests/plugin.test.ts",
