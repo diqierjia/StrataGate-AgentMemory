@@ -7,7 +7,7 @@ import { surfaceRuntime, type SurfaceInternals } from './fixtures/surface-mainte
 
 afterEach(() => vi.restoreAllMocks())
 
-async function rawFixture(options: { leading?: 'system' | 'developer'; middle?: 'system' | 'developer' | 'foreign' | 'agent-instructions' | 'skill-catalog' | 'runtime-context' | 'time-context'; turns?: number; toolResult?: string } = {}) {
+async function rawFixture(options: { leading?: 'system' | 'developer'; middle?: 'system' | 'developer' | 'foreign' | 'agent-instructions' | 'skill-catalog' | 'runtime-context' | 'time-context'; turns?: number; toolResult?: string; recall?: string } = {}) {
   const errors: unknown[] = []
   const flush = vi.fn(async (_session: Session) => {})
   const plugin = surfaceRuntime(':memory:', flush, error => errors.push(error))
@@ -39,6 +39,10 @@ async function rawFixture(options: { leading?: 'system' | 'developer'; middle?: 
     const assistant = 'Historical answer and evidence. '.repeat(100)
     session.append('user/message', createUserMessage({ content: [{ type: 'text', text: user }], source: { kind: 'user' } }), { surfaceOp: 'append' })
     if (turn === 1 && options.middle) protect(options.middle)
+    if (options.recall) session.append('user/message', createUserMessage({
+      content: [{ type: 'text', text: `Current runtime context.\n\n${options.recall}` }],
+      source: { kind: 'runtime-context', form: 'snapshot', sections: [{ name: 'stratagate:auto-memory', text: options.recall }] } as never,
+    }), { surfaceOp: 'append' })
     if (options.toolResult) {
       const callId = `inspect-${turn}` as never
       session.append('assistant/message', { turn, step: 1, stream: [], message: createAssistantMessage({
@@ -66,6 +70,24 @@ async function rawFixture(options: { leading?: 'system' | 'developer'; middle?: 
 }
 
 describe('safe native context replacement', () => {
+  it.each([1400, 3000])('counts the %i-character recall once and preserves its provenance', async length => {
+    const fixture = await rawFixture({ recall: '事'.repeat(length) })
+    try {
+      const original = structuredClone(fixture.session.deriveMessages())
+      expect(original.reduce((total, message) => total + estimateTokens(JSON.stringify(message)), 0)).toBeGreaterThan(4096)
+      fixture.mark()
+      await fixture.run()
+      expect(fixture.errors).toEqual([])
+      if (length === 1400) {
+        expect(fixture.session.deriveMessages()).toEqual(original)
+        expect(fixture.memory.listBlocks()[0]!.surfaceCurrentLevel).toBe(5)
+      } else {
+        expect(fixture.memory.listBlocks()[0]!.surfaceCurrentLevel).toBeLessThan(5)
+      }
+      expect(fixture.memory.listBlocks()[0]!.l5Raw).toEqual(fixture.raw)
+    } finally { await fixture.dispose() }
+  })
+
   it.each(['system', 'developer'] as const)('applies a manual selection to raw first-turn history without replacing its %s message', async leading => {
     const f = await rawFixture({ leading })
     try {
