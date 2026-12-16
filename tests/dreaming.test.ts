@@ -1835,7 +1835,12 @@ describe('directory Dreaming persistence and source-only tools', () => {
     await ctx.plugin(AgentLoop, { agents: [], maxParallelToolCalls: 1 })
     const ordinary = vi.fn(async () => 'must not run')
     ctx.tools.register(defineTool({ name: 'shell', description: 'unrelated host tool', parameters: {}, output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] }, execute: ordinary }))
-    const requests: any[] = [], events: any[] = []
+    const requests: any[] = [], events: any[] = [], dreamingSections: any[] = []
+    ctx.on('system-prompt/assemble', async (_assembly, _context, next) => {
+      const assembled = await next()
+      dreamingSections.push(...assembled.sections.filter(section => section.name === 'stratagate:dreaming'))
+      return assembled
+    })
     let selectedModel = 'fixture'
     ctx.on('session/event', (_session, event) => { events.push(event) })
     ctx.on('llm/stream', async function* (options) {
@@ -1859,6 +1864,8 @@ describe('directory Dreaming persistence and source-only tools', () => {
     await vi.waitFor(async () => expect(await runtime.adminDreamingStatus(f.namespace)).toMatchObject({ run: { status: 'completed', completed: 2 } }), { timeout: 4000 })
     await vi.waitFor(() => expect(requests).toHaveLength(4))
     expect(requests.map(request => request.model)).toEqual(['fixture', 'fast-memory', 'fast-memory', 'fast-memory'])
+    expect(dreamingSections.length).toBeGreaterThan(0)
+    expect(dreamingSections.every(section => section.order === 0)).toBe(true)
     expect(requests.every(request => request.provider === 'fixture')).toBe(true)
     const status = await runtime.adminDreamingStatus(f.namespace) as any
     expect(status.run.sessionId).toMatch(/^stratagate-dreaming:/)

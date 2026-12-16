@@ -395,7 +395,7 @@ export class DshDreamingSessions implements DreamingHost {
       const assembled = await next()
       assembledModel = selected
       const variables = { ...assembled.variables, provider: selected.provider, model: selected.model }
-      const section = protectPromptLiterals([{ name: 'stratagate:dreaming', text: this.systemPrompt(binding.scope,
+      const section = protectPromptLiterals([{ name: 'stratagate:dreaming', order: 0, text: this.systemPrompt(binding.scope,
         useFallback ? '可用 dreaming_workspace 的 list、search、read 只读核对工作区；目录搜索 path 可用 .。' : allowWorkspaceRead ? '可用 glob / grep / read 只读核对当前工作区代码和配置。' : '') }], variables, hostSupportsSectionInterpolateFalse())
       return { ...assembled,
         sections: section.entries,
