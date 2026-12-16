@@ -1866,6 +1866,17 @@ describe('directory Dreaming persistence and source-only tools', () => {
     expect(requests.map(request => request.model)).toEqual(['fixture', 'fast-memory', 'fast-memory', 'fast-memory'])
     expect(dreamingSections.length).toBeGreaterThan(0)
     expect(dreamingSections.every(section => section.order === 0)).toBe(true)
+    if (process.env.DSH_VERSION === '0.3.0-rc.1' && process.env.DSH_ROOT) {
+      const hostRequire = createRequire(join(process.env.DSH_ROOT, 'package.json'))
+      const { snapshotJsonValue } = await import(pathToFileURL(hostRequire.resolve('@deepseek-ai/dsh-util-values')).href)
+      const section = dreamingSections[0]!
+      const eventData = (order: unknown) => ({ turn: 1, step: 1, message: {
+        role: 'system', content: [{ type: 'text', text: section.text }],
+        source: { kind: 'system-prompt', sections: [{ name: section.name, order, state: 'active', contentIndex: 0 }] },
+      } })
+      expect(snapshotJsonValue(eventData(undefined))).toBeUndefined()
+      expect(snapshotJsonValue(eventData(section.order))).toBeDefined()
+    }
     expect(requests.every(request => request.provider === 'fixture')).toBe(true)
     const status = await runtime.adminDreamingStatus(f.namespace) as any
     expect(status.run.sessionId).toMatch(/^stratagate-dreaming:/)
