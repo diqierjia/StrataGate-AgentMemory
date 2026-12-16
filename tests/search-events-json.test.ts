@@ -170,6 +170,43 @@ describe('memory_search through the real DSH output boundary', () => {
     } finally { await host.close() }
   })
 
+  it('keeps related evidence visible with its actual participants and unmet filters', async () => {
+    const host = await harness('ordinary')
+    try {
+      const event = host.memory.listEvents()[0]!
+      event.temporal = { participants: ['林晓'], eventType: 'decision' }
+      const related = await host.call('memory_search', { kind: 'events', query: 'SQLite', participants: ['林晓', '王明'], eventType: 'release' })
+      expect(related).toMatchObject({ isError: false, value: {
+        evidenceRefs: ['event:ordinary-sqlite'], groups: [{ items: [{
+          id: event.id, participants: ['林晓'], unmatchedFilters: { participants: ['王明'], eventType: 'release' },
+        }] }],
+      } })
+      const exact = await host.runtime.searchEvents(host.session, 'SQLite', { participants: ['林晓'] }) as Batch
+      expect(groupedItems(exact)[0]).not.toHaveProperty('unmatchedFilters')
+    } finally { await host.close() }
+  })
+
+  it('orders matching events by actual time before pagination, across pools and time zones', async () => {
+    const host = await harness('mixed')
+    try {
+      const first = host.memory.listEvents()[0]!
+      first.temporal = { happenedStart: '2026-12-02T02:00:00+08:00' }
+      host.memory.listAgentEvents()[0]!.temporal = { mentionedAt: '2026-12-01T19:00:00Z' }
+      const recent = await host.memory.addEvent({ title: 'Release', summary: 'SQLite',
+        sourceBlockId: first.sourceBlockId!, sourceMessageIds: [...first.sourceMessageIds],
+        temporal: { happenedEnd: '2026-12-01T20:00:00Z' } })
+      const query = async (temporalIntent: 'first' | 'latest', offset: number, limit: number) => {
+        const result = await host.call('memory_search', { kind: 'events', query: 'SQLite', temporalIntent, offset, limit })
+        if (result.isError) throw new Error('Time search rejected')
+        return groupedItems(result.value as unknown as Batch)
+      }
+      expect(await query('first', 0, 1)).toMatchObject([{ id: first.id, sourceTimeBasis: 'happenedStart' }])
+      expect(await query('latest', 0, 1)).toMatchObject([{ id: recent.id, sourceTimeBasis: 'happenedEnd' }])
+      expect(await query('latest', 1, 1)).toMatchObject([{ sourceTimeBasis: 'mentionedAt' }])
+      expect((await query('latest', 0, 3)).map(item => item.id)).toEqual([recent.id, host.memory.listAgentEvents()[0]!.id, first.id])
+    } finally { await host.close() }
+  })
+
   it.each(['ordinary', 'empty'] as const)('settles rejected %s evidence with null refs through real argument validation', async (kind) => {
     const host = await harness(kind)
     try {

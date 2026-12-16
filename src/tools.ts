@@ -181,7 +181,7 @@ function registerRetrievalTools(ctx: Context, runtime: StrataGateRuntime): void 
   }))
   ctx.tools.register(defineTool({
     name: 'memory_search',
-    description: 'This tool is provided by the StrataGate plugin. Search across workspaces by default. events: facts and decisions, topic and time filters. experiences: proven methods, verify applicability. raw: archived messages, supports session and namespace, no offset. Evidence Gate applies to each batchId, even with no refs.' + SEARCH_RESULT_GUIDANCE,
+    description: 'This tool is provided by the StrataGate plugin. Search across workspaces by default. events: facts and decisions, topic and time filters. unmatchedFilters identifies unmet conditions; participants are actual participants. temporalIntent orders by sourceTime (see sourceTimeBasis); rankScore is relevance only. experiences: proven methods, verify applicability. raw: archived messages, supports session and namespace, no offset. Evidence Gate applies to each batchId, even with no refs.' + SEARCH_RESULT_GUIDANCE,
     parameters: {
       kind: { type: 'string', enum: ['events', 'experiences', 'raw'] as const, required: true },
       query: { type: 'string', required: true, description: 'Use names, versions, decisions or outcomes. May be empty to browse topic_id.' },

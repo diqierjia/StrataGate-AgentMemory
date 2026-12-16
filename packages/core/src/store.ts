@@ -409,6 +409,28 @@ export function eventMatchesSearchFilters(event: EventCard, options: SearchOptio
   return true;
 }
 
+export function eventSearchTime(event: EventCard) {
+  for (const basis of ['happenedStart', 'happenedEnd', 'mentionedAt', 'createdAt'] as const) {
+    const time = basis === 'createdAt' ? event.createdAt : event.temporal[basis];
+    if (!time) continue;
+    const timestamp = Date.parse(time);
+    if (Number.isFinite(timestamp)) return { time, basis, timestamp };
+  }
+  return undefined;
+}
+
+function orderEventHits<T extends { item: EventCard }>(hits: T[], intent: SearchOptions['temporalIntent']): T[] {
+  if (intent !== 'first' && intent !== 'latest') return hits;
+  const direction = intent === 'first' ? 1 : -1;
+  const times = new Map(hits.map(({ item }) => [item.id, eventSearchTime(item)?.timestamp]));
+  return hits.sort((left, right) => {
+    const leftTime = times.get(left.item.id);
+    const rightTime = times.get(right.item.id);
+    if (leftTime === undefined || rightTime === undefined) return Number(leftTime === undefined) - Number(rightTime === undefined);
+    return direction * (leftTime - rightTime);
+  });
+}
+
 export class StrataGate {
   private blockTurnSizeValue: number;
   private blockDecayLambdaValue: number;
@@ -3163,7 +3185,8 @@ export class StrataGate {
       }
     }
     if (rankings.length === 0) return [];
-    const ranked = rrfRank(rankings, weights).slice(offset, offset + limit).map(({ item: event, score }) => ({ event, score }));
+    const ranked = orderEventHits(rrfRank(rankings, weights), options.temporalIntent)
+      .slice(offset, offset + limit).map(({ item: event, score }) => ({ event, score }));
     if (ranked.length > 0 && options.trackRetrieval !== false) {
       const now = toUtc8Iso(this.now());
       await this.commitMutation(() => {
@@ -3198,13 +3221,7 @@ export class StrataGate {
       return Number.isFinite(start) && Number.isFinite(end) && start <= to && end >= from;
     }) : [];
     const bm25 = bm25Rank(candidates, query, event => this.eventSearchCache.document(event)).map(({ item }) => item);
-    const chronology = (event: EventCard): string => event.temporal.happenedStart
-      ?? event.temporal.happenedEnd
-      ?? event.temporal.mentionedAt
-      ?? event.createdAt;
     const structured = (items: readonly EventCard[]): EventCard[] => [...items].sort((left, right) => {
-      if (options.temporalIntent === 'first') return chronology(left).localeCompare(chronology(right));
-      if (options.temporalIntent === 'latest') return chronology(right).localeCompare(chronology(left));
       return memoryWeightAt(right, this.currentTurn, this.eventDecayLambda) - memoryWeightAt(left, this.currentTurn, this.eventDecayLambda)
         || right.updatedAt.localeCompare(left.updatedAt);
     });
@@ -3231,7 +3248,9 @@ export class StrataGate {
       if (searchTokens(query).length > 0) return [];
       rankings.push(structured(candidates));
     }
-    return rrfRank(rankings).slice(0, limit).map(({ item }) => item);
+    const ranked = rrfRank(rankings);
+    const byTime = options.temporalIntent === 'first' || options.temporalIntent === 'latest';
+    return (byTime ? ranked : ranked.slice(0, limit)).map(({ item }) => item);
   }
 
   async claimNextElementProjection(): Promise<ElementProjectionContext | null> {
