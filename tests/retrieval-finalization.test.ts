@@ -144,7 +144,7 @@ describe('retrieval finalization through the real DSH agent loop', () => {
       // No semantic classifier or canned production answer is used by the plugin.
       const recovery = JSON.stringify(request.messages).includes('complete final user-facing answer')
       expect(recovery).toBe(true)
-      expect(request.tools ?? []).toEqual([])
+      expect(request.tools?.some(tool => tool.name === 'memory_search')).toBe(true)
       return { text: recovery ? answer : '两个检索批次已关闭' }
     }]
     const host = await harness(replies)
@@ -212,7 +212,7 @@ describe('retrieval finalization through the real DSH agent loop', () => {
       expect(JSON.stringify(request.messages)).not.toContain('stratagate:final-answer-recovery')
       return { text: '遗漏的第二个批次尚未处理。' }
     }, (request) => ({ calls: [{ name: 'memory_evidence', args: { action: 'close', batch_id: batches(request).at(-1)!.batchId, evidence_refs: [] } }] }), (request) => {
-      expect(request.tools ?? []).toEqual([])
+      expect(request.tools?.some(tool => tool.name === 'memory_search')).toBe(true)
       expect(JSON.stringify(request.messages)).toContain('complete final user-facing answer')
       return { text: answer }
     }])
@@ -354,10 +354,10 @@ describe('retrieval finalization through the real DSH agent loop', () => {
   it.each(incompleteAnswers)('retries $name and ends with a confirmed complete user answer', async ({ reply }) => {
     const answer = '请提供当前项目配置，我会检查数据库选择是否符合要求。'
     const host = await harness([retrieve, () => ({ text: answer }), record(false), (request) => {
-      expect(request.tools ?? []).toEqual([])
+      expect(request.tools?.some(tool => tool.name === 'memory_search')).toBe(true)
       return reply
     }, (request) => {
-      expect(request.tools ?? []).toEqual([])
+      expect(request.tools?.some(tool => tool.name === 'memory_search')).toBe(true)
       expect(JSON.stringify(request.messages)).toContain('complete final user-facing answer')
       return { text: answer }
     }])
@@ -393,7 +393,7 @@ describe('retrieval finalization through the real DSH agent loop', () => {
 
   it.each(incompleteAnswers)('degrades after three $name attempts without an infinite steer', async ({ reply }) => {
     const host = await harness([retrieve, () => ({ text: '请提供项目配置。' }), record(false), ...Array.from({ length: 3 }, () => (request: GenerateOptions): Reply => {
-      expect(request.tools ?? []).toEqual([])
+      expect(request.tools?.some(tool => tool.name === 'memory_search')).toBe(true)
       return reply
     })])
     try {
@@ -418,7 +418,7 @@ describe('retrieval finalization through the real DSH agent loop', () => {
   it.each([{ turn: 0, step: 4 }, { turn: 1, step: 3 }])('ignores a stale assistant message from turn $turn step $step', async (position) => {
     const answer = '请提供项目配置，我会核对数据库方案。'
     const host = await harness([retrieve, () => ({ text: answer }), record(false), () => ({}), (request) => {
-      expect(request.tools ?? []).toEqual([])
+      expect(request.tools?.some(tool => tool.name === 'memory_search')).toBe(true)
       return { text: answer }
     }])
     host.ctx.on('session/event', (session, event) => {
@@ -442,7 +442,7 @@ describe('retrieval finalization through the real DSH agent loop', () => {
   it('invalidates an earlier confirmed answer if fresh steering admits a later empty step', async () => {
     const answer = '请提供当前配置，我会检查数据库选择。'
     const host = await harness([retrieve, () => ({ text: answer }), record(false), () => ({ text: answer }), () => ({}), (request) => {
-      expect(request.tools ?? []).toEqual([])
+      expect(request.tools?.some(tool => tool.name === 'memory_search')).toBe(true)
       return { text: answer }
     }])
     let steered = false

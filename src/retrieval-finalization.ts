@@ -92,8 +92,8 @@ export function installRetrievalFinalization(ctx: Context, runtime: StrataGateRu
     // Do not admit another request after an exhausted failed answer, including
     // tool-call output or other steering that bypassed the stop boundary.
     if (recovery.phase !== 'answer-complete' && recovery.answerAttempts >= MAX_ANSWER_ATTEMPTS) { degrade(context.agent.session, recovery, 'answer-attempts-exhausted'); return assembled }
-    // The answer step cannot create another batch. The following turn regains tools.
-    return { ...assembled, tools: [], contexts: [...assembled.contexts, { name: 'stratagate:final-answer-recovery', text: FINAL_ANSWER_INSTRUCTION }] }
+    // Keep tool schemas stable while guiding the model to finish the answer.
+    return { ...assembled, contexts: [...assembled.contexts, { name: 'stratagate:final-answer-recovery', text: FINAL_ANSWER_INSTRUCTION }] }
   })
   ctx.on('session/event', (session, event) => {
     const recovery = recoveries.get(session)
