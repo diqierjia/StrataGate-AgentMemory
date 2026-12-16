@@ -23,6 +23,7 @@ import { findBestVerbatimQuote } from './event-quotes.js';
 import { GRAPH_PROVENANCE_LIMIT, applyGraphProjection, boundEffectiveGraphNodeView, effectiveGraphNodeView, graphTimeline } from './graph.js';
 import { normalizeRetrievalAssessment, type RetrievalAssessment, type RetrievalAssessmentInput } from './retrieval.js';
 import { SqliteStorage } from './sqlite.js';
+import { EventSearchCache } from './event-search.js';
 import { captureMutationState, captureRawMessage, copyBlockWithoutRaw, hasRecordChanges, snapshotWriteSet } from './storage-write-set.js';
 import { isDeepStrictEqual } from 'node:util';
 import {
@@ -430,6 +431,7 @@ export class StrataGate {
   private readonly openTail: RawMessage[] = [];
   private readonly blocks: MemoryBlock[] = [];
   private readonly events: EventCard[] = [];
+  private readonly eventSearchCache = new EventSearchCache();
   private readonly agentEvents: EventCard[] = [];
   private readonly elements: ElementCard[] = [];
   private readonly graphNodes: GraphNode[] = [];
@@ -1541,6 +1543,7 @@ export class StrataGate {
       } else throw new Error('Unsupported Event operation');
 
       if (removed.size) {
+        for (const id of removed) this.eventSearchCache.remove(id);
         this.events.splice(0, this.events.length, ...this.events.filter(card => !removed.has(card.id)));
         this.agentEvents.splice(0, this.agentEvents.length, ...this.agentEvents.filter(card => !removed.has(card.id)));
         for (const card of this.listAllEvents()) {
@@ -1683,6 +1686,7 @@ export class StrataGate {
       const removedEventIds = new Set<string>();
       for (const record of pending) {
         for (const createdId of record.createdEventIds) {
+          this.eventSearchCache.remove(createdId);
           this.events.splice(0, this.events.length, ...this.events.filter(card => card.id !== createdId));
           this.agentEvents.splice(0, this.agentEvents.length, ...this.agentEvents.filter(card => card.id !== createdId));
           removedEventIds.add(createdId);
@@ -3010,6 +3014,7 @@ export class StrataGate {
       const restoredEventIds = new Set<string>();
       const now = toUtc8Iso(this.now());
 
+      for (const id of importedEventIds) this.eventSearchCache.remove(id);
       this.events.splice(0, this.events.length, ...this.events.filter((event) => !importedEventIds.has(event.id)));
       // Reference scrubbing spans both pools: an agent-recorded event may link
       // to (or supersede) an imported event that is being undone here.
@@ -3192,16 +3197,7 @@ export class StrataGate {
       const end = Date.parse(event.temporal.happenedEnd ?? event.temporal.happenedStart ?? '');
       return Number.isFinite(start) && Number.isFinite(end) && start <= to && end >= from;
     }) : [];
-    const bm25 = bm25Rank(candidates, query, (event) => weightedSearchTokens([
-      [event.title, 4],
-      [event.summary, 3],
-      [event.tags.join(' '), 2],
-      [event.quotes.join(' '), 2],
-      [(event.temporal.participants ?? []).join(' '), 5],
-      [event.temporal.eventType ?? '', 5],
-      [event.temporal.originalText ?? '', 4],
-      [`${event.temporal.happenedStart ?? ''} ${event.temporal.happenedEnd ?? ''}`, 4],
-    ])).map(({ item }) => item);
+    const bm25 = bm25Rank(candidates, query, event => this.eventSearchCache.document(event)).map(({ item }) => item);
     const chronology = (event: EventCard): string => event.temporal.happenedStart
       ?? event.temporal.happenedEnd
       ?? event.temporal.mentionedAt
@@ -3902,6 +3898,7 @@ export class StrataGate {
         throw new Error('该原卡已参与记忆合并，请操作合并后的主卡');
       }
       event.status = 'forgotten';
+      this.eventSearchCache.remove(id);
       event.updatedAt = toUtc8Iso(this.now());
     });
   }
@@ -4194,6 +4191,7 @@ export class StrataGate {
   }
 
   async close(): Promise<void> {
+    this.eventSearchCache.clear();
     await this.storage?.close?.();
   }
 
@@ -5820,6 +5818,7 @@ export class StrataGate {
   }
 
   private restoreSnapshot(snapshot: StrataGateSnapshot, committed = false, owned = false): void {
+    this.eventSearchCache.clear();
     const copy = owned ? snapshot : normalizeSnapshot(snapshot);
     if (copy.blockTurnSize !== this.blockTurnSize) {
       throw new Error(`Snapshot blockTurnSize ${copy.blockTurnSize} does not match ${this.blockTurnSize}`);
