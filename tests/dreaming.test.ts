@@ -1869,7 +1869,7 @@ describe('directory Dreaming persistence and source-only tools', () => {
     expect(requests.map(request => request.model)).toEqual(['fixture', 'fast-memory', 'fast-memory', 'fast-memory'])
     expect(dreamingSections.length).toBeGreaterThan(0)
     expect(dreamingSections.every(section => section.order === 0)).toBe(true)
-    if (process.env.DSH_VERSION === '0.3.0-rc.1' && process.env.DSH_ROOT) {
+    if (['0.3.0-rc.1', '0.3.0-rc.3'].includes(process.env.DSH_VERSION ?? '') && process.env.DSH_ROOT) {
       const hostRequire = createRequire(join(process.env.DSH_ROOT, 'package.json'))
       const { snapshotJsonValue } = await import(pathToFileURL(hostRequire.resolve('@deepseek-ai/dsh-util-values')).href)
       const section = dreamingSections[0]!

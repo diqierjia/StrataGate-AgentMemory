@@ -16,7 +16,7 @@ describe('tool JSON boundary', () => {
     expect(value).toEqual({ nested: { zero: '-0', nan: 'NaN', positive: 'Infinity', negative: '-Infinity' }, array: [null], date: '2020-01-01T00:00:00.000Z', self: '[Circular]' })
     expect(JSON.parse(JSON.stringify(value))).toEqual(value)
     expect(toLosslessJson(undefined)).toBeNull()
-    if (process.env.DSH_VERSION === '0.3.0-rc.1' && process.env.DSH_ROOT) {
+    if (['0.3.0-rc.1', '0.3.0-rc.3'].includes(process.env.DSH_VERSION ?? '') && process.env.DSH_ROOT) {
       const hostRequire = createRequire(join(process.env.DSH_ROOT, 'package.json'))
       const { snapshotJsonValue } = await import(pathToFileURL(hostRequire.resolve('@deepseek-ai/dsh-util-values')).href)
       expect(snapshotJsonValue(value)).toBeDefined()

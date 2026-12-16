@@ -211,6 +211,10 @@ export async function apply(ctx: Context, config: StrataGateConfig): Promise<() 
   ctx.on('system-prompt/assemble', async (_assembly, context, next) => {
     const assembled = await next()
     if (context.agent?.session && runtime.isDreamingSession(context.agent.session)) return assembled
+    // Complete presets discard our sections. If they also hide every memory
+    // tool, avoid building context and recording usage that cannot be used.
+    if (assembled.sections.some(section => (section as typeof section & { complete?: boolean }).complete === true)
+      && !dshToolSchemas(ctx.tools, context.agent).some(({ name }) => name.startsWith('memory_'))) return assembled
     const addedSections: typeof assembled.sections = []
     const addedContexts: typeof assembled.contexts = []
     const finalize = () => {

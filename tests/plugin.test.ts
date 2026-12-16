@@ -17,8 +17,48 @@ import { describe, expect, it, vi, type MockInstance } from 'vitest'
 import * as plugin from '../src/index.js'
 import { AGENT_FEEDBACK_ENABLED, registerMemoryTools } from '../src/tools.js'
 import { PROFILE_FIELDS } from '../packages/core/src/profile.js'
+import { StrataGateRuntime } from '../src/runtime.js'
 
 describe('DSH plugin composition', () => {
+  it.each([
+    { complete: true, memoryVisible: false, skip: true },
+    { complete: true, memoryVisible: true, skip: false },
+    { complete: false, memoryVisible: false, skip: false },
+    { complete: false, memoryVisible: true, skip: false },
+  ])('only skips prompt work for a complete preset without memory tools: $complete / $memoryVisible', async ({ complete, memoryVisible, skip }) => {
+    const directory = await mkdtemp(join(tmpdir(), 'stratagate-preset-'))
+    const ctx = new Context()
+    const on = vi.spyOn(ctx, 'on')
+    const profile = vi.spyOn(StrataGateRuntime.prototype, 'renderProfileContext').mockReturnValue('profile')
+    const auto = vi.spyOn(StrataGateRuntime.prototype, 'buildAutoContext').mockResolvedValue('auto')
+    const directoryBuilder = vi.spyOn(StrataGateRuntime.prototype, 'buildMemoryDirectory').mockResolvedValue('directory')
+    const daily = vi.spyOn(StrataGateRuntime.prototype, 'buildDailyContext').mockResolvedValue('daily')
+    const diagnostic = vi.spyOn(StrataGateRuntime.prototype, 'trackDiagnosticSession').mockImplementation(() => {})
+    try {
+      await ctx.plugin(LlmRuntime)
+      await ctx.plugin(SystemPrompt, {})
+      await ctx.plugin(ToolRuntime, { mode: 'native' })
+      await ctx.plugin(AgentDefaultModelConfig, { provider: 'test', model: 'test' })
+      await ctx.plugin(plugin, { database: join(directory, 'memory.db') })
+      vi.spyOn(ctx.tools, 'schemas').mockReturnValue((memoryVisible ? [{ name: 'memory_search' }] : [{ name: 'web_search' }]) as never)
+      const handler = on.mock.calls.find(([event]) => event === 'system-prompt/assemble')?.[1] as any
+      expect(handler).toBeTypeOf('function')
+      const assembled = { sections: [{ name: 'preset', text: 'preset', ...(complete ? { complete: true } : {}) }], contexts: [] }
+      const session = { id: 'preset-session', header: { cwd: directory } }
+      const result = await handler({}, { agent: { session } }, async () => assembled)
+      for (const spy of [profile, auto, directoryBuilder, daily, diagnostic]) expect(spy).toHaveBeenCalledTimes(skip ? 0 : 1)
+      if (skip) expect(result).toBe(assembled)
+      else {
+        expect(result.sections.map(({ name }: { name: string }) => name)).toEqual(['preset', 'stratagate:persistent-profile', 'stratagate:memory-directory', 'stratagate:daily-notes'])
+        expect(result.contexts.map(({ name }: { name: string }) => name)).toEqual(['stratagate:auto-memory'])
+      }
+    } finally {
+      await ctx.fiber.dispose()
+      vi.restoreAllMocks()
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+
   it.each([[false, false], [false, true], [true, false], [true, true]])('renders exact memory-writing protocol for daily=%s agent=%s', (daily, agent) => {
     const writing = plugin.memoryProtocol(daily, 3, true, true, agent).split('Memory writing:\n\n')[1]!.split('\n\nDaily notes:')[0]
     expect(writing).toBe(`- Storage layers and tools:

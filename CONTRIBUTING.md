@@ -58,7 +58,7 @@ npm run test:workbuddy
 
 DSH compatibility checks are tiered. Pull requests run the oldest supported
 0.1 host (`0.1.7-rc.2`) and the current
-host (`0.3.0-rc.1`) on Ubuntu and Windows. The 0.2 migration boundary
+host (`0.3.0-rc.3`) on Ubuntu and Windows. The 0.2 migration boundary
 (`0.2.0-rc.2`) stays in the historical matrix because its Windows tests are
 timing/lock sensitive. The complete historical matrix runs nightly from
 `.github/workflows/dsh-compatibility-full.yml`; release verification can opt
