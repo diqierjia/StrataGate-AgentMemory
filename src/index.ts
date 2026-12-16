@@ -138,13 +138,15 @@ export async function apply(ctx: Context, config: StrataGateConfig): Promise<() 
     const sessions = ctx.get('sessions') as Context['sessions'] | undefined
     if (sessions) await sessions.flush(session)
   }, () => feedbackWebOrigin(ctx))
-  runtime.setDreamingHost(new DshDreamingSessions(ctx, runtime, () => models.dreamingModelOptions()))
+  const dreamingSessions = new DshDreamingSessions(ctx, runtime, () => models.dreamingModelOptions())
+  runtime.setDreamingHost(dreamingSessions)
   await runtime.syncConfiguredSettings()
   // Daily-note controls are volatile config fields, so a live edit arrives as a
   // loader volatile update instead of remounting the plugin. Rebuild the daily
   // reader (time zone/lookback are captured at construction) without changing
   // any other stored setting.
   ctx.on('loader/volatile-update', () => {
+    dreamingSessions.refreshModelSelection()
     try {
       runtime.applyLiveSessionMemory(liveConfigValue(config.sessionMemoryEnabled))
     } catch (error) {
@@ -183,6 +185,7 @@ export async function apply(ctx: Context, config: StrataGateConfig): Promise<() 
         onChange: () => {
           models.setStructuredReasoningEffort(effortSource().structuredReasoningEffort)
           models.setMemoryModel(effortSource().memoryModel)
+          dreamingSessions.refreshModelSelection()
           runtime.applyLiveSessionMemory(effortSource().sessionMemoryEnabled)
         },
       })
