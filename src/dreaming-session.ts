@@ -167,6 +167,17 @@ export class DshDreamingSessions implements DreamingHost {
   private readonly bindings = new Map<string, Binding>()
   private readonly attaching = new Map<string, Promise<Binding>>()
   private disposed = false
+  private selectModel(agent: Agent): boolean {
+    // DSH 0.3 owns the complete selection before it prepares a step.
+    const model = (agent as Agent & { model?: { select(selection: { provider: string; model: string }): void } }).model
+    if (typeof model?.select !== 'function') return false
+    const { provider, model: name } = this.modelOptions()
+    model.select({ provider, model: name })
+    return true
+  }
+  refreshModelSelection(): void {
+    for (const { agent } of this.bindings.values()) this.selectModel(agent)
+  }
   isSessionArchived(sessionId: string): boolean | undefined {
     const registry = this.ctx.get('workspaceRegistry') as { archivedSessionIds?: unknown } | undefined
     return Array.isArray(registry?.archivedSessionIds) ? registry.archivedSessionIds.includes(sessionId) : undefined
@@ -296,6 +307,7 @@ export class DshDreamingSessions implements DreamingHost {
   }
 
   private install(scoped: Context, binding: Binding): void {
+    const nativeModelSelection = this.selectModel(binding.agent)
     scoped.on('session/event', (session, event) => {
       if (String(session.id) === String(binding.agent.id) && event.type === 'turn/end' && event.data.reason.kind === 'blocked') binding.blocked = true
     })
@@ -377,8 +389,9 @@ export class DshDreamingSessions implements DreamingHost {
     // Snapshot before assembly and apply the same route to the durable request.
     // A settings change during a call affects the next assembly, never its stream.
     let assembledModel: ReturnType<typeof this.modelOptions> | undefined
-    scoped.on('system-prompt/assemble', async (_assembly, _context, next) => {
-      const selected = this.modelOptions()
+    scoped.on('system-prompt/assemble', async (_assembly, context, next) => {
+      const captured = (context as typeof context & { modelSelection?: { provider: string; model: string } }).modelSelection
+      const selected = nativeModelSelection && captured ? captured : this.modelOptions()
       const assembled = await next()
       assembledModel = selected
       const variables = { ...assembled.variables, provider: selected.provider, model: selected.model }
@@ -391,7 +404,7 @@ export class DshDreamingSessions implements DreamingHost {
         tools: toolsActive() ? [...new Map([...(assembled.tools ?? []).filter(tool => nativeAllowed.includes(tool.name)),
           ...modelTools].map(tool => [tool.name, tool])).values()] : [] }
     })
-    scoped.on('agent/request', async (_payload, next) => {
+    if (!nativeModelSelection) scoped.on('agent/request', async (_payload, next) => {
       const resolved = await next()
       const selected = assembledModel ?? this.modelOptions()
       const { reasoningEffort: _effort, ...request } = resolved
@@ -618,6 +631,7 @@ export class DshDreamingSessions implements DreamingHost {
     }
     signal.addEventListener('abort', abort, { once: true })
     try {
+      this.selectModel(binding.agent)
       binding.agent.followup(createUserMessage({ source: dshMessageSource(), content: [{ type: 'text',
         text: '开始或继续本轮 Dreaming。沿用已保存的进度，并考虑本会话中用户补充的整理方向。' }] }))
       try { await binding.agent.whenIdle() } catch { binding.error ??= '模型或工具执行失败，进度已保存' }
