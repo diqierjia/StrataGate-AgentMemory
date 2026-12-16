@@ -521,10 +521,13 @@ describe('Dreaming V2 across real DSH sessions and tools', () => {
     const runtime = runtimeFor(f.database, async () => { throw new Error('Expected native Dreaming') })
     const executed: string[] = []
     const calls: Array<[string, Record<string, string>, boolean]> = [
-      ['read', { filePath: 'queue.ts' }, true], ['glob', { path: '.' }, true],
+      ['read', { file_path: 'queue.ts' }, true], ['read', { filePath: 'queue.ts' }, true], ['glob', { path: '.' }, true],
       ['grep', { path: 'src' }, true], ['glob', {}, true],
       ['read', { filePath: 'queue.ts' }, true], ['glob', { path: 'src' }, true],
       ['grep', { path: '.' }, true], ['glob', {}, true],
+      ['read', {}, false], ['read', { file_path: '' }, false],
+      ['read', { file_path: '../outside/notes.txt' }, false], ['read', { file_path: '.env.local' }, false],
+      ['read', { file_path: 'queue.ts', filePath: '../outside/notes.txt' }, false],
       ['read', { filePath: '../outside/notes.txt' }, false],
       ['read', { filePath: join(other, 'notes.txt') }, false],
       ['grep', { path: 'link/missing' }, false], ['read', { filePath: '.env.local' }, false],
@@ -546,9 +549,9 @@ describe('Dreaming V2 across real DSH sessions and tools', () => {
         yield* nativeCall(call[0], call[1], `workspace-${step}`)
       } else if (step === calls.filter(item => item[2]).length + 1) yield* nativeCall('dreaming_finish', {})
       else {
-        expect(options.tools ?? []).toEqual([])
+        expect(options.tools.some((tool: { name: string }) => tool.name === 'dreaming_search')).toBe(true)
         const agent = ctx.agents.get((await runtime.adminDreamingStatus(f.namespace) as any).run.sessionId)!
-        for (const name of ['read', 'glob', 'grep', 'dreaming_search', 'write']) {
+        for (const name of ['read', 'glob', 'grep', 'dreaming_search', 'dreaming_write', 'write']) {
           const result = await agent.ctx.tools.execute({ name, arguments: {}, agent, callId: `report-${name}` as any, signal: new AbortController().signal })
           expect(JSON.stringify(result)).toContain('本轮整理已完成')
         }
@@ -558,7 +561,7 @@ describe('Dreaming V2 across real DSH sessions and tools', () => {
       }
     }, true, 'memory')
     for (const name of ['read', 'glob', 'grep', 'write', 'edit', 'bash']) ctx.tools.register(defineTool({
-      name, description: 'host tool', parameters: { filePath: { type: 'string' }, path: { type: 'string' } },
+      name, description: 'host tool', parameters: { filePath: { type: 'string' }, file_path: { type: 'string' }, path: { type: 'string' } },
       output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
       execute: async args => { executed.push(`${name}:${JSON.stringify(args)}`); return 'host execution succeeded' },
     }))
@@ -893,7 +896,7 @@ describe('Dreaming V2 across real DSH sessions and tools', () => {
     }), { timeout: 25_000 })
     await nextCtx.agents.get(started.sessionId)?.whenIdle()
     const history = JSON.stringify(nextCtx.agents.get(started.sessionId)!.session.deriveMessages())
-    expect(history).toContain('整理任务已变化。请根据最新任务继续。')
+    expect(history).toContain('本轮整理已完成，请直接回复本轮实际改动。')
     expect(history).toContain('整理完毕。')
     await inspect.reloadFromStorage()
     expect(inspect.listEvents().find(card => card.id === keep.id)?.sourceMessageIds).toEqual(messages.slice(0, 2))
@@ -1835,7 +1838,12 @@ describe('directory Dreaming persistence and source-only tools', () => {
     await ctx.plugin(AgentLoop, { agents: [], maxParallelToolCalls: 1 })
     const ordinary = vi.fn(async () => 'must not run')
     ctx.tools.register(defineTool({ name: 'shell', description: 'unrelated host tool', parameters: {}, output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] }, execute: ordinary }))
-    const requests: any[] = [], events: any[] = []
+    const requests: any[] = [], events: any[] = [], dreamingSections: any[] = []
+    ctx.on('system-prompt/assemble', async (_assembly, _context, next) => {
+      const assembled = await next()
+      dreamingSections.push(...assembled.sections.filter(section => section.name === 'stratagate:dreaming'))
+      return assembled
+    })
     let selectedModel = 'fixture'
     ctx.on('session/event', (_session, event) => { events.push(event) })
     ctx.on('llm/stream', async function* (options) {
@@ -1859,12 +1867,25 @@ describe('directory Dreaming persistence and source-only tools', () => {
     await vi.waitFor(async () => expect(await runtime.adminDreamingStatus(f.namespace)).toMatchObject({ run: { status: 'completed', completed: 2 } }), { timeout: 4000 })
     await vi.waitFor(() => expect(requests).toHaveLength(4))
     expect(requests.map(request => request.model)).toEqual(['fixture', 'fast-memory', 'fast-memory', 'fast-memory'])
+    expect(dreamingSections.length).toBeGreaterThan(0)
+    expect(dreamingSections.every(section => section.order === 0)).toBe(true)
+    if (process.env.DSH_VERSION === '0.3.0-rc.1' && process.env.DSH_ROOT) {
+      const hostRequire = createRequire(join(process.env.DSH_ROOT, 'package.json'))
+      const { snapshotJsonValue } = await import(pathToFileURL(hostRequire.resolve('@deepseek-ai/dsh-util-values')).href)
+      const section = dreamingSections[0]!
+      const eventData = (order: unknown) => ({ turn: 1, step: 1, message: {
+        role: 'system', content: [{ type: 'text', text: section.text }],
+        source: { kind: 'system-prompt', sections: [{ name: section.name, order, state: 'active', contentIndex: 0 }] },
+      } })
+      expect(snapshotJsonValue(eventData(undefined))).toBeUndefined()
+      expect(snapshotJsonValue(eventData(section.order))).toBeDefined()
+    }
     expect(requests.every(request => request.provider === 'fixture')).toBe(true)
     const status = await runtime.adminDreamingStatus(f.namespace) as any
     expect(status.run.sessionId).toMatch(/^stratagate-dreaming:/)
     expect(await runtime.adminDreamingSession(f.namespace, status.run.id)).toEqual({ sessionId: status.run.sessionId })
     expect(requests.every(request => (request.tools ?? []).every((tool: any) => tool.name !== 'shell'))).toBe(true)
-    expect(requests.at(-1)?.tools ?? []).toEqual([])
+    expect(requests.at(-1)?.tools.some((tool: any) => tool.name === 'dreaming_finish')).toBe(true)
     expect(events.filter(event => event.type === 'tool/result')).toHaveLength(3)
     expect(JSON.stringify(events.filter(event => event.type === 'tool/result')[0])).toMatch(/denied|授权|restricted|not available|not found|unknown|不存在/i)
     expect(ordinary).not.toHaveBeenCalled()

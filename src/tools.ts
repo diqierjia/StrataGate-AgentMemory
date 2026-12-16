@@ -1,10 +1,16 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import type { Session } from '@deepseek-ai/dsh-session'
-import { defineTool, type ToolRunContext } from '@deepseek-ai/dsh-tools'
+import { defineTool as hostDefineTool, type ToolRunContext } from '@deepseek-ai/dsh-tools'
 import type { StrataGateRuntime } from './runtime.js'
 import type {} from '@deepseek-ai/dsh-tools'
+import { toLosslessJson } from './lossless-json.js'
 import { AGENT_FEEDBACK_ENABLED } from './feedback-policy.js'
+
+const defineTool = ((definition: { execute: (...args: any[]) => unknown }) => (hostDefineTool as (options: any) => any)({
+  ...definition,
+  execute: async (...args: any[]) => toLosslessJson(await definition.execute(...args)),
+})) as typeof hostDefineTool
 
 // Email draft preparation is independent of archived GitHub navigation.
 export { AGENT_FEEDBACK_ENABLED } from './feedback-policy.js'

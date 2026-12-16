@@ -9,6 +9,7 @@ import * as DshTools from '@deepseek-ai/dsh-tools'
 import type { ParameterSchemaSpec } from '@deepseek-ai/dsh-tools'
 import { estimateTokens, type DreamingRun } from '@diqier/stratagate'
 import type { DreamingHost, StrataGateRuntime } from './runtime.js'
+import { toLosslessJson } from './lossless-json.js'
 import { DREAMING_DIRECTORY_GUIDANCE } from './dreaming.js'
 import { dshMessageSource, isStrataGateMessageSource } from './dsh-compatibility.js'
 import { hostSupportsSectionInterpolateFalse, protectPromptLiterals } from './prompt-context-literal.js'
@@ -156,11 +157,6 @@ interface Binding { namespace: string; id: string; agent: Agent; handle?: AgentH
   epoch?: number; accounting?: Promise<unknown>; outputEstimate?: number; reportedOutput?: number; taskKey?: string;
   lastDirectoryVersion?: string;
   outputText?: string }
-
-function toLosslessJson(value: unknown): unknown {
-  if (value === undefined) return null
-  return JSON.parse(JSON.stringify(value))
-}
 
 /** Uses the host Agent factory and its real durable session; no shadow chat log. */
 export class DshDreamingSessions implements DreamingHost {
@@ -326,21 +322,19 @@ export class DshDreamingSessions implements DreamingHost {
     const names = new Set(available.map(tool => tool.name))
     const modelTools = available.map(tool => ({ name: tool.name, description: tool.description,
       parameters: DshTools.parameterSchemaSpecToJsonSchema(tool.parameters) as unknown as Record<string, unknown> }))
-    const toolsActive = () => !binding.finalStep && !binding.reporting
-    // New hosts resolve tools before assembling the prompt. Older hosts use
-    // the schemas returned by the assembly hook and ignore this option.
-    const register = scoped.tools.register.bind(scoped.tools) as
-      (tool: DshTools.ToolDefinition, options: { when: () => boolean }) => () => void
+    const register = scoped.tools.register.bind(scoped.tools)
     scoped.tools.restrict({ allow: nativeAllowed })
     scoped.tools.guard(exec => {
-      if (binding.reporting) return '本轮整理已完成，请直接回复本轮实际改动。'
+      if (binding.reporting || binding.finalStep) return '本轮整理已完成，请直接回复本轮实际改动。'
       if (names.has(exec.name)) return undefined
       if (!allowWorkspaceRead || !NATIVE_WORKSPACE_READ_TOOLS.has(exec.name)) return 'Dreaming 仅可使用授权整理工具'
       try {
         const cwd = binding.agent.session.header.cwd
         if (!cwd || canonicalRealpathSync(resolve(cwd)) !== binding.workspaceRoot) return '当前会话的工作区与所属记忆不匹配。'
         const args = exec.arguments as Record<string, unknown> | null
-        if (!workspacePathAllowed(binding.workspaceRoot!, args?.[exec.name === 'read' ? 'filePath' : 'path'])) return '该工作区路径不可读取。'
+        const paths = ['path', 'file_path', 'filePath'].filter(key => args && Object.hasOwn(args, key))
+        if (exec.name === 'read' && !paths.some(key => key === 'file_path' || key === 'filePath')) return '该工作区路径不可读取。'
+        if (paths.some(key => typeof args?.[key] !== 'string' || !(args[key] as string).trim() || !workspacePathAllowed(binding.workspaceRoot!, args[key]))) return '该工作区路径不可读取。'
       } catch { return '当前会话的工作区与所属记忆不匹配。' }
       return undefined
     })
@@ -371,6 +365,7 @@ export class DshDreamingSessions implements DreamingHost {
         const operation = async () => {
           await binding.accounting
           exec.signal.throwIfAborted()
+          if (binding.reporting || binding.finalStep) throw new Error('本轮整理已完成，请直接回复本轮实际改动。')
           const result = await this.runtime.dreamingExecute(binding.namespace, binding.id, { tool: tool.name, args }, epoch, cursor, tool.name === 'dreaming_workspace' ? binding.workspaceRoot : undefined)
           if (tool.name === 'dreaming_finish') {
             const progress = result as { status: string; completed: number; total: number }
@@ -385,7 +380,7 @@ export class DshDreamingSessions implements DreamingHost {
         binding.toolQueue = task.catch(() => {})
         return await task as never
       },
-    }), { when: toolsActive })
+    }))
     // Snapshot before assembly and apply the same route to the durable request.
     // A settings change during a call affects the next assembly, never its stream.
     let assembledModel: ReturnType<typeof this.modelOptions> | undefined
@@ -395,14 +390,14 @@ export class DshDreamingSessions implements DreamingHost {
       const assembled = await next()
       assembledModel = selected
       const variables = { ...assembled.variables, provider: selected.provider, model: selected.model }
-      const section = protectPromptLiterals([{ name: 'stratagate:dreaming', text: this.systemPrompt(binding.scope,
+      const section = protectPromptLiterals([{ name: 'stratagate:dreaming', order: 0, text: this.systemPrompt(binding.scope,
         useFallback ? '可用 dreaming_workspace 的 list、search、read 只读核对工作区；目录搜索 path 可用 .。' : allowWorkspaceRead ? '可用 glob / grep / read 只读核对当前工作区代码和配置。' : '') }], variables, hostSupportsSectionInterpolateFalse())
       return { ...assembled,
         sections: section.entries,
         contexts: [],
         variables: section.variables ?? variables,
-        tools: toolsActive() ? [...new Map([...(assembled.tools ?? []).filter(tool => nativeAllowed.includes(tool.name)),
-          ...modelTools].map(tool => [tool.name, tool])).values()] : [] }
+        tools: [...new Map([...(assembled.tools ?? []).filter(tool => nativeAllowed.includes(tool.name)),
+          ...modelTools].map(tool => [tool.name, tool])).values()] }
     })
     if (!nativeModelSelection) scoped.on('agent/request', async (_payload, next) => {
       const resolved = await next()
@@ -540,7 +535,6 @@ export class DshDreamingSessions implements DreamingHost {
         if (binding.scope === 'directory' && chunk.type === 'finish' && chunk.reason.kind === 'max-tokens') binding.error = '单次模型输出达到上限，已暂停并保留断点；没有自动追加请求'
       } else if (frame.type === 'end') {
         const output = Math.max(binding.outputEstimate ?? 0, binding.reportedOutput ?? 0)
-        binding.reporting = false
         binding.accounting = this.runtime.dreamingRun(binding.namespace, binding.id).then(run => {
           if (run.status === 'running' || run.status === 'pausing' || run.status === 'completed') return this.runtime.dreamingMutate(binding.namespace, run, { kind: 'model-usage', estimatedTokens: output })
         }).catch(() => {
@@ -616,6 +610,7 @@ export class DshDreamingSessions implements DreamingHost {
     }
     delete binding.error
     delete binding.blocked
+    binding.reporting = false
     if (signal.aborted) {
       abort()
       const current = await this.runtime.dreamingRun(namespace, initial.id).catch(() => undefined)
