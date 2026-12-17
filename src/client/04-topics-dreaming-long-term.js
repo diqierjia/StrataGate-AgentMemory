@@ -639,9 +639,14 @@
         setBusy(true); setError('')
         try {
           const response = await api('dreaming', { namespace, action: 'open-session', id: run.id }, { method: 'POST' })
+          if (response.available === false) { setError(response.reason); return }
           if (!response.sessionId || !onOpenDreamingSession) throw new Error('当前宿主无法打开 Dreaming 会话')
-          await onOpenDreamingSession(response.sessionId)
-        } catch (reason) { setError(reason?.message || '无法打开会话，请稍后重试。') }
+          if (response.archived) await onOpenDreamingSession(response.sessionId, true)
+          else await onOpenDreamingSession(response.sessionId)
+        } catch (reason) {
+          const message = reason?.message || '无法打开会话，请稍后重试。'
+          setError(/sessions\.retain:\s*unknown session\b/i.test(message) ? '该次整理的宿主会话记录已不在当前宿主列表中，已保存的记忆改动仍保留；可查看「改动记录」或开启新一轮整理。' : message)
+        }
         finally { setBusy(false) }
       }
       const changes = dreamingChangesOf(run)

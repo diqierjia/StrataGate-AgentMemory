@@ -9,6 +9,7 @@ import * as DshTools from '@deepseek-ai/dsh-tools'
 import type { ParameterSchemaSpec } from '@deepseek-ai/dsh-tools'
 import { estimateTokens, type DreamingRun } from '@diqier/stratagate'
 import type { DreamingHost, StrataGateRuntime } from './runtime.js'
+import { MissingDreamingSession } from './dreaming-session-missing.js'
 import { toLosslessJson } from './lossless-json.js'
 import { DREAMING_DIRECTORY_GUIDANCE } from './dreaming.js'
 import { dshMessageSource, isStrataGateMessageSource } from './dsh-compatibility.js'
@@ -227,7 +228,11 @@ export class DshDreamingSessions implements DreamingHost {
     ctx.on('agent/disposed', ({ agent }) => { this.bindings.delete(String(agent.id)) })
   }
 
-  private async attach(namespace: string, run: DreamingRun): Promise<Binding> {
+  private missingSession(purpose: 'open' | 'run'): Error {
+    return purpose === 'open' ? new MissingDreamingSession() : new Error('本轮整理的宿主会话已不存在，请终止本轮后重新开始；已保存的记忆修改会保留。')
+  }
+
+  private async attach(namespace: string, run: DreamingRun, purpose: 'open' | 'run'): Promise<Binding> {
     const id = run.sessionId ?? `stratagate-dreaming:${run.id}`
     const current = this.bindings.get(id)
     if (current) return current
@@ -247,16 +252,22 @@ export class DshDreamingSessions implements DreamingHost {
       }
       const live = agents.get(id as SessionId)
       try {
-        if (live && !live.session.header.cwd) throw new Error('此旧 Dreaming 会话缺少工作区路径，请终止本轮后重新开始；已保存的目录修改会保留')
+        if (live && !live.session.header.cwd) throw purpose === 'open' ? this.missingSession('open') : new Error('此旧 Dreaming 会话缺少工作区路径，请终止本轮后重新开始；已保存的目录修改会保留')
         const options = this.modelOptions()
         if (live) setup(live.ctx, live)
         else {
           const persistence = this.ctx.get('sessionPersistence') as { stat?(id: SessionId): Promise<{ header?: SessionHeader } | undefined> } | undefined
           const exists = persistence?.stat ? await persistence.stat(id as SessionId) : run.sessionId
-          if (typeof exists === 'object' && exists?.header && !exists.header.cwd) throw new Error('此旧 Dreaming 会话缺少工作区路径，请终止本轮后重新开始；已保存的目录修改会保留')
-          const handle = exists
-            ? await agents.resume({ resumeSessionId: id as SessionId, agentOptions: options, setup })
-            : await agents.create({ sessionId: id as SessionId, meta: { cwd: await this.workspaceCwd(namespace) }, agentOptions: options, setup })
+          if (typeof exists === 'object' && exists?.header && !exists.header.cwd) throw purpose === 'open' ? this.missingSession('open') : new Error('此旧 Dreaming 会话缺少工作区路径，请终止本轮后重新开始；已保存的目录修改会保留')
+          if (run.sessionId && !exists) throw this.missingSession(purpose)
+          let handle
+          if (exists) {
+            try { handle = await agents.resume({ resumeSessionId: id as SessionId, agentOptions: options, setup }) }
+            catch (error) {
+              if (error instanceof Error && /unknown session/i.test(error.message)) throw this.missingSession(purpose)
+              throw error
+            }
+          } else handle = await agents.create({ sessionId: id as SessionId, meta: { cwd: await this.workspaceCwd(namespace) }, agentOptions: options, setup })
           if (!binding) throw new Error('DSH Agent setup was not called')
           binding.handle = handle
         }
@@ -592,7 +603,7 @@ export class DshDreamingSessions implements DreamingHost {
   }
 
   async run(namespace: string, initial: DreamingRun, signal: AbortSignal): Promise<void> {
-    const binding = await this.attach(namespace, initial)
+    const binding = await this.attach(namespace, initial, 'run')
     binding.epoch = initial.epoch
     delete binding.taskKey
     if (!binding.agent.session.header.cwd) throw new Error('此旧 Dreaming 会话缺少工作区路径，请终止本轮后重新开始；已保存的目录修改会保留')
@@ -645,9 +656,17 @@ export class DshDreamingSessions implements DreamingHost {
 
   async open(namespace: string, run: DreamingRun): Promise<string> {
     if (!run.sessionId) throw new Error('Dreaming 会话正在创建，请稍后重试')
-    if (this.isSessionArchived(run.sessionId) === true) return run.sessionId
-    const binding = await this.attach(namespace, run)
-    if (!binding.agent.session.header.cwd) throw new Error('此旧 Dreaming 会话缺少工作区路径，无法在宿主中查看；请终止本轮后重新开始，已保存的目录修改会保留')
+    if (this.isSessionArchived(run.sessionId) === true) {
+      const id = run.sessionId as SessionId
+      const session = this.sessions().get(id)
+      const agent = (this.ctx.get('agents') as Context['agents'] | undefined)?.get(id)
+      const persistence = this.ctx.get('sessionPersistence') as { stat?(id: SessionId): Promise<{ header?: SessionHeader } | undefined> } | undefined
+      const stored = persistence?.stat ? await persistence.stat(id) : undefined
+      if (!(session?.header.cwd || agent?.session.header.cwd || stored?.header?.cwd)) throw this.missingSession('open')
+      return run.sessionId
+    }
+    const binding = await this.attach(namespace, run, 'open')
+    if (!binding.agent.session.header.cwd) throw this.missingSession('open')
     await this.sessions().flush(binding.agent.session)
     return run.sessionId
   }

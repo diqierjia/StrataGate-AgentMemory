@@ -320,6 +320,41 @@ describe('Dreaming directory controls', () => {
     }
   })
 
+  it('shows the structured missing-history reason without navigating', async () => {
+    const run = { id: 'r', sessionId: 'old', status: 'completed', scope: 'memory', changes: { items: [] } }
+    const reason = '上次整理的宿主会话记录已不存在或已被清理；已保存的记忆改动仍保留。'
+    const client = clientRenderer(false, async () => ({ ok: true, status: 200, json: async () => ({ available: false, reason }) }))
+    const open = vi.fn()
+    const props = { namespace: 'test', initialRun: run, active: true, available: true, settings: true, onOpenDreamingSession: open }
+    let tree = client.render(client.DreamingPanel, props)
+    await buttons(tree, '上次记录')[0]!.props.onClick()
+    tree = client.render(client.DreamingPanel, props)
+    expect(tree.text).toContain(reason)
+    expect(open).not.toHaveBeenCalled()
+  })
+
+  it('passes the archive state to host navigation for completed history', async () => {
+    const run = { id: 'r', sessionId: 'old', status: 'completed', scope: 'memory', changes: { items: [] } }
+    const client = clientRenderer(false, async () => ({ ok: true, status: 200, json: async () => ({ sessionId: 'old', archived: true }) }))
+    const open = vi.fn()
+    const props = { namespace: 'test', initialRun: run, active: true, available: true, settings: true, onOpenDreamingSession: open }
+    const tree = client.render(client.DreamingPanel, props)
+    await buttons(tree, '上次记录')[0]!.props.onClick()
+    expect(open).toHaveBeenCalledWith('old', true)
+  })
+
+  it.each(['sessions.retain: unknown session old', 'network failure'])('shows navigation failure inline: %s', async message => {
+    const run = { id: 'r', sessionId: 'old', status: 'completed', scope: 'memory', changes: { items: [] } }
+    const client = clientRenderer(false, async () => ({ ok: true, status: 200, json: async () => ({ sessionId: 'old' }) }))
+    const props = { namespace: 'test', initialRun: run, active: true, available: true, settings: true,
+      onOpenDreamingSession: async () => { throw new Error(message) } }
+    let tree = client.render(client.DreamingPanel, props)
+    await buttons(tree, '上次记录')[0]!.props.onClick()
+    tree = client.render(client.DreamingPanel, props)
+    expect(tree.text).toContain(message.startsWith('sessions.retain') ? '已保存的记忆改动仍保留' : message)
+    if (message.startsWith('sessions.retain')) expect(tree.text).not.toContain(message)
+  })
+
   it('disables resume and surfaces an inline archived notice when the paused Dreaming session is archived', async () => {
     const pausedArchived = {
       id: 'dream-arch',

@@ -1,4 +1,5 @@
 import { dreamingWorkspace } from './dreaming-workspace.js'
+import { MissingDreamingSession } from './dreaming-session-missing.js'
 import { mkdir } from 'node:fs/promises'
 import { DailyNotes, DAILY_LOAD_FAILURE, dailyDate, selectDailyInjectionDates, type DailyWrite } from './daily-notes.js'
 import { createHash, randomUUID } from 'node:crypto'
@@ -3842,7 +3843,15 @@ export class StrataGateRuntime {
     if (this.closed) throw new Error('Runtime is closed')
     if (!this.dreamingHost) throw new Error('当前宿主未提供 Dreaming 会话接口')
     const run = await this.dreamingRun(namespace, id)
-    return { sessionId: await this.dreamingHost.open(namespace, run) }
+    try {
+      const sessionId = await this.dreamingHost.open(namespace, run)
+      const archived = this.dreamingHost.isSessionArchived?.(sessionId) === true
+      if (archived && run.status !== 'completed') throw new Error('整理会话已归档，请先在侧栏取消归档再打开。')
+      return { sessionId, ...(archived ? { archived: true } : {}) }
+    } catch (error) {
+      if (error instanceof MissingDreamingSession) return { available: false, reason: error.message }
+      throw error
+    }
   }
 
   private async countRemainingFailedJobs(namespace: string): Promise<number> {
@@ -3960,6 +3969,7 @@ export class StrataGateRuntime {
     if (action === 'resume' && id) {
       const current = await this.dreamingRun(namespace, id)
       if (current.sessionId && this.dreamingHost?.isSessionArchived?.(current.sessionId) === true) {
+        await this.dreamingHost.open(namespace, current)
         await this.retryExternalImportWrite(namespace, memory => memory.dreaming({ kind: 'pause', id, pauseReason: 'archived', reason: '整理会话已归档，请先在侧栏取消归档再继续，或终止本轮。' }))
         return this.adminDreamingStatus(namespace)
       }

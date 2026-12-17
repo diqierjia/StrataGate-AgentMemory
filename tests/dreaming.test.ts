@@ -970,6 +970,22 @@ async function historyController(ctx: Context) {
 }
 
 describe('directory Dreaming persistence and source-only tools', () => {
+  it('returns a structured missing-history result and preserves unrelated host failures', async () => {
+    const f = await fixture()
+    const runtime = runtimeFor(f.database, async () => { throw new Error('unused') })
+    const run = await f.memory.dreaming({ kind: 'start', owner: 'test' })
+    const { MissingDreamingSession } = await import('../src/dreaming-session-missing.js')
+    const open = vi.fn(async (): Promise<string> => { throw new MissingDreamingSession() })
+    runtime.setDreamingHost({ run: async () => {}, open, close: async () => {}, isSessionArchived: () => true })
+    expect(await runtime.adminDreamingSession(f.namespace, run.id)).toEqual({ available: false, reason: expect.stringContaining('已保存的记忆改动仍保留') })
+    open.mockRejectedValueOnce(new Error('network failure'))
+    await expect(runtime.adminDreamingSession(f.namespace, run.id)).rejects.toThrow('network failure')
+    open.mockResolvedValueOnce('history')
+    await expect(runtime.adminDreamingSession(f.namespace, run.id)).rejects.toThrow('请先在侧栏取消归档')
+    vi.spyOn(runtime, 'dreamingRun').mockResolvedValueOnce({ ...run, status: 'completed' })
+    open.mockResolvedValueOnce('history')
+    expect(await runtime.adminDreamingSession(f.namespace, run.id)).toEqual({ sessionId: 'history', archived: true })
+  })
   it('starts, pauses, opens history, resumes and disposes through the actually mounted plugin scope', async () => {
     const cwd = await mkdtemp(join(tmpdir(), 'dreaming-mounted-workspace-'))
     cleanups.push(() => rm(cwd, { recursive: true, force: true }))
@@ -1094,7 +1110,7 @@ describe('directory Dreaming persistence and source-only tools', () => {
     const before = old.agent.session.snapshotEvents()
     const host = new DshDreamingSessions(ctx, runtime, () => ({ provider: 'fixture', model: 'fixture', maxTokens: 32768 }))
     cleanups.push(() => host.close())
-    await expect(host.open(f.namespace, run)).rejects.toThrow('旧 Dreaming 会话缺少工作区路径')
+    await expect(host.open(f.namespace, run)).rejects.toThrow('宿主会话记录已不存在或已被清理')
     await expect(host.run(f.namespace, run, new AbortController().signal)).rejects.toThrow('旧 Dreaming 会话缺少工作区路径')
     expect(old.agent.session.snapshotEvents()).toEqual(before)
     expect((await ctx.sessionPersistence.stat(sessionId as any))?.header.cwd).toBeUndefined()
@@ -1742,19 +1758,22 @@ describe('directory Dreaming persistence and source-only tools', () => {
     expect((await f.memory.dreaming({ kind: 'finish-unit', ...claim(run) })).status).toBe('completed')
   })
 
-  it('can create an intended but not-yet-materialized session after an interrupted first startup', async () => {
+  it('pauses when an interrupted first startup left a bound but missing session', async () => {
     const f = await fixture()
     const runtime = runtimeFor(f.database, async () => { throw new Error('legacy') })
     const run = await f.memory.dreaming({ kind: 'start', owner: 'old-host' })
     await f.memory.dreaming({ kind: 'bind-session', ...claim(run), sessionId: `stratagate-dreaming:${run.id}` })
     await f.memory.dreaming({ kind: 'suspend', ...claim(run), reason: 'interrupted before native create' })
     let calls = 0
-    await nativeHost(runtime, f.directory, async function* () {
+    const ctx = await nativeHost(runtime, f.directory, async function* () {
       if (++calls === 1) yield* nativeCall('dreaming_finish', {})
       else { yield { type: 'text-delta', index: 0, text: '完成。' }; yield { type: 'finish', reason: { kind: 'stop' } } }
     })
+    const create = vi.spyOn(ctx.agents, 'create')
     await runtime.adminDreamingControl(f.namespace, 'resume', run.id)
-    await vi.waitFor(async () => expect(await runtime.adminDreamingStatus(f.namespace)).toMatchObject({ run: { status: 'completed', sessionId: `stratagate-dreaming:${run.id}` } }))
+    await vi.waitFor(async () => expect(await runtime.adminDreamingStatus(f.namespace)).toMatchObject({ run: { status: 'paused', sessionId: `stratagate-dreaming:${run.id}`, reason: expect.stringContaining('终止本轮后重新开始') } }))
+    expect(create).not.toHaveBeenCalled()
+    expect(calls).toBe(0)
   })
 
   it('reports missing host Agent capability as paused without falling back to an ordinary chat', async () => {
