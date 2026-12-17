@@ -970,6 +970,22 @@ async function historyController(ctx: Context) {
 }
 
 describe('directory Dreaming persistence and source-only tools', () => {
+  it('returns a structured missing-history result and preserves unrelated host failures', async () => {
+    const f = await fixture()
+    const runtime = runtimeFor(f.database, async () => { throw new Error('unused') })
+    const run = await f.memory.dreaming({ kind: 'start', owner: 'test' })
+    const { MissingDreamingSession } = await import('../src/dreaming-session-missing.js')
+    const open = vi.fn(async (): Promise<string> => { throw new MissingDreamingSession() })
+    runtime.setDreamingHost({ run: async () => {}, open, close: async () => {}, isSessionArchived: () => true })
+    expect(await runtime.adminDreamingSession(f.namespace, run.id)).toEqual({ available: false, reason: expect.stringContaining('已保存的记忆改动仍保留') })
+    open.mockRejectedValueOnce(new Error('network failure'))
+    await expect(runtime.adminDreamingSession(f.namespace, run.id)).rejects.toThrow('network failure')
+    open.mockResolvedValueOnce('history')
+    await expect(runtime.adminDreamingSession(f.namespace, run.id)).rejects.toThrow('请先在侧栏取消归档')
+    vi.spyOn(runtime, 'dreamingRun').mockResolvedValueOnce({ ...run, status: 'completed' })
+    open.mockResolvedValueOnce('history')
+    expect(await runtime.adminDreamingSession(f.namespace, run.id)).toEqual({ sessionId: 'history', archived: true })
+  })
   it('starts, pauses, opens history, resumes and disposes through the actually mounted plugin scope', async () => {
     const cwd = await mkdtemp(join(tmpdir(), 'dreaming-mounted-workspace-'))
     cleanups.push(() => rm(cwd, { recursive: true, force: true }))
@@ -1094,7 +1110,7 @@ describe('directory Dreaming persistence and source-only tools', () => {
     const before = old.agent.session.snapshotEvents()
     const host = new DshDreamingSessions(ctx, runtime, () => ({ provider: 'fixture', model: 'fixture', maxTokens: 32768 }))
     cleanups.push(() => host.close())
-    await expect(host.open(f.namespace, run)).rejects.toThrow('旧 Dreaming 会话缺少工作区路径')
+    await expect(host.open(f.namespace, run)).rejects.toThrow('宿主会话记录已不存在或已被清理')
     await expect(host.run(f.namespace, run, new AbortController().signal)).rejects.toThrow('旧 Dreaming 会话缺少工作区路径')
     expect(old.agent.session.snapshotEvents()).toEqual(before)
     expect((await ctx.sessionPersistence.stat(sessionId as any))?.header.cwd).toBeUndefined()

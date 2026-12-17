@@ -554,9 +554,13 @@
           setRetrievalStatus: pluginSettingsScope ? (visible) => pluginSettingsScope.set('showRetrievalStatus', visible) : null,
           setSidebarEntry: pluginSettingsScope ? setSidebarEntry : null,
         }),
-      }, (props) => h(FeedbackSettingsPage, { ...props, onOpenDreamingSession: async sessionId => {
+      }, (props) => h(FeedbackSettingsPage, { ...props, onOpenDreamingSession: async (sessionId, archived) => {
         const navigation = ctx.get('uiWorkspace')
         if (typeof navigation?.openSession !== 'function') throw new Error('当前 DSH 未提供会话导航，请升级宿主后重试')
+        if (archived) {
+          if (typeof navigation.unarchiveSession !== 'function') throw new Error('当前 DSH 无法打开已归档会话')
+          await navigation.unarchiveSession(sessionId)
+        }
         await navigation.openSession(sessionId)
         props.close?.()
       } })))
@@ -573,9 +577,13 @@
         setShortTermStatus: pluginSettingsScope ? (visible) => pluginSettingsScope.set('showShortTermStatus', visible) : null,
         setRetrievalStatus: pluginSettingsScope ? (visible) => pluginSettingsScope.set('showRetrievalStatus', visible) : null,
         setSidebarEntry: pluginSettingsScope ? setSidebarEntry : null,
-        onOpenDreamingSession: sessionId => {
+        onOpenDreamingSession: async (sessionId, archived) => {
           const navigation = ctx.get('uiWorkspace')
           if (typeof navigation?.openSession !== 'function') throw new Error('当前 DSH 未提供会话导航，请升级宿主后重试')
+          if (archived) {
+            if (typeof navigation.unarchiveSession !== 'function') throw new Error('当前 DSH 无法打开已归档会话')
+            await navigation.unarchiveSession(sessionId)
+          }
           return navigation.openSession(sessionId)
         },
       })

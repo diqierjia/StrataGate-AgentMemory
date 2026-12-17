@@ -4593,8 +4593,10 @@ window.__ModuleLoader__.load({
         setBusy(true); setError('')
         try {
           const response = await api('dreaming', { namespace, action: 'open-session', id: run.id }, { method: 'POST' })
+          if (response.available === false) { setError(response.reason); return }
           if (!response.sessionId || !onOpenDreamingSession) throw new Error('当前宿主无法打开 Dreaming 会话')
-          await onOpenDreamingSession(response.sessionId)
+          if (response.archived) await onOpenDreamingSession(response.sessionId, true)
+          else await onOpenDreamingSession(response.sessionId)
         } catch (reason) {
           const message = reason?.message || '无法打开会话，请稍后重试。'
           setError(/sessions\.retain:\s*unknown session\b/i.test(message) ? '该次整理的宿主会话记录已不在当前宿主列表中，已保存的记忆改动仍保留；可查看「改动记录」或开启新一轮整理。' : message)
@@ -8809,9 +8811,13 @@ window.__ModuleLoader__.load({
           setRetrievalStatus: pluginSettingsScope ? (visible) => pluginSettingsScope.set('showRetrievalStatus', visible) : null,
           setSidebarEntry: pluginSettingsScope ? setSidebarEntry : null,
         }),
-      }, (props) => h(FeedbackSettingsPage, { ...props, onOpenDreamingSession: async sessionId => {
+      }, (props) => h(FeedbackSettingsPage, { ...props, onOpenDreamingSession: async (sessionId, archived) => {
         const navigation = ctx.get('uiWorkspace')
         if (typeof navigation?.openSession !== 'function') throw new Error('当前 DSH 未提供会话导航，请升级宿主后重试')
+        if (archived) {
+          if (typeof navigation.unarchiveSession !== 'function') throw new Error('当前 DSH 无法打开已归档会话')
+          await navigation.unarchiveSession(sessionId)
+        }
         await navigation.openSession(sessionId)
         props.close?.()
       } })))
@@ -8828,9 +8834,13 @@ window.__ModuleLoader__.load({
         setShortTermStatus: pluginSettingsScope ? (visible) => pluginSettingsScope.set('showShortTermStatus', visible) : null,
         setRetrievalStatus: pluginSettingsScope ? (visible) => pluginSettingsScope.set('showRetrievalStatus', visible) : null,
         setSidebarEntry: pluginSettingsScope ? setSidebarEntry : null,
-        onOpenDreamingSession: sessionId => {
+        onOpenDreamingSession: async (sessionId, archived) => {
           const navigation = ctx.get('uiWorkspace')
           if (typeof navigation?.openSession !== 'function') throw new Error('当前 DSH 未提供会话导航，请升级宿主后重试')
+          if (archived) {
+            if (typeof navigation.unarchiveSession !== 'function') throw new Error('当前 DSH 无法打开已归档会话')
+            await navigation.unarchiveSession(sessionId)
+          }
           return navigation.openSession(sessionId)
         },
       })
