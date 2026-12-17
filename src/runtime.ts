@@ -6262,8 +6262,6 @@ function renderActivatedMemory(
       status: event.status,
       supersededBy: event.supersededBy,
       scope: event.scope,
-      happenedStart: event.temporal.happenedStart,
-      happenedEnd: event.temporal.happenedEnd,
       temporal: event.temporal,
     })
     const prefix = eventCount === 0 ? '\nEvents:\n- ' : '\n- '
