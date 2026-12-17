@@ -3960,6 +3960,7 @@ export class StrataGateRuntime {
     if (action === 'resume' && id) {
       const current = await this.dreamingRun(namespace, id)
       if (current.sessionId && this.dreamingHost?.isSessionArchived?.(current.sessionId) === true) {
+        await this.dreamingHost.open(namespace, current)
         await this.retryExternalImportWrite(namespace, memory => memory.dreaming({ kind: 'pause', id, pauseReason: 'archived', reason: '整理会话已归档，请先在侧栏取消归档再继续，或终止本轮。' }))
         return this.adminDreamingStatus(namespace)
       }

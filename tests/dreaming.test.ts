@@ -1742,19 +1742,22 @@ describe('directory Dreaming persistence and source-only tools', () => {
     expect((await f.memory.dreaming({ kind: 'finish-unit', ...claim(run) })).status).toBe('completed')
   })
 
-  it('can create an intended but not-yet-materialized session after an interrupted first startup', async () => {
+  it('pauses when an interrupted first startup left a bound but missing session', async () => {
     const f = await fixture()
     const runtime = runtimeFor(f.database, async () => { throw new Error('legacy') })
     const run = await f.memory.dreaming({ kind: 'start', owner: 'old-host' })
     await f.memory.dreaming({ kind: 'bind-session', ...claim(run), sessionId: `stratagate-dreaming:${run.id}` })
     await f.memory.dreaming({ kind: 'suspend', ...claim(run), reason: 'interrupted before native create' })
     let calls = 0
-    await nativeHost(runtime, f.directory, async function* () {
+    const ctx = await nativeHost(runtime, f.directory, async function* () {
       if (++calls === 1) yield* nativeCall('dreaming_finish', {})
       else { yield { type: 'text-delta', index: 0, text: '完成。' }; yield { type: 'finish', reason: { kind: 'stop' } } }
     })
+    const create = vi.spyOn(ctx.agents, 'create')
     await runtime.adminDreamingControl(f.namespace, 'resume', run.id)
-    await vi.waitFor(async () => expect(await runtime.adminDreamingStatus(f.namespace)).toMatchObject({ run: { status: 'completed', sessionId: `stratagate-dreaming:${run.id}` } }))
+    await vi.waitFor(async () => expect(await runtime.adminDreamingStatus(f.namespace)).toMatchObject({ run: { status: 'paused', sessionId: `stratagate-dreaming:${run.id}`, reason: expect.stringContaining('终止本轮后重新开始') } }))
+    expect(create).not.toHaveBeenCalled()
+    expect(calls).toBe(0)
   })
 
   it('reports missing host Agent capability as paused without falling back to an ordinary chat', async () => {

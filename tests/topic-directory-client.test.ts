@@ -320,6 +320,18 @@ describe('Dreaming directory controls', () => {
     }
   })
 
+  it.each(['sessions.retain: unknown session old', 'network failure'])('shows navigation failure inline: %s', async message => {
+    const run = { id: 'r', sessionId: 'old', status: 'completed', scope: 'memory', changes: { items: [] } }
+    const client = clientRenderer(false, async () => ({ ok: true, status: 200, json: async () => ({ sessionId: 'old' }) }))
+    const props = { namespace: 'test', initialRun: run, active: true, available: true, settings: true,
+      onOpenDreamingSession: async () => { throw new Error(message) } }
+    let tree = client.render(client.DreamingPanel, props)
+    await buttons(tree, '上次记录')[0]!.props.onClick()
+    tree = client.render(client.DreamingPanel, props)
+    expect(tree.text).toContain(message.startsWith('sessions.retain') ? '已保存的记忆改动仍保留' : message)
+    if (message.startsWith('sessions.retain')) expect(tree.text).not.toContain(message)
+  })
+
   it('disables resume and surfaces an inline archived notice when the paused Dreaming session is archived', async () => {
     const pausedArchived = {
       id: 'dream-arch',

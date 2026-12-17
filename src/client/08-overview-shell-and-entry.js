@@ -554,10 +554,10 @@
           setRetrievalStatus: pluginSettingsScope ? (visible) => pluginSettingsScope.set('showRetrievalStatus', visible) : null,
           setSidebarEntry: pluginSettingsScope ? setSidebarEntry : null,
         }),
-      }, (props) => h(FeedbackSettingsPage, { ...props, onOpenDreamingSession: sessionId => {
+      }, (props) => h(FeedbackSettingsPage, { ...props, onOpenDreamingSession: async sessionId => {
         const navigation = ctx.get('uiWorkspace')
         if (typeof navigation?.openSession !== 'function') throw new Error('当前 DSH 未提供会话导航，请升级宿主后重试')
-        navigation.openSession(sessionId)
+        await navigation.openSession(sessionId)
         props.close?.()
       } })))
       const memoryPanelInject = () => ({
@@ -576,7 +576,7 @@
         onOpenDreamingSession: sessionId => {
           const navigation = ctx.get('uiWorkspace')
           if (typeof navigation?.openSession !== 'function') throw new Error('当前 DSH 未提供会话导航，请升级宿主后重试')
-          navigation.openSession(sessionId)
+          return navigation.openSession(sessionId)
         },
       })
       try {
