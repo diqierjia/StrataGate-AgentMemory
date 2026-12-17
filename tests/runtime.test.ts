@@ -1258,6 +1258,7 @@ describe('DSH runtime ingestion', () => {
       const block = memory.listBlocks()[0]
       expect(block).toBeDefined()
 
+      const mentionedAt = '2026-08-23T09:00:00+08:00'
       const relevant = await memory.addEvent({
         title: 'Use pnpm',
         summary: 'The project package manager is pnpm.',
@@ -1265,6 +1266,7 @@ describe('DSH runtime ingestion', () => {
         sourceMessageIds: [block!.l5Raw[0]!.id],
         sourceBlockId: block!.id,
         temporal: {
+          mentionedAt,
           happenedStart: '2026-08-20T10:00:00+08:00',
           happenedEnd: '2026-08-20T11:00:00+08:00',
           status: 'ongoing',
@@ -1291,6 +1293,7 @@ describe('DSH runtime ingestion', () => {
       const pinned = await memory.addEvent({
         title: 'Pinned background',
         summary: 'This pinned fact has no lexical overlap.',
+        temporal: { mentionedAt, happenedStart: '2026-08-21T15:00:00+08:00' },
         sourceMessageIds: [block!.l5Raw[0]!.id],
         sourceBlockId: block!.id,
       })
@@ -1298,6 +1301,7 @@ describe('DSH runtime ingestion', () => {
       const safety = await memory.addEvent({
         title: 'Safety background',
         summary: 'This safety fact has no lexical overlap.',
+        temporal: { mentionedAt, precision: 'unknown', basis: 'unknown' },
         sourceMessageIds: [block!.l5Raw[0]!.id],
         sourceBlockId: block!.id,
         criticality: 'safety',
@@ -1323,8 +1327,18 @@ describe('DSH runtime ingestion', () => {
       expect(context).toContain(relevant.id)
       expect(context).toContain('"status":"active"')
       expect(context).toContain('"scope":"user"')
-      const relevantLine = context.split('\n').map((line) => line.startsWith('- ') ? line.slice(2) : '').find((line) => line.includes(`"id":"${relevant.id}"`))
-      expect(JSON.parse(relevantLine!)).toMatchObject({
+      const recalled = context.split('\n').filter(line => line.startsWith('- {"id":')).map(line => JSON.parse(line.slice(2)))
+      for (const event of [relevant, pinned, safety]) {
+        const item = recalled.find(entry => entry.id === event.id)
+        expect(item).not.toHaveProperty('happenedStart')
+        expect(item).not.toHaveProperty('happenedEnd')
+        expect(item.temporal).toEqual(event.temporal)
+        expect(item.temporal.mentionedAt).toBe(mentionedAt)
+      }
+      const unknown = recalled.find(entry => entry.id === safety.id)
+      expect(unknown.temporal).not.toHaveProperty('happenedStart')
+      expect(unknown.temporal).not.toHaveProperty('happenedEnd')
+      expect(recalled.find(entry => entry.id === relevant.id)).toMatchObject({
         id: relevant.id,
         status: 'active',
         scope: 'user',
