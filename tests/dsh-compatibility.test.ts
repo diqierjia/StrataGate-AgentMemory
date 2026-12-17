@@ -52,7 +52,7 @@ function versions(version: string): DshRuntimePackageVersions {
 describe('DSH runtime compatibility', () => {
   const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
 
-  it.each(['0.2.0-alpha.1', '0.2.0-alpha.99', '0.2.0-beta.3', '0.2.0-rc.1', '0.2.0-rc.2', '0.2.0-rc.99', '0.2.0', '0.2.0+build.1', '0.2.1-rc.1', '0.2.1', '0.2.2-beta.1', '0.2.2-rc.1', '0.2.99', '0.2.99+build.1', '0.3.0-rc.1'])('passes the real host installation check for DSH %s', (version) => {
+  it.each(['0.2.0-alpha.1', '0.2.0-alpha.99', '0.2.0-beta.3', '0.2.0-rc.1', '0.2.0-rc.2', '0.2.0-rc.99', '0.2.0', '0.2.0+build.1', '0.2.1-rc.1', '0.2.1', '0.2.2-beta.1', '0.2.2-rc.1', '0.2.99', '0.2.99+build.1', '0.3.0-rc.1', '0.3.0-rc.3'])('passes the real host installation check for DSH %s', (version) => {
     expect(evaluatePluginCompatibility(manifest, {}, version)).toBeUndefined()
   })
 

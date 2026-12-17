@@ -1,6 +1,6 @@
 {
   "name": "stratagate-dsh",
-  "version": "0.4.19",
+  "version": "0.4.20",
   "description": "Recent conversations stay vivid. Older ones fade into summaries, not oblivion. StrataGate gives DeepSeek Harness six-layer, time-decaying memory, while lasting events and relationships settle into a knowledge graph. Bring your memories from other AIs with you—no need to start over.",
   "type": "module",
   "main": "./dist/index.js",
@@ -128,14 +128,15 @@
       "dispose": "supported"
     },
     "compatibility": {
-      "currentVersion": "0.3.0-rc.1",
+      "currentVersion": "0.3.0-rc.3",
       "dshVersions": [
         "0.1.7-rc.1",
         "0.1.7-rc.2",
         "0.2.0-rc.1",
         "0.2.0-rc.2",
         "0.2.1-rc.5",
-        "0.2.2-rc.1"
+        "0.2.2-rc.1",
+        "0.3.0-rc.1"
       ]
     },
     "permissions": [
