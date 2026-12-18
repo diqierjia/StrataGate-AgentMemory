@@ -1155,6 +1155,45 @@ describe('StrataGate admin routes', () => {
     expect(adoptionNodes).toEqual([expect.objectContaining({ turn: 8, adoptionCount: 2, label: '采纳 ×2' })])
   })
 
+  it('preserves trajectory JSON order when formation, adoption and current turn coincide at zero', async () => {
+    const initial = structuredClone(snapshot)
+    initial.currentTurn = 0
+    initial.events[0]!.formedTurn = 0
+    initial.events[0]!.weight.lastAdoptedTurn = 0
+    initial.usageReceipts[0]!.audit!.turn = 0
+    initial.usageReceipts.push({ ...initial.usageReceipts[0]!, id: 'unrelated', eventIds: ['evt_2'] })
+    const result = await request('/api/stratagate/memories?namespace=initial&kind=events', 'GET', {
+      adminSnapshot: async () => initial,
+    } as unknown as StrataGateRuntime)
+    const creation = { turn: 0, weight: 1, kind: 'creation', label: '形成' }
+    const adoption = { turn: 0, weight: 1, kind: 'adoption', adoptionCount: 1, label: '采纳' }
+    const current = { turn: 0, weight: 1, kind: 'current', label: '当前' }
+    expect(JSON.stringify(result.body.items[0].weightTrajectory)).toBe(JSON.stringify({
+      scale: 'conversation_turn',
+      formedTurn: 0,
+      trajectoryStartTurn: 0,
+      formationTurnSource: 'formedTurn',
+      currentTurn: 0,
+      currentWeight: 1,
+      effectiveAdoptions: 1,
+      floorWeight: 0,
+      criticality: 'routine',
+      latestAdoptionTurn: 0,
+      turnsSinceLatestAdoption: 0,
+      lastRetrievedAt: null,
+      recordedAdoptionTurns: [0],
+      historyComplete: true,
+      adoptionHistoryComplete: true,
+      adoptionHistory: [{
+        receiptId: 'dsh:s1:tool:c1', createdAt: '2026-08-18T00:01:00.000Z', sessionId: 's1',
+        turn: 0, relativeTurn: 0, evidenceRefs: ['event:evt_1'],
+      }],
+      segments: [{ certainty: 'known', points: [creation, adoption] }, { certainty: 'known', points: [current] }],
+      points: [creation, adoption, current],
+      note: '采纳轮次来自真实使用回执。',
+    }))
+  })
+
   it('falls back from formedTurn to source Block, earliest adoption, then current-only', async () => {
     const sourceFallback = structuredClone(snapshot)
     delete sourceFallback.events[0]!.formedTurn
