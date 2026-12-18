@@ -214,6 +214,8 @@ export interface ResumePendingOptions {
   threadId?: string;
   /** Seal every complete tail, but do not start model-backed jobs. */
   deferDerivation?: boolean;
+  /** Stop before starting the next pending unit of work when the caller yields control. */
+  shouldYield?: () => boolean;
 }
 
 function defaultIdFactory(prefix: 'msg' | 'blk' | 'evt'): string {
@@ -1201,6 +1203,7 @@ export class StrataGate {
       try {
         return await this.completeGraphProjection(batch.jobId, await this.withDerivationLease('graph', batch.jobId, () => { batch.assertActive?.(); return this.graphProjector!(batch); }), batch.claimToken);
       } catch (error) {
+        if (error instanceof StorageConflictError) throw error;
         await this.failGraphProjection(batch.jobId, error, batch.claimToken);
         throw error;
       }
@@ -2402,10 +2405,11 @@ export class StrataGate {
     }
     const beforeReady = sealedBlock.processingStatus === 'ready';
     const extractedEvents = await this.processBlock(sealedBlock, { retryFailed: false });
-    const readyBlocks = !beforeReady && sealedBlock.processingStatus === 'ready' ? [sealedBlock] : [];
+    const currentBlock = this.blocks.find((candidate) => candidate.id === sealedBlock.id);
+    const readyBlocks = !beforeReady && currentBlock?.processingStatus === 'ready' ? [currentBlock] : [];
     const projectedElements = await this.projectEligibleElements() ?? [];
     await this.projectEligibleGraph();
-    return { sealedBlock, readyBlocks, extractedEvents, projectedElements };
+    return { sealedBlock: currentBlock ?? sealedBlock, readyBlocks, extractedEvents, projectedElements };
   }
 
   /**
@@ -2446,32 +2450,50 @@ export class StrataGate {
     const readyBlocks: MemoryBlock[] = [];
     const extractedEvents: EventCard[] = [];
     const projectedElements: ElementCard[] = [];
-    while (true) {
+    let yielded = false;
+    const shouldYield = () => {
+      if (!yielded && options.shouldYield?.() === true) yielded = true;
+      return yielded;
+    };
+    while (!shouldYield()) {
       const sealable = this.nextSealableThread();
       if (sealable === null) break;
       sealedBlocks.push(await this.sealOpenTail(sealable.threadId));
     }
-    if (options.deferDerivation === true) {
+    if (options.deferDerivation === true || shouldYield()) {
       return { sealedBlocks, readyBlocks, extractedEvents, projectedElements };
     }
     await this.prepareGraphWork();
+    if (shouldYield()) {
+      return { sealedBlocks, readyBlocks, extractedEvents, projectedElements };
+    }
     await this.recoverExpiredDerivations();
-    for (const block of this.blocks) {
-      if (options.threadId !== undefined && block.threadId !== options.threadId) continue;
-      if (block.processingStatus === 'ready') continue;
-      const extracted = await this.processBlock(block, { retryFailed: options.retryFailed === true });
+    const pendingBlockIds = this.blocks
+      .filter((block) => (options.threadId === undefined || block.threadId === options.threadId) && block.processingStatus !== 'ready')
+      .map((block) => block.id);
+    for (const blockId of pendingBlockIds) {
+      if (shouldYield()) {
+        return { sealedBlocks, readyBlocks, extractedEvents, projectedElements };
+      }
+      const block = this.blocks.find((candidate) => candidate.id === blockId);
+      if (!block || block.processingStatus === 'ready') continue;
+      const extracted = await this.processBlock(block, { retryFailed: options.retryFailed === true, shouldYield });
       extractedEvents.push(...extracted);
-      if (this.blocks.find((candidate) => candidate.id === block.id)?.processingStatus === 'ready') readyBlocks.push(block);
+      const ready = this.blocks.find((candidate) => candidate.id === blockId);
+      if (ready?.processingStatus === 'ready') readyBlocks.push(ready);
+      if (shouldYield()) {
+        return { sealedBlocks, readyBlocks, extractedEvents, projectedElements };
+      }
       projectedElements.push(...(await this.projectEligibleElements() ?? []));
     }
-    while (true) {
+    while (!shouldYield()) {
       const projected = await this.projectEligibleElements();
       if (projected === null) break;
       projectedElements.push(...projected);
     }
     // Historical graph rebuild is deliberately bounded: one persisted batch per
     // worker pass keeps startup responsive and avoids burst token consumption.
-    await this.projectEligibleGraph();
+    if (!shouldYield()) await this.projectEligibleGraph();
     return { sealedBlocks, readyBlocks, extractedEvents, projectedElements };
   }
 
@@ -5102,23 +5124,32 @@ export class StrataGate {
     });
   }
 
-  private async processBlock(block: MemoryBlock, options: { retryFailed: boolean }): Promise<EventCard[]> {
-    if (block.processingStatus === 'ready') return [];
-    const summary = this.summaryJobs.get(block.id);
+  private async processBlock(
+    block: MemoryBlock,
+    options: { retryFailed: boolean; shouldYield?: () => boolean },
+  ): Promise<EventCard[]> {
+    const blockId = block.id;
+    const findLiveBlock = () => this.blocks.find((candidate) => candidate.id === blockId);
+    let liveBlock = findLiveBlock();
+    if (!liveBlock || liveBlock.processingStatus === 'ready') return [];
+    const summary = this.summaryJobs.get(blockId);
     if (summary?.status === 'skipped') {
-      if (block.shouldExtract !== true) {
+      if (liveBlock.shouldExtract !== true) {
         await this.commitMutation(() => {
-          block.shouldExtract = true;
+          const currentBlock = findLiveBlock();
+          if (!currentBlock || currentBlock.processingStatus === 'ready') return;
+          currentBlock.shouldExtract = true;
         });
       }
     } else if (!summary || summary.status !== 'succeeded') {
       if (!this.isSessionMemoryEnabled()) {
         if (!this.jobCanRun(summary, options.retryFailed)) return [];
         await this.commitMutation(() => {
-          const current = this.summaryJobs.get(block.id);
-          if (!current || !this.jobCanRun(current, options.retryFailed)) return;
-          block.shouldExtract = true;
-          this.summaryJobs.set(block.id, {
+          const currentBlock = findLiveBlock();
+          const current = this.summaryJobs.get(blockId);
+          if (!currentBlock || currentBlock.processingStatus === 'ready' || !current || !this.jobCanRun(current, options.retryFailed)) return;
+          currentBlock.shouldExtract = true;
+          this.summaryJobs.set(blockId, {
             ...current,
             status: 'skipped',
             lastError: null,
@@ -5129,37 +5160,45 @@ export class StrataGate {
       } else {
         if (!this.summarizer || !this.jobCanRun(summary, options.retryFailed)) return [];
         const claimed = await this.commitMutation(() => {
-          const current = this.summaryJobs.get(block.id);
-          if (!current || !this.jobCanRun(current, options.retryFailed)) return false;
-          this.summaryJobs.set(block.id, {
+          const currentBlock = findLiveBlock();
+          const current = this.summaryJobs.get(blockId);
+          if (!currentBlock || currentBlock.processingStatus === 'ready' || !current || !this.jobCanRun(current, options.retryFailed)) return null;
+          const attempts = current.attempts + 1;
+          const updatedAt = toUtc8Iso(this.now());
+          this.summaryJobs.set(blockId, {
             ...current,
             status: 'running',
             dismissedAt: undefined,
-            attempts: current.attempts + 1,
+            attempts,
             lastError: null,
             nextRetryAt: null,
             leaseUntil: new Date(this.now().getTime() + DERIVATION_LEASE_MS).toISOString(),
-            updatedAt: toUtc8Iso(this.now()),
+            updatedAt,
           });
-          return true;
+          return { attempts, updatedAt };
         });
         if (!claimed) return [];
         try {
-          const generated = await this.withDerivationLease('summary', block.id, () => this.summarizer!(block.l5Raw));
+          const rawMessages = findLiveBlock()?.l5Raw ?? liveBlock.l5Raw;
+          const generated = await this.withDerivationLease('summary', blockId, () => this.summarizer!(rawMessages));
           if (!generated.l0Title.trim() || !generated.l1Summary.trim()
             || !Array.isArray(generated.l0Tags) || !Array.isArray(generated.l2Keypoints)
             || typeof generated.shouldExtract !== 'boolean') {
             throw new Error('Block summarizer returned invalid L0-L2 layers');
           }
           await this.commitMutation(() => {
-            block.l0Title = generated.l0Title;
-            block.l0Tags = [...generated.l0Tags];
-            block.l1Summary = generated.l1Summary;
-            block.l2Keypoints = [...generated.l2Keypoints];
-            block.shouldExtract = generated.shouldExtract;
-            const current = this.summaryJobs.get(block.id);
-            if (!current) throw new Error(`Missing summary job for block: ${block.id}`);
-            this.summaryJobs.set(block.id, {
+            const currentBlock = findLiveBlock();
+            const current = this.summaryJobs.get(blockId);
+            if (!currentBlock || !current || current.status !== 'running'
+              || current.attempts !== claimed.attempts || current.updatedAt !== claimed.updatedAt) {
+              throw new StorageConflictError(this.namespace ?? '', this.revision, this.revision);
+            }
+            currentBlock.l0Title = generated.l0Title;
+            currentBlock.l0Tags = [...generated.l0Tags];
+            currentBlock.l1Summary = generated.l1Summary;
+            currentBlock.l2Keypoints = [...generated.l2Keypoints];
+            currentBlock.shouldExtract = generated.shouldExtract;
+            this.summaryJobs.set(blockId, {
               ...current,
               status: 'succeeded',
               lastError: null,
@@ -5168,30 +5207,39 @@ export class StrataGate {
             });
           });
         } catch (error) {
-          await this.failSummary(block.id, error);
+          if (error instanceof StorageConflictError) throw error;
+          await this.failSummary(blockId, error, claimed);
           return [];
         }
       }
     }
-    if (block.shouldExtract === false) {
+    liveBlock = findLiveBlock();
+    if (!liveBlock || liveBlock.processingStatus === 'ready') return [];
+    if (liveBlock.shouldExtract === false) {
       await this.commitMutation(() => {
+        const currentBlock = findLiveBlock();
+        if (!currentBlock || currentBlock.processingStatus === 'ready' || currentBlock.shouldExtract !== false) return;
         const now = toUtc8Iso(this.now());
-        this.extractionJobs.set(block.id, {
-          blockId: block.id,
+        this.extractionJobs.set(blockId, {
+          blockId,
           status: 'skipped',
-          attempts: this.extractionJobs.get(block.id)?.attempts ?? 0,
+          attempts: this.extractionJobs.get(blockId)?.attempts ?? 0,
           lastError: null,
           nextRetryAt: null,
           updatedAt: now,
         });
-        this.markBlockReady(block);
+        this.markBlockReady(currentBlock);
       });
       return [];
     }
+    if (options.shouldYield?.() === true) return [];
     try {
-      const extracted = await this.extractEligibleBlock({ blockId: block.id, retryFailed: options.retryFailed });
+      const extracted = await this.extractEligibleBlock({ blockId, retryFailed: options.retryFailed });
       return extracted ?? [];
-    } catch {
+    } catch (error) {
+      // Storage conflicts mean this handle holds a stale revision and must abort
+      // so callers can reload or yield instead of re-attempting every pending block.
+      if (error instanceof StorageConflictError) throw error;
       // The job contains the full observable failure. A derived-task failure
       // must never roll back sealing or reject turn ingestion.
       return [];
@@ -5203,10 +5251,13 @@ export class StrataGate {
     return force || job.status !== 'failed' || (job.nextRetryAt !== null && Date.parse(job.nextRetryAt) <= this.now().getTime());
   }
 
-  private async failSummary(blockId: string, error: unknown): Promise<void> {
+  private async failSummary(blockId: string, error: unknown, claimed?: { attempts: number; updatedAt: string }): Promise<void> {
     await this.commitMutation(() => {
       const job = this.summaryJobs.get(blockId);
       if (!job) return;
+      if (claimed && (job.status !== 'running' || job.attempts !== claimed.attempts || job.updatedAt !== claimed.updatedAt)) {
+        throw new StorageConflictError(this.namespace ?? '', this.revision, this.revision);
+      }
       this.summaryJobs.set(blockId, {
         ...job,
         status: 'failed',
@@ -5241,37 +5292,48 @@ export class StrataGate {
 
   private async extractEligibleBlock(options: { blockId?: string; retryFailed?: boolean } = {}): Promise<EventCard[] | null> {
     if (!this.extractor) return null;
-    const target = this.blocks.find((block) => {
+    const initialTarget = this.blocks.find((block) => {
       if (block.processingStatus === 'ready' || block.shouldExtract !== true) return false;
       if (options.blockId !== undefined && block.id !== options.blockId) return false;
       const job = this.extractionJobs.get(block.id);
       return job === undefined || this.jobCanRun(job, options.retryFailed === true);
     });
-    if (!target) return null;
-    const threadBlocks = this.threadBlocks(target.threadId);
-    const targetIndex = threadBlocks.indexOf(target);
-    const next = threadBlocks.slice(targetIndex + 1).find((block) => block.l2Keypoints !== undefined) ?? null;
-    const existing = this.extractionJobs.get(target.id);
-    await this.commitMutation(() => {
-      const currentStatus = this.extractionJobs.get(target.id)?.status;
-      if (currentStatus !== undefined && currentStatus !== 'failed') {
-        throw new Error(`Extraction block ${target.id} is already ${currentStatus}`);
+    if (!initialTarget) return null;
+    const blockId = initialTarget.id;
+    const findLiveBlock = () => this.blocks.find((candidate) => candidate.id === blockId);
+    const claimed = await this.commitMutation(() => {
+      const currentBlock = findLiveBlock();
+      if (!currentBlock || currentBlock.processingStatus === 'ready' || currentBlock.shouldExtract !== true) {
+        return null;
       }
-      this.extractionJobs.set(target.id, {
-        blockId: target.id,
+      const current = this.extractionJobs.get(blockId);
+      if (current !== undefined && !this.jobCanRun(current, options.retryFailed === true)) {
+        return null;
+      }
+      const attempts = (current?.attempts ?? 0) + 1;
+      const updatedAt = toUtc8Iso(this.now());
+      this.extractionJobs.set(blockId, {
+        blockId,
         status: 'running',
-        attempts: (existing?.attempts ?? 0) + 1,
+        attempts,
         lastError: null,
         nextRetryAt: null,
         leaseUntil: new Date(this.now().getTime() + DERIVATION_LEASE_MS).toISOString(),
-        updatedAt: toUtc8Iso(this.now()),
+        updatedAt,
       });
+      return { attempts, updatedAt };
     });
+    if (!claimed) return null;
+    const target = findLiveBlock();
+    if (!target) throw new StorageConflictError(this.namespace ?? '', this.revision, this.revision);
+    const threadBlocks = this.threadBlocks(target.threadId);
+    const targetIndex = threadBlocks.indexOf(target);
+    const next = threadBlocks.slice(targetIndex + 1).find((block) => block.l2Keypoints !== undefined) ?? null;
 
     let result: Awaited<ReturnType<EventExtractor>>;
     let allowedTimelineEventIds: ReadonlySet<string> = new Set();
     try {
-      this.hydrateBlock(target.id);
+      this.hydrateBlock(blockId);
       const query = [target.l0Title, target.l1Summary, ...(target.l2Keypoints ?? [])]
         .filter(Boolean).join(' ')
         || target.l3Condensed.slice(0, 600)
@@ -5296,7 +5358,7 @@ export class StrataGate {
       // Capture permissions before calling any integration/custom extractor.
       // Its mutable context must not broaden the historical relationship scope.
       allowedTimelineEventIds = new Set(timelineEvents.keys());
-      result = await this.withDerivationLease('extraction', target.id, () => this.extractor!({
+      result = await this.withDerivationLease('extraction', blockId, () => this.extractor!({
         previous: threadBlocks.slice(0, targetIndex).reverse().find((block) => block.l2Keypoints !== undefined) ?? null,
         target,
         next,
@@ -5307,10 +5369,14 @@ export class StrataGate {
         })),
       }));
     } catch (error) {
+      if (error instanceof StorageConflictError) throw error;
       await this.commitMutation(() => {
-        const job = this.extractionJobs.get(target.id);
+        const job = this.extractionJobs.get(blockId);
         if (!job) return;
-        this.extractionJobs.set(target.id, {
+        if (job.status !== 'running' || job.attempts !== claimed.attempts || job.updatedAt !== claimed.updatedAt) {
+          throw new StorageConflictError(this.namespace ?? '', this.revision, this.revision);
+        }
+        this.extractionJobs.set(blockId, {
           ...job,
           status: 'failed',
           lastError: errorMessage(error),
@@ -5324,9 +5390,12 @@ export class StrataGate {
     if (result.shouldExtract && result.events.length === 0) {
       const reason = `Extractor requested extraction but returned no valid events${result.reason.trim() ? `: ${result.reason.trim()}` : '.'}`;
       await this.commitMutation(() => {
-        const job = this.extractionJobs.get(target.id);
+        const job = this.extractionJobs.get(blockId);
         if (!job) return;
-        this.extractionJobs.set(target.id, {
+        if (job.status !== 'running' || job.attempts !== claimed.attempts || job.updatedAt !== claimed.updatedAt) {
+          throw new StorageConflictError(this.namespace ?? '', this.revision, this.revision);
+        }
+        this.extractionJobs.set(blockId, {
           ...job,
           status: 'failed',
           lastError: reason,
@@ -5339,7 +5408,7 @@ export class StrataGate {
 
     const duplicateReviews = new Map<EventCardInput, { id: string; fingerprint: string; action: 'KEEP_LEFT' | 'KEEP_RIGHT'; draft: EventMergeDraft }>();
     if (this.eventDuplicateDecider && result.shouldExtract) {
-      await this.withDerivationLease('extraction', target.id, async () => {
+      await this.withDerivationLease('extraction', blockId, async () => {
         const reviewedCandidateKeys = new Set<string>();
         for (const candidate of result.events) {
           const key = JSON.stringify(candidate);
@@ -5352,10 +5421,11 @@ export class StrataGate {
           const match = matches[0]?.event;
           if (!match) continue;
           const existing = structuredClone(match);
+          const liveRaw = findLiveBlock()?.l5Raw ?? target.l5Raw;
           const input = structuredClone({ left: { card: existing, messages: existing.sourceMessageIds.flatMap((id) => {
             const message = this.rawMessageLookup.get(id)?.message ?? this.openTail.find((item) => item.id === id);
             return message ? [message] : [];
-          }) }, right: { card: candidate, messages: target.l5Raw } });
+          }) }, right: { card: candidate, messages: liveRaw } });
           // Preserve all facts when evidence exceeds the bounded adjudication input.
           if (JSON.stringify(input).length > 16_000) continue;
           try {
@@ -5371,6 +5441,12 @@ export class StrataGate {
     }
 
     return this.commitMutation(() => {
+      const currentBlock = findLiveBlock();
+      const job = this.extractionJobs.get(blockId);
+      if (!currentBlock || currentBlock.processingStatus === 'ready' || !job || job.status !== 'running'
+        || job.attempts !== claimed.attempts || job.updatedAt !== claimed.updatedAt) {
+        throw new StorageConflictError(this.namespace ?? '', this.revision, this.revision);
+      }
       // A timeline Event can be forgotten/archived while the model is running.
       // Never let its later output revive or re-link that excluded memory.
       const allowedIds = new Set([...allowedTimelineEventIds].filter((id) => {
@@ -5380,11 +5456,11 @@ export class StrataGate {
       const extracted: EventCard[] = [];
       const seenCandidates = new Set<string>();
       for (const event of result.shouldExtract ? result.events : []) {
-        const candidate = { ...event, sourceBlockId: target.id,
+        const candidate = { ...event, sourceBlockId: blockId,
           ...(event.temporal ? { temporal: restrictExtractionRelations(event.temporal, allowedIds) } : {}) };
         if ((!candidate.quotes || candidate.quotes.length === 0) && candidate.sourceMessageIds.length > 0) {
           const sourceIds = new Set(candidate.sourceMessageIds);
-          const sourceMessages = target.l5Raw.filter((message) => sourceIds.has(message.id));
+          const sourceMessages = currentBlock.l5Raw.filter((message) => sourceIds.has(message.id));
           const quote = findBestVerbatimQuote(`${candidate.title} ${candidate.summary}`, sourceMessages);
           if (quote) {
             candidate.quotes = [quote];
@@ -5410,7 +5486,7 @@ export class StrataGate {
         // A valid KEEP_RIGHT explicitly selects the new source; an exact match cannot override it.
         // Without that decision, re-check both pools and earlier cards in this output at commit.
         if (validReview?.action !== 'KEEP_RIGHT'
-          && this.listAllEvents().some((current) => current.status === 'active' && current.sourceBlockId === target.id && isExactEventDuplicate(candidate, current))) continue;
+          && this.listAllEvents().some((current) => current.status === 'active' && current.sourceBlockId === blockId && isExactEventDuplicate(candidate, current))) continue;
         const added = this.addEventInMemory(candidate);
         extracted.push(added);
         if (validReview?.action === 'KEEP_RIGHT') {
@@ -5426,16 +5502,14 @@ export class StrataGate {
         this.queueElementProjection(ids);
         this.queueGraphProjection(ids, 1_000);
       }
-      const job = this.extractionJobs.get(target.id);
-      if (!job) throw new Error(`Missing extraction job for block: ${target.id}`);
-      this.extractionJobs.set(target.id, {
+      this.extractionJobs.set(blockId, {
         ...job,
         status: result.shouldExtract ? 'succeeded' : 'skipped',
         lastError: null,
         nextRetryAt: null,
         updatedAt: toUtc8Iso(this.now()),
       });
-      this.markBlockReady(target);
+      this.markBlockReady(currentBlock);
       return extracted;
     });
   }
@@ -5448,6 +5522,7 @@ export class StrataGate {
       const result = await this.elementProjector(batch);
       return await this.completeElementProjection(batch.jobId, result);
     } catch (error) {
+      if (error instanceof StorageConflictError) throw error;
       await this.failElementProjection(batch.jobId, error);
       throw error;
     }
@@ -5460,6 +5535,7 @@ export class StrataGate {
     try {
       return await this.completeGraphProjection(batch.jobId, await this.withDerivationLease('graph', batch.jobId, () => { batch.assertActive?.(); return this.graphProjector!(batch); }), batch.claimToken);
     } catch (error) {
+      if (error instanceof StorageConflictError) throw error;
       await this.failGraphProjection(batch.jobId, error, batch.claimToken);
       return null;
     }
