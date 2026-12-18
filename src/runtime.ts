@@ -81,6 +81,7 @@ import type { ResolvedConfig } from './config.js'
 import { EmbeddingBridge } from './embedding.js'
 import { renderBlocks, TurnFolder, type FoldedTurn } from './fold.js'
 import { dshMessageSource, dshReplaceSurfaceOp, isStrataGateMessageSource } from './dsh-compatibility.js'
+import { isMemoryUpdate, memoryUpdateOrigin } from './memory-prompt-updates.js'
 import { DshModelBridge } from './llm.js'
 import {
   DshMetadataStore,
@@ -5599,7 +5600,8 @@ function sealedSurfaceSeqs(session: Session, endTurn: number, block: MemoryBlock
           if (!replaceableBlockEvent(current, block.id)) return false
           if ((current?.type === 'assistant/message' || current?.type === 'tool/result')
             && !surfaceEventBelongsToTurn(session, current, open!.turn)) return false
-          if (seq > open!.start && seq < event.seq) return true
+          const originalSeq = current ? memoryUpdateOrigin(session, current) : seq
+          if (originalSeq > open!.start && originalSeq < event.seq) return true
           return (current?.type === 'tool/result' || current?.type === 'assistant/message')
             && surfaceEventBelongsToTurn(session, current, open!.turn)
             && current.surfaceOp !== 'append'
@@ -5645,7 +5647,7 @@ function sealedSurfaceSeqs(session: Session, endTurn: number, block: MemoryBlock
 function isEphemeralHostContextEvent(event: SessionEvent | undefined): boolean {
   if (event?.type !== 'user/message') return false
   const kind: string = event.data.source.kind
-  return kind === 'runtime-context' || kind === 'time-context'
+  return kind === 'runtime-context' || kind === 'time-context' || isMemoryUpdate(event)
 }
 
 function replaceableBlockEvent(event: SessionEvent | undefined, blockId: string): boolean {
@@ -5669,10 +5671,14 @@ function sourceTurnsForBlock(session: Session, block: MemoryBlock): Set<number> 
   if (stableTurns.length > 0) return new Set(stableTurns)
   const sourceTimes = new Set(block.l5Raw.filter((message) => message.role === 'user')
     .map((message) => Date.parse(message.createdAt)))
-  return new Set(session.snapshotEvents()
+  const matching = session.snapshotEvents()
     .filter((event): event is Extract<SessionEvent, { type: 'turn/end' }> => event.type === 'turn/end'
       && sourceTimes.has(event.time))
-    .map((event) => event.data.turn))
+  // An update can be retired after its original turn. In that case a shared
+  // legacy timestamp cannot safely establish the range that owns it.
+  if (new Set(matching.map(event => event.time)).size !== matching.length
+    && session.surface.nodes.some(seq => isMemoryUpdate(session.eventAt(seq)))) return new Set()
+  return new Set(matching.map(event => event.data.turn))
 }
 
 function sourceTurnNumbersForBlock(block: MemoryBlock): number[] {
@@ -5728,7 +5734,7 @@ function safeBlockSurfaceRange(session: Session, block: MemoryBlock, seqs: reado
       return eventTurns.size > 0 && [...eventTurns].every(turn => sourceTurns.has(turn))
     }
     if (event?.type === 'user/message' && (event.data.source.kind === 'user' || isEphemeralHostContextEvent(event))) {
-      return sourceTurns.has(turnAtSurfaceSeq(session, seq) ?? -1)
+      return sourceTurns.has(turnAtSurfaceSeq(session, memoryUpdateOrigin(session, event)) ?? -1)
     }
     return false
   })
@@ -5859,7 +5865,7 @@ function originalCheckpointSourceTokens(session: Session, seq: SessionSeq): numb
     const event = session.eventAt(sourceSeq)
     if (!event) return null
     if (event.type === 'user/message'
-      && isStrataGateMessageSource(event.data.source)) {
+      && isStrataGateMessageSource(event.data.source) && !isMemoryUpdate(event)) {
       const sources = event.sourceEventSeqs
       if (!sources?.length) {
         if (blockSurfaceMessage(event)?.kind === 'tail-marker') {

@@ -14,6 +14,8 @@ import {
 import { DshModelBridge } from './llm.js'
 import { dropLegacyAgentMemoriesTable } from './metadata.js'
 import { StrataGateRuntime, estimateTokens } from './runtime.js'
+import { MemoryPromptUpdates } from './memory-prompt-updates.js'
+import { renderPersistentProfile, type PersistentProfile } from '@diqier/stratagate'
 import { DshDreamingSessions } from './dreaming-session.js'
 import { registerMemoryTools } from './tools.js'
 import { observeModelStream } from './diagnostics.js'
@@ -208,6 +210,16 @@ export async function apply(ctx: Context, config: StrataGateConfig): Promise<() 
     runtime.noteClaimedUserMessage(agent.session, message.content)
   })
   if (AGENT_FEEDBACK_ENABLED) ctx.systemPrompt.section({ name: 'tool:stratagate-feedback', order: 114, text: FEEDBACK_PROTOCOL })
+  const updates = new MemoryPromptUpdates()
+  ctx.on('agent/pre-step', async ({ agent, signal, messages, step }, next) => {
+    const decision = await next()
+    if (decision.kind !== 'enter' || signal.aborted) return decision
+    if (!decision.messages.length && (step === 1 || messages.length)) return decision
+    const update = updates.admit(agent.session, signal)
+    if (update?.message) return { ...decision, messages: [...decision.messages, update.message] }
+    if (update?.reset) return { ...decision, startsRequestSeries: true }
+    return decision
+  })
   ctx.on('system-prompt/assemble', async (_assembly, context, next) => {
     const assembled = await next()
     if (context.agent?.session && runtime.isDreamingSession(context.agent.session)) return assembled
@@ -228,18 +240,20 @@ export async function apply(ctx: Context, config: StrataGateConfig): Promise<() 
       const contexts = addedContexts.length > 0 ? [...assembled.contexts, ...protectedContexts.entries] : assembled.contexts
       return variables ? { ...assembled, sections, contexts, variables } : { ...assembled, sections, contexts }
     }
-    // Keep session-stable background (profile, directory, daily notes) in system
-    // prompt sections so per-turn auto-memory changes never cause DSH to re-append
-    // them into every turn's <system-reminder>.
+    let profile: PersistentProfile
+    let profileText: string
     try {
-      const profile = runtime.renderProfileContext()
-      if (profile) addedSections.push({ name: 'stratagate:persistent-profile', text: profile })
+      profile = runtime.getPersistentProfile()
+      profileText = renderPersistentProfile(profile) ?? ''
     } catch (error) {
       ctx.logger.warn(`stratagate-memory profile context failed: ${renderError(error)}`)
       throw error
     }
     const session = context.agent?.session
-    if (!session) return finalize()
+    if (!session) {
+      if (profileText) addedSections.push({ name: 'stratagate:persistent-profile', text: profileText })
+      return finalize()
+    }
     // Open/cache Memory through Auto Context first so cold directory navigation
     // reuses the active space.
     let autoMemory: { name: string; text: string } | undefined
@@ -250,15 +264,20 @@ export async function apply(ctx: Context, config: StrataGateConfig): Promise<() 
       ctx.logger.warn(`stratagate-memory auto-context failed: ${renderError(error)}`)
       runtime.notePluginError(session, error, 'autoContext')
     }
+    let directory = ''
     try {
-      const directory = await runtime.buildMemoryDirectory(session)
-      if (directory) addedSections.push({ name: 'stratagate:memory-directory', text: directory })
+      directory = await runtime.buildMemoryDirectory(session)
     } catch (error) {
       ctx.logger.warn(`stratagate-memory directory failed: ${renderError(error)}`)
       runtime.notePluginError(session, error, 'directory')
     }
-    const dailyNotes = await runtime.buildDailyContext(session)
-    if (dailyNotes) addedSections.push({ name: 'stratagate:daily-notes', text: dailyNotes })
+    const daily = await runtime.buildDailyContext(session)
+    const snapshot = { scope: JSON.stringify([runtime.namespaceFor(session), session.header.cwd]), profile, profileText, directory, daily }
+    const base = context.signal && typeof session.surface?.contentGeneration === 'number'
+      ? updates.prepare(session, context.signal, snapshot) : snapshot
+    if (base.profileText) addedSections.push({ name: 'stratagate:persistent-profile', text: base.profileText })
+    if (base.directory) addedSections.push({ name: 'stratagate:memory-directory', text: base.directory })
+    if (base.daily) addedSections.push({ name: 'stratagate:daily-notes', text: base.daily })
     if (autoMemory) addedContexts.push(autoMemory)
     const toolSchemas = dshToolSchemas(ctx.tools, context.agent).filter(({ name }) => name.startsWith('memory_') || name === 'feedback_prepare' || name === 'stratagate_diagnostics')
     runtime.trackDiagnosticSession(String(session.id), runtime.namespaceFor(session), estimateTokens(JSON.stringify({
