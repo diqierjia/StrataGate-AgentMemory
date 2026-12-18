@@ -16,7 +16,7 @@ import { SqliteStorage } from '@diqier/stratagate/sqlite'
 import { describe, expect, it, vi, type MockInstance } from 'vitest'
 import * as plugin from '../src/index.js'
 import { AGENT_FEEDBACK_ENABLED, registerMemoryTools } from '../src/tools.js'
-import { PROFILE_FIELDS } from '../packages/core/src/profile.js'
+import { emptyProfile, PROFILE_FIELDS } from '../packages/core/src/profile.js'
 import { StrataGateRuntime } from '../src/runtime.js'
 
 describe('DSH plugin composition', () => {
@@ -29,7 +29,7 @@ describe('DSH plugin composition', () => {
     const directory = await mkdtemp(join(tmpdir(), 'stratagate-preset-'))
     const ctx = new Context()
     const on = vi.spyOn(ctx, 'on')
-    const profile = vi.spyOn(StrataGateRuntime.prototype, 'renderProfileContext').mockReturnValue('profile')
+    const profile = vi.spyOn(StrataGateRuntime.prototype, 'getPersistentProfile').mockReturnValue({ ...emptyProfile(), userPreferredName: 'profile' })
     const auto = vi.spyOn(StrataGateRuntime.prototype, 'buildAutoContext').mockResolvedValue('auto')
     const directoryBuilder = vi.spyOn(StrataGateRuntime.prototype, 'buildMemoryDirectory').mockResolvedValue('directory')
     const daily = vi.spyOn(StrataGateRuntime.prototype, 'buildDailyContext').mockResolvedValue('daily')
