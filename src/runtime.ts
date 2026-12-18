@@ -9,7 +9,6 @@ import { DatabaseSync } from 'node:sqlite'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createUserMessage, type ContentBlock } from '@deepseek-ai/dsh-llm'
 import { openNativePath } from '@deepseek-ai/dsh-native-command'
-import { validateArgs } from '@deepseek-ai/dsh-tools'
 import type { Session, SessionEvent, SessionSeq } from '@deepseek-ai/dsh-session'
 import {
   DERIVATION_MAX_ATTEMPTS,
@@ -58,7 +57,6 @@ import {
   type BlockLevel,
   type RawMessage,
   type RawSearchHit,
-  type RetrievalAssessment,
   type RetrievalAssessmentInput,
   type SearchOptions,
   type SuccessfulModelResponse,
@@ -79,6 +77,7 @@ import type {
 } from '@diqier/stratagate'
 import type { ResolvedConfig } from './config.js'
 import { EmbeddingBridge } from './embedding.js'
+import { EvidenceBatches, type BatchEvidence, type EvidenceTarget } from './retrieval/evidence-batches.js'
 import { renderBlocks, TurnFolder, type FoldedTurn } from './fold.js'
 import { dshMessageSource, dshReplaceSurfaceOp, isStrataGateMessageSource } from './dsh-compatibility.js'
 import { isMemoryUpdate, memoryUpdateOrigin } from './memory-prompt-updates.js'
@@ -151,22 +150,6 @@ function graphProjectionCanRun(
   )
 }
 
-interface EvidenceTarget {
-  eventIds: string[]
-  elementIds: string[]
-  citation: Omit<MemoryCitation, 'batchId'>
-  namespace?: string
-  workspace?: string
-}
-
-interface RetrievalBatch {
-  id: string
-  sequence: number
-  refs: Map<string, EvidenceTarget>
-  status: 'unresolved' | 'recorded' | 'abandoned'
-  assessment?: RetrievalAssessment
-}
-
 export type BlockQueryScope = 'session' | 'namespace'
 type SearchScope = 'all' | 'current' | 'namespace' | 'session'
 interface WorkspaceFilter { scope?: SearchScope | undefined; workspace?: string | undefined }
@@ -202,13 +185,6 @@ export interface AdminSnapshotEntry {
   namespace: string
   revision: number
   snapshot: StrataGateSnapshot
-}
-
-interface RecordRefIssue {
-  inputIndex: number
-  ref: string
-  reason: 'invalid_ref' | 'not_in_batch' | 'not_adopted'
-  detail: string
 }
 
 export interface FeedbackDraftInput {
@@ -492,8 +468,7 @@ export class StrataGateRuntime {
   private profileTotalMaxLength = PROFILE_TOTAL_MAX_LENGTH
   private readonly folder = new TurnFolder()
   private readonly spaces = new Map<string, Promise<StrataGate>>()
-  private readonly batches = new Map<string, Map<string, RetrievalBatch>>()
-  private readonly latestBatchIds = new Map<string, string>()
+  private readonly evidenceBatches = new EvidenceBatches()
   private readonly workspaceNames = new Map<string, string>()
   private readonly migrationTimers = new Map<string, ReturnType<typeof setTimeout>>()
   private readonly migrationRuns = new Map<string, Promise<void>>()
@@ -543,7 +518,6 @@ export class StrataGateRuntime {
   private readonly disposeWorkChanged: () => void
   private readonly disposeDreamingSettingsChanged: () => void
   private settingsTail: Promise<void> = Promise.resolve()
-  private batchSequence = 0
   private closed = false
   private blockTurnSize: number
   private blockDecayLambda: number
@@ -1617,26 +1591,14 @@ export class StrataGateRuntime {
   }
 
   async assess(session: Session, input: RetrievalAssessmentInput, batchId?: string) {
-    const batch = this.requireBatch(session, batchId, 'memory_evidence assess')
-    if (batch.status !== 'unresolved') {
-      throw new Error(this.batchError(
-        session,
-        batch,
-        `Batch ${batch.id} was already recorded and cannot be assessed again.`,
-      ))
-    }
-    const memory = await this.space(session)
-    const assessment = memory.assessRetrieval(input, new Set(batch.refs.keys()))
-    this.diagnostics.record({ namespace: this.namespaceFor(session), stage: 'retrieval' }, { assessments: 1,
-      sufficient: assessment.verdict === 'sufficient' ? 1 : 0, partial: assessment.verdict === 'partial' ? 1 : 0,
-      wrong: assessment.verdict === 'wrong' ? 1 : 0 })
-    batch.assessment = assessment
-    return {
-      batchId: batch.id,
-      batchStatus: batch.status,
-      latestBatchId: this.latestBatchIds.get(String(session.id)),
-      ...assessment,
-    }
+    return this.evidenceBatches.assess(String(session.id), batchId, async refs => {
+      const memory = await this.space(session)
+      const assessment = memory.assessRetrieval(input, refs)
+      this.diagnostics.record({ namespace: this.namespaceFor(session), stage: 'retrieval' }, { assessments: 1,
+        sufficient: assessment.verdict === 'sufficient' ? 1 : 0, partial: assessment.verdict === 'partial' ? 1 : 0,
+        wrong: assessment.verdict === 'wrong' ? 1 : 0 })
+      return assessment
+    })
   }
 
   async recordUse(
@@ -1645,69 +1607,20 @@ export class StrataGateRuntime {
     evidenceRefs: readonly string[],
     batchId?: string,
   ): Promise<unknown> {
+    return this.evidenceBatches.close(String(session.id), batchId, evidenceRefs, (batch, selected, duplicates, committed) =>
+      this.writeUsageReceipts(session, receiptId, batch, selected, duplicates, committed))
+  }
+
+  private async writeUsageReceipts(
+    session: Session,
+    receiptId: string,
+    batch: Readonly<BatchEvidence>,
+    selectedRefs: string[],
+    duplicateEvidenceRefs: string[],
+    committedNamespaces: Set<string>,
+  ) {
     const key = String(session.id)
-    const batch = this.requireBatch(session, batchId, 'memory_evidence close')
-    if (batch.status !== 'unresolved') {
-      throw new Error(this.batchError(
-        session,
-        batch,
-        `Batch ${batch.id} was already recorded and has no pending usage receipt.`,
-      ))
-    }
-    const selectedRefInputs: Array<{ inputIndex: number; ref: string }> = []
-    const duplicateEvidenceRefs: string[] = []
-    const issues: RecordRefIssue[] = []
-    const seen = new Set<string>()
-    for (const [inputIndex, value] of evidenceRefs.entries()) {
-      const ref = value.trim()
-      if (!ref) {
-        issues.push({
-          inputIndex,
-          ref,
-          reason: 'invalid_ref',
-          detail: 'Evidence refs must be non-empty strings returned by the selected retrieval batch.',
-        })
-        continue
-      }
-      if (seen.has(ref)) {
-        duplicateEvidenceRefs.push(ref)
-        continue
-      }
-      seen.add(ref)
-      selectedRefInputs.push({ inputIndex, ref })
-    }
-    const selectedRefs = selectedRefInputs.map(({ ref }) => ref)
-
     const assessment = batch.assessment
-    const assessedRefs = new Set(assessment?.verdict === 'sufficient' ? assessment.evidenceRefs : [])
-    for (const { inputIndex, ref } of selectedRefInputs) {
-      if (!batch.refs.has(ref)) {
-        issues.push({
-          inputIndex,
-          ref,
-          reason: 'not_in_batch',
-          detail: `This ref was not returned by batch ${batch.id}.`,
-        })
-      } else if (!assessedRefs.has(ref)) {
-        issues.push({
-          inputIndex,
-          ref,
-          reason: 'not_adopted',
-          detail: assessment?.verdict === 'sufficient'
-            ? `This ref was not adopted by the sufficient assessment for batch ${batch.id}.`
-            : `Batch ${batch.id} has no sufficient assessment that adopts this ref.`,
-        })
-      }
-    }
-    if (issues.length > 0) {
-      throw new Error(this.batchError(
-        session,
-        batch,
-        'memory_evidence rejected invalid evidence refs.',
-        issues,
-      ))
-    }
-
     const eventIds = new Set<string>()
     const elementIds = new Set<string>()
     const citations: MemoryCitation[] = []
@@ -1738,6 +1651,7 @@ export class StrataGateRuntime {
     const namespace = this.namespaceFor(session)
     if (!byNamespace.size) byNamespace.set(namespace, { eventIds: new Set(), elementIds: new Set(), citations: [], refs: [] })
     for (const [source, group] of byNamespace) {
+      if (committedNamespaces.has(source)) continue
       const opened = source === namespace ? { memory: await this.space(session), owned: false } : await this.openAdminMemory(source)
       try {
         await opened.memory.recordMemoryUse({
@@ -1759,15 +1673,12 @@ export class StrataGateRuntime {
             }),
           },
         })
+        committedNamespaces.add(source)
       } finally {
         if (opened.owned) await opened.memory.close()
       }
     }
-    batch.status = 'recorded'
     return {
-      batchId: batch.id,
-      batchStatus: batch.status,
-      recorded: true,
       namespace,
       retrievalSequence: batch.sequence,
       retrievedCount: batch.refs.size,
@@ -1783,41 +1694,23 @@ export class StrataGateRuntime {
       eventIds: [...eventIds],
       elementIds: [...elementIds],
       citations,
-      unresolvedBatchIds: this.unresolvedBatchIds(session),
     }
   }
 
   needsRecordUse(session: Session): boolean {
-    return this.unresolvedBatchIds(session).length > 0
+    return this.pendingBatchIds(session).length > 0
   }
 
   pendingBatchIds(session: Session): string[] {
-    return this.unresolvedBatchIds(session)
+    return this.evidenceBatches.pendingIds(String(session.id))
   }
 
-  pendingBatches(session: Session): Array<{ batchId: string; evidenceRefs: string[]; assessment: { sufficiency: string; adoptedRefs: string[] } | null }> {
-    return [...(this.batches.get(String(session.id))?.values() ?? [])]
-      .filter(batch => batch.status === 'unresolved')
-      .map(batch => ({ batchId: batch.id, evidenceRefs: [...batch.refs.keys()], assessment: batch.assessment
-        ? { sufficiency: batch.assessment.verdict, adoptedRefs: [...batch.assessment.evidenceRefs] } : null }))
+  pendingBatches(session: Session) {
+    return this.evidenceBatches.pendingBatches(String(session.id))
   }
 
   abandonPendingBatches(session: Session): string[] {
-    const key = String(session.id)
-    const batches = this.batches.get(key)
-    const abandoned: string[] = []
-    for (const batch of batches?.values() ?? []) {
-      if (batch.status === 'unresolved') {
-        batch.status = 'abandoned'
-        abandoned.push(batch.id)
-      }
-    }
-    if (abandoned.includes(this.latestBatchIds.get(key) ?? '')) {
-      const latest = [...(batches?.values() ?? [])].reverse().find(batch => batch.status !== 'abandoned')
-      if (latest) this.latestBatchIds.set(key, latest.id)
-      else this.latestBatchIds.delete(key)
-    }
-    return abandoned
+    return this.evidenceBatches.abandonPending(String(session.id))
   }
 
   async flush(): Promise<void> {
@@ -3075,13 +2968,8 @@ export class StrataGateRuntime {
     }
     if (matches.length <= 1) return matches[0] ?? this.namespaceFor(session)
     if (!writable) {
-      const key = String(session.id)
-      const latest = this.latestBatchIds.get(key)
-      const batch = latest ? this.batches.get(key)?.get(latest) : undefined
-      const sources = new Set([...batch?.refs.values() ?? []]
-        .filter(target => target.citation.id === id && target.citation.detailKind === detailKind && target.namespace && matches.includes(target.namespace))
-        .map(target => target.namespace!))
-      if (sources.size === 1) return [...sources][0]!
+      const source = this.evidenceBatches.latestSource(String(session.id), id, detailKind, matches)
+      if (source) return source
     }
     throw new Error(`Ambiguous ID ${id}; specify workspace: ${matches.map(n => `${this.workspaceLabel(n)} (${n})`).join(', ')}`)
   }
@@ -5363,82 +5251,17 @@ export class StrataGateRuntime {
     results: unknown,
     metadata: Record<string, unknown> = {},
   ): unknown {
-    const sequence = this.batchSequence + 1
-    const id = `batch_${sequence}`
     const refs = new Map(evidence.map(({ ref, target }) => {
       const namespace = target.namespace ?? this.namespaceFor(session)
       const workspace = target.workspace ?? this.adminWorkspaceName(namespace) ?? namespace
       return [ref, { ...target, namespace, workspace, citation: { ...target.citation, namespace, workspace } }]
     }))
-    const output = { batchId: id, evidenceRefs: [...refs.keys()], results, ...metadata }
-    // Inspect the original value with DSH's JSON schema rule before publishing
-    // evidence state. Stringification would silently remove undefined fields.
-    if (validateArgs({ retrieval: { type: 'json', required: true } }, { retrieval: output }).length) {
-      throw new TypeError('StrataGate retrieval output is not lossless JSON')
-    }
-    this.batchSequence = sequence
-    const key = String(session.id)
-    let sessionBatches = this.batches.get(key)
-    if (!sessionBatches) {
-      sessionBatches = new Map()
-      this.batches.set(key, sessionBatches)
-    }
-    sessionBatches.set(id, { id, sequence, refs, status: 'unresolved' })
-    this.latestBatchIds.set(key, id)
+    const output = this.evidenceBatches.publish(String(session.id), refs, results, metadata)
     this.diagnostics.record({ namespace: this.namespaceFor(session), stage: 'retrieval' }, {
       batches: 1, emptyBatches: evidence.length === 0 ? 1 : 0, returnedRefs: refs.size,
       resultTokensEstimate: estimateTokens(JSON.stringify(output)),
     })
     return output
-  }
-
-  private requireBatch(session: Session, batchId: string | undefined, operation: string): RetrievalBatch {
-    const key = String(session.id)
-    const selectedId = batchId?.trim() || this.latestBatchIds.get(key)
-    const sessionBatches = this.batches.get(key)
-    const batch = selectedId ? sessionBatches?.get(selectedId) : undefined
-    if (batch?.status === 'abandoned') throw new Error(`${operation}: Batch ${batch.id} was abandoned and cannot be used.`)
-    if (batch) return batch
-    const availableBatchIds = [...(sessionBatches?.values() ?? [])].filter(batch => batch.status !== 'abandoned').map(batch => batch.id)
-    const unresolvedBatchIds = this.unresolvedBatchIds(session)
-    const requested = batchId?.trim()
-      ? `Unknown retrieval batch: ${batchId.trim()}.`
-      : 'No StrataGate retrieval batch exists for this session.'
-    throw new Error([
-      `${operation} could not select a retrieval batch. ${requested}`,
-      `Latest batch: ${this.latestBatchIds.get(key) ?? 'none'}.`,
-      `Unresolved batches: ${JSON.stringify(unresolvedBatchIds)}.`,
-      `Available batches: ${JSON.stringify(availableBatchIds)}.`,
-    ].join(' '))
-  }
-
-  private unresolvedBatchIds(session: Session): string[] {
-    const sessionBatches = this.batches.get(String(session.id))
-    if (!sessionBatches) return []
-    return [...sessionBatches.values()]
-      .filter(({ status }) => status === 'unresolved')
-      .map(({ id }) => id)
-  }
-
-  private batchError(
-    session: Session,
-    batch: RetrievalBatch,
-    summary: string,
-    invalidEvidenceRefs: readonly RecordRefIssue[] = [],
-  ): string {
-    const key = String(session.id)
-    const assessmentStatus = batch.assessment?.verdict ?? 'not_assessed'
-    const latestBatch = this.latestBatchIds.get(key)
-    const latestState = latestBatch ? this.batches.get(key)?.get(latestBatch) : undefined
-    return [
-      summary,
-      `Invalid evidence refs: ${JSON.stringify(invalidEvidenceRefs)}.`,
-      `Requested batch: ${batch.id} (status=${batch.status}, assessment=${assessmentStatus}).`,
-      `Latest batch: ${latestBatch ?? 'none'}${latestState ? ` (status=${latestState.status}, assessment=${latestState.assessment?.verdict ?? 'not_assessed'})` : ''}.`,
-      `Unresolved batches: ${JSON.stringify(this.unresolvedBatchIds(session))}.`,
-      `Available refs for ${batch.id}: ${JSON.stringify([...batch.refs.keys()])}.`,
-      `Adopted refs for ${batch.id}: ${JSON.stringify(batch.assessment?.evidenceRefs ?? [])}.`,
-    ].join(' ')
   }
 }
 

@@ -32,7 +32,8 @@ function isCompleteAnswer(data: Extract<SessionEvent, { type: 'assistant/message
 const FINAL_ANSWER_INSTRUCTION = 'Resume the original real user request in this turn, not the plugin instructions. All omitted memory receipts have now been handled. Now produce the complete final user-facing answer as the last assistant text. If you already gave the answer before the receipts, restate it in full, preserving its supported facts, conclusions, and requested deliverables; do not merely refer to the earlier answer. Use only evidence actually adopted for that answer. Do not perform new retrieval or other tool work. Do not report batch closure, evidence-use bookkeeping, unresolvedBatchIds, or other StrataGate internal status; these are not the user\'s answer.'
 
 /** Recover within the existing turn; never synthesize assistant log events. */
-export function installRetrievalFinalization(ctx: Context, runtime: StrataGateRuntime): void {
+export function installRetrievalFinalization(ctx: Context, runtime: Pick<StrataGateRuntime,
+  'abandonPendingBatches' | 'pendingBatchIds' | 'pendingBatches' | 'needsRecordUse'>): void {
   const recoveries = new WeakMap<Session, Recovery>()
   const degrade = (session: Session, recovery: Recovery, reason: string) => {
     const phase = recovery.phase
