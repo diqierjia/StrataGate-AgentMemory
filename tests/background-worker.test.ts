@@ -337,4 +337,176 @@ describe('Issue #128 indexed background discovery', () => {
       expect(loads).not.toHaveBeenCalled()
     } finally { await runtime.close() }
   })
+
+  it('yields an owned background handle when a live session opens the namespace and finishes remaining work on the shared space', async () => {
+    const database = await databasePath()
+    const session = { id: 'live-session', header: { cwd: 'C:\\yield-owned' }, snapshotEvents: () => [] } as unknown as Session
+    const errors = vi.fn()
+    let releaseFirst!: () => void
+    let extractionCalls = 0
+    const extractor = vi.fn(async () => {
+      extractionCalls += 1
+      if (extractionCalls === 1) await new Promise<void>((resolve) => { releaseFirst = resolve })
+      return { shouldExtract: false, reason: 'none', events: [] }
+    })
+    const runtime = runtimeFor(database, {
+      run: async (_session: Session, operation: () => Promise<unknown>) => operation(),
+      summarizer: async () => ({ ...(await summary()), shouldExtract: true }),
+      extractor,
+    }, errors)
+    const internal = runtime as unknown as {
+      backgroundWorkerTimer: ReturnType<typeof setTimeout> | undefined
+      space(value: Session): Promise<StrataGate>
+    }
+    clearTimeout(internal.backgroundWorkerTimer); internal.backgroundWorkerTimer = undefined
+    vi.spyOn(runtime as unknown as Worker, 'scheduleBackgroundWorker').mockImplementation(() => {})
+    const namespace = runtime.namespaceFor(session)
+    const seed = await StrataGate.open({
+      database, namespace, blockTurnSize: 1,
+      summarizer: async () => ({ ...(await summary()), shouldExtract: true }),
+    })
+    for (let index = 0; index < 4; index++) {
+      await seed.appendTurn({ user: `earlier ${index}`, assistant: 'stored', threadId: 'earlier' })
+    }
+    await seed.close()
+
+    try {
+      const firstPoll = poll(runtime)
+      await vi.waitFor(() => expect(extractor).toHaveBeenCalledTimes(1))
+
+      // Live session opens the namespace while the owned background pass is in flight.
+      const live = await internal.space(session)
+      releaseFirst()
+      await firstPoll
+
+      expect(errors).not.toHaveBeenCalled()
+      expect(extractor).toHaveBeenCalledTimes(1)
+      expect(live.listBlocks().filter((block) => block.processingStatus === 'ready')).toHaveLength(1)
+
+      // The next poll reuses the live space instead of opening another handle.
+      const opens = vi.spyOn(StrataGate, 'open')
+      await poll(runtime)
+      expect(opens).not.toHaveBeenCalled()
+      expect(errors).not.toHaveBeenCalled()
+      expect(extractor).toHaveBeenCalledTimes(4)
+      expect(live.listBlocks().every((block) => block.processingStatus === 'ready')).toBe(true)
+    } finally { await runtime.close() }
+  })
+
+  it('aborts an owned background pass cleanly on StorageConflictError when a live session commits concurrently', async () => {
+    const database = await databasePath()
+    const session = { id: 'live-writer', header: { cwd: 'C:\\conflict-owned' }, snapshotEvents: () => [] } as unknown as Session
+    const errors = vi.fn()
+    let releaseFirst!: () => void
+    let extractionCalls = 0
+    const extractor = vi.fn(async () => {
+      extractionCalls += 1
+      if (extractionCalls === 1) await new Promise<void>((resolve) => { releaseFirst = resolve })
+      return { shouldExtract: false, reason: 'none', events: [] }
+    })
+    const runtime = runtimeFor(database, {
+      run: async (_session: Session, operation: () => Promise<unknown>) => operation(),
+      summarizer: async () => ({ ...(await summary()), shouldExtract: true }),
+      extractor,
+    }, errors)
+    const internal = runtime as unknown as {
+      backgroundWorkerTimer: ReturnType<typeof setTimeout> | undefined
+      space(value: Session): Promise<StrataGate>
+    }
+    clearTimeout(internal.backgroundWorkerTimer); internal.backgroundWorkerTimer = undefined
+    vi.spyOn(runtime as unknown as Worker, 'scheduleBackgroundWorker').mockImplementation(() => {})
+    const namespace = runtime.namespaceFor(session)
+    const seed = await StrataGate.open({
+      database, namespace, blockTurnSize: 1,
+      summarizer: async () => ({ ...(await summary()), shouldExtract: true }),
+    })
+    for (let index = 0; index < 4; index++) {
+      await seed.appendTurn({ user: `backlog ${index}`, assistant: 'stored', threadId: 'earlier' })
+    }
+    await seed.close()
+
+    try {
+      const firstPoll = poll(runtime)
+      await vi.waitFor(() => expect(extractor).toHaveBeenCalledTimes(1))
+
+      // Live session opens and advances revision while block #1 extraction is running.
+      const live = await internal.space(session)
+      await live.appendTurn({ user: 'live message', assistant: 'stored', threadId: 'live-writer' }, { deferDerivation: true })
+
+      const saveChanges = vi.spyOn(SqliteStorage.prototype, 'saveChanges')
+      releaseFirst()
+      await firstPoll
+
+      // Conflict aborts on the single failed commit; remaining blocks are untouched by the stale handle.
+      expect(saveChanges).toHaveBeenCalledTimes(1)
+      expect(extractor).toHaveBeenCalledTimes(1)
+      expect(errors).not.toHaveBeenCalled()
+
+      // Subsequent poll runs on the shared live space without conflicts and completes remaining blocks.
+      const opens = vi.spyOn(StrataGate, 'open')
+      await poll(runtime)
+      expect(opens).not.toHaveBeenCalled()
+      expect(errors).not.toHaveBeenCalled()
+      expect(live.listBlocks().filter((block) => block.processingStatus === 'ready')).toHaveLength(4)
+    } finally { await runtime.close() }
+  })
+
+  it('reloads a shared live space on external StorageConflictError during background polling', async () => {
+    const database = await databasePath()
+    const session = { id: 'shared-space', header: { cwd: 'C:\\conflict-shared' }, snapshotEvents: () => [] } as unknown as Session
+    const errors = vi.fn()
+    let releaseFirst!: () => void
+    let extractionCalls = 0
+    const extractor = vi.fn(async () => {
+      extractionCalls += 1
+      if (extractionCalls === 1) await new Promise<void>((resolve) => { releaseFirst = resolve })
+      return { shouldExtract: false, reason: 'none', events: [] }
+    })
+    const runtime = runtimeFor(database, {
+      run: async (_session: Session, operation: () => Promise<unknown>) => operation(),
+      summarizer: async () => ({ ...(await summary()), shouldExtract: true }),
+      extractor,
+    }, errors)
+    const internal = runtime as unknown as {
+      backgroundWorkerTimer: ReturnType<typeof setTimeout> | undefined
+      space(value: Session): Promise<StrataGate>
+    }
+    clearTimeout(internal.backgroundWorkerTimer); internal.backgroundWorkerTimer = undefined
+    vi.spyOn(runtime as unknown as Worker, 'scheduleBackgroundWorker').mockImplementation(() => {})
+    const namespace = runtime.namespaceFor(session)
+    const seed = await StrataGate.open({
+      database, namespace, blockTurnSize: 1,
+      summarizer: async () => ({ ...(await summary()), shouldExtract: true }),
+    })
+    for (let index = 0; index < 3; index++) {
+      await seed.appendTurn({ user: `queued ${index}`, assistant: 'stored', threadId: 'earlier' })
+    }
+    await seed.close()
+
+    const external = await StrataGate.open({ database, namespace, blockTurnSize: 1 })
+    try {
+      const live = await internal.space(session)
+      const firstPoll = poll(runtime)
+      await vi.waitFor(() => expect(extractor).toHaveBeenCalledTimes(1))
+
+      // External connection commits while block #1 extraction is in flight on the shared space.
+      await external.reloadFromStorage()
+      await external.appendTurn({ user: 'external write', assistant: 'stored', threadId: 'external' }, { deferDerivation: true })
+
+      const save = vi.spyOn(SqliteStorage.prototype, 'save')
+      const reload = vi.spyOn(live, 'reloadFromStorage')
+      releaseFirst()
+      await firstPoll
+
+      expect(save).toHaveBeenCalledTimes(1)
+      expect(reload).toHaveBeenCalledTimes(1)
+      expect(extractor).toHaveBeenCalledTimes(1)
+      expect(errors).not.toHaveBeenCalled()
+      expect(live.storageRevision).toBe(external.storageRevision)
+
+      await poll(runtime)
+      expect(errors).not.toHaveBeenCalled()
+      expect(live.listBlocks().filter((block) => block.processingStatus === 'ready')).toHaveLength(3)
+    } finally { await external.close(); await runtime.close() }
+  })
 })

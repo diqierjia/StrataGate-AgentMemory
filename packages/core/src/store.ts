@@ -214,6 +214,8 @@ export interface ResumePendingOptions {
   threadId?: string;
   /** Seal every complete tail, but do not start model-backed jobs. */
   deferDerivation?: boolean;
+  /** Stop before starting the next pending unit of work when the caller yields control. */
+  shouldYield?: () => boolean;
 }
 
 function defaultIdFactory(prefix: 'msg' | 'blk' | 'evt'): string {
@@ -1201,6 +1203,7 @@ export class StrataGate {
       try {
         return await this.completeGraphProjection(batch.jobId, await this.withDerivationLease('graph', batch.jobId, () => { batch.assertActive?.(); return this.graphProjector!(batch); }), batch.claimToken);
       } catch (error) {
+        if (error instanceof StorageConflictError) throw error;
         await this.failGraphProjection(batch.jobId, error, batch.claimToken);
         throw error;
       }
@@ -2446,32 +2449,35 @@ export class StrataGate {
     const readyBlocks: MemoryBlock[] = [];
     const extractedEvents: EventCard[] = [];
     const projectedElements: ElementCard[] = [];
-    while (true) {
+    const shouldYield = () => options.shouldYield?.() === true;
+    while (!shouldYield()) {
       const sealable = this.nextSealableThread();
       if (sealable === null) break;
       sealedBlocks.push(await this.sealOpenTail(sealable.threadId));
     }
-    if (options.deferDerivation === true) {
+    if (options.deferDerivation === true || shouldYield()) {
       return { sealedBlocks, readyBlocks, extractedEvents, projectedElements };
     }
     await this.prepareGraphWork();
     await this.recoverExpiredDerivations();
     for (const block of this.blocks) {
+      if (shouldYield()) break;
       if (options.threadId !== undefined && block.threadId !== options.threadId) continue;
       if (block.processingStatus === 'ready') continue;
       const extracted = await this.processBlock(block, { retryFailed: options.retryFailed === true });
       extractedEvents.push(...extracted);
       if (this.blocks.find((candidate) => candidate.id === block.id)?.processingStatus === 'ready') readyBlocks.push(block);
+      if (shouldYield()) break;
       projectedElements.push(...(await this.projectEligibleElements() ?? []));
     }
-    while (true) {
+    while (!shouldYield()) {
       const projected = await this.projectEligibleElements();
       if (projected === null) break;
       projectedElements.push(...projected);
     }
     // Historical graph rebuild is deliberately bounded: one persisted batch per
     // worker pass keeps startup responsive and avoids burst token consumption.
-    await this.projectEligibleGraph();
+    if (!shouldYield()) await this.projectEligibleGraph();
     return { sealedBlocks, readyBlocks, extractedEvents, projectedElements };
   }
 
@@ -5168,6 +5174,7 @@ export class StrataGate {
             });
           });
         } catch (error) {
+          if (error instanceof StorageConflictError) throw error;
           await this.failSummary(block.id, error);
           return [];
         }
@@ -5191,7 +5198,10 @@ export class StrataGate {
     try {
       const extracted = await this.extractEligibleBlock({ blockId: block.id, retryFailed: options.retryFailed });
       return extracted ?? [];
-    } catch {
+    } catch (error) {
+      // Storage conflicts mean this handle holds a stale revision and must abort
+      // so callers can reload or yield instead of re-attempting every pending block.
+      if (error instanceof StorageConflictError) throw error;
       // The job contains the full observable failure. A derived-task failure
       // must never roll back sealing or reject turn ingestion.
       return [];
@@ -5307,6 +5317,7 @@ export class StrataGate {
         })),
       }));
     } catch (error) {
+      if (error instanceof StorageConflictError) throw error;
       await this.commitMutation(() => {
         const job = this.extractionJobs.get(target.id);
         if (!job) return;
@@ -5448,6 +5459,7 @@ export class StrataGate {
       const result = await this.elementProjector(batch);
       return await this.completeElementProjection(batch.jobId, result);
     } catch (error) {
+      if (error instanceof StorageConflictError) throw error;
       await this.failElementProjection(batch.jobId, error);
       throw error;
     }
@@ -5460,6 +5472,7 @@ export class StrataGate {
     try {
       return await this.completeGraphProjection(batch.jobId, await this.withDerivationLease('graph', batch.jobId, () => { batch.assertActive?.(); return this.graphProjector!(batch); }), batch.claimToken);
     } catch (error) {
+      if (error instanceof StorageConflictError) throw error;
       await this.failGraphProjection(batch.jobId, error, batch.claimToken);
       return null;
     }

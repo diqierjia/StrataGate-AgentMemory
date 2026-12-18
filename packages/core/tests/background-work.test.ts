@@ -759,4 +759,100 @@ describe('rebuildable SQLite background schedule', () => {
       } finally { await reopened.close(); }
     } finally { await memory.close(); await storage.close(); }
   });
+
+  it('aborts resumePendingWork on the first StorageConflictError instead of spinning through remaining pending extraction blocks', async () => {
+    const database = await filename();
+    const namespace = 'extraction-conflict-abort';
+    const seed = await StrataGate.open({
+      database, namespace, blockTurnSize: 1,
+      summarizer: async () => ({ ...(await summary()), shouldExtract: true }),
+    });
+    for (let index = 0; index < 5; index++) {
+      await seed.appendTurn({ user: `pending extraction ${index}`, assistant: 'stored' });
+    }
+    expect(seed.listBlocks().every((block) => block.processingStatus === 'pending' && block.shouldExtract === true)).toBe(true);
+    await seed.close();
+
+    const extractor = vi.fn(async () => ({ shouldExtract: false, reason: 'none', events: [] }));
+    const worker = await StrataGate.open({
+      database, namespace, blockTurnSize: 1,
+      summarizer: async () => ({ ...(await summary()), shouldExtract: true }),
+      extractor,
+    });
+    const peer = await StrataGate.open({ database, namespace, blockTurnSize: 1 });
+    try {
+      // Advance the durable revision from another connection while worker holds the older snapshot.
+      await peer.appendTurn({ user: 'concurrent turn', assistant: 'stored' }, { deferDerivation: true });
+
+      const save = vi.spyOn(SqliteStorage.prototype, 'save');
+      await expect(worker.resumePendingWork()).rejects.toBeInstanceOf(StorageConflictError);
+      expect(save).toHaveBeenCalledTimes(1);
+      expect(extractor).not.toHaveBeenCalled();
+
+      await worker.reloadFromStorage();
+      await worker.resumePendingWork();
+      expect(worker.listBlocks().every((block) => block.processingStatus === 'ready')).toBe(true);
+    } finally { await peer.close(); await worker.close(); }
+  });
+
+  it.each(['summary', 'extraction'] as const)('propagates %s StorageConflictError without a doomed failure write or processing later blocks', async (kind) => {
+    const database = await filename();
+    const namespace = `in-flight-conflict:${kind}`;
+    const seed = await StrataGate.open({
+      database, namespace, blockTurnSize: 1,
+      summarizer: async () => ({ ...(await summary()), shouldExtract: true }),
+    });
+    for (let index = 0; index < 3; index++) {
+      await seed.appendTurn({ user: `task ${index}`, assistant: 'stored' }, { deferDerivation: kind === 'summary' });
+    }
+    await seed.close();
+
+    let finish!: (value: never) => void;
+    const model = vi.fn(() => new Promise<never>((resolve) => { finish = resolve; }));
+    const worker = await StrataGate.open({
+      database, namespace, blockTurnSize: 1,
+      summarizer: kind === 'summary' ? model : async () => ({ ...(await summary()), shouldExtract: true }),
+      ...(kind === 'extraction' ? { extractor: model } : {}),
+    });
+    const peer = await StrataGate.open({ database, namespace, blockTurnSize: 1 });
+    try {
+      const running = worker.resumePendingWork();
+      await vi.waitFor(() => expect(model).toHaveBeenCalledTimes(1));
+
+      // Reload peer so it observes the claimed job, then commit an unrelated turn to bump revision.
+      await peer.reloadFromStorage();
+      await peer.appendTurn({ user: 'concurrent turn', assistant: 'stored' }, { deferDerivation: true });
+
+      const save = vi.spyOn(SqliteStorage.prototype, 'save');
+      finish((kind === 'summary' ? { ...(await summary()), shouldExtract: false } : { shouldExtract: false, reason: 'none', events: [] }) as never);
+      await expect(running).rejects.toBeInstanceOf(StorageConflictError);
+      // Only the single conflicted completion commit is attempted; no secondary
+      // failSummary/failExtraction commit and no claim on blocks 2 or 3.
+      expect(save).toHaveBeenCalledTimes(1);
+      expect(model).toHaveBeenCalledTimes(1);
+    } finally { await peer.close(); await worker.close(); }
+  });
+
+  it('stops resumePendingWork before the next pending block when shouldYield returns true', async () => {
+    const database = await filename();
+    const namespace = 'resume-should-yield';
+    const seed = await StrataGate.open({ database, namespace, blockTurnSize: 1 });
+    for (let index = 0; index < 3; index++) {
+      await seed.appendTurn({ user: `block ${index}`, assistant: 'stored' }, { deferDerivation: true });
+    }
+    await seed.close();
+
+    let calls = 0;
+    const worker = await StrataGate.open({
+      database, namespace, blockTurnSize: 1,
+      summarizer: async () => { calls += 1; return summary(); },
+    });
+    try {
+      const resumed = await worker.resumePendingWork({ shouldYield: () => calls >= 1 });
+      expect(calls).toBe(1);
+      expect(resumed.readyBlocks).toHaveLength(1);
+      expect(worker.listBlocks().filter((block) => block.processingStatus === 'pending')).toHaveLength(2);
+      expect(worker.listSummaryJobs().filter((job) => job.status === 'pending' && job.attempts === 0)).toHaveLength(2);
+    } finally { await worker.close(); }
+  });
 });
