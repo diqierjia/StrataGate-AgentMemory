@@ -2232,7 +2232,7 @@ describe('DSH runtime ingestion', () => {
     }
   })
 
-  it('records adopted evidence in its source namespace', async () => {
+  it.each(['normal', 'same ID', 'new ID'])('records adopted evidence once in its source namespace (%s)', async mode => {
     const directory = await mkdtemp(join(tmpdir(), 'stratagate-source-batch-'))
     const runtime = new StrataGateRuntime({
       database: join(directory, 'memory.db'), namespaceMode: 'project', namespacePrefix: 'dsh',
@@ -2261,11 +2261,28 @@ describe('DSH runtime ingestion', () => {
           citation: { kind: 'event', id: event.id, title: event.title, evidenceRef: ref, detailKind: 'eventId' } } }
       }), [])
       await runtime.assess(session, { verdict: 'sufficient', evidence_refs: batch.evidenceRefs, fit: 'Both sources', missing: '', next_strategy: 'answer' }, batch.batchId)
-      const receipt = await runtime.recordUse(session, 'cross-source', batch.evidenceRefs, batch.batchId) as { citations: Array<{ namespace: string }> }
+      if (mode !== 'normal') {
+        const db = new DatabaseSync(join(directory, 'memory.db'))
+        try {
+          db.exec(`CREATE TRIGGER fail_second BEFORE INSERT ON usage_receipts
+            WHEN (SELECT count(*) FROM usage_receipts) = 1
+            BEGIN SELECT RAISE(ABORT, 'second write failed'); END`)
+          await expect(runtime.recordUse(session, 'cross-source', batch.evidenceRefs, batch.batchId))
+            .rejects.toThrow('second write failed')
+          expect(runtime.pendingBatchIds(session)).toEqual([batch.batchId])
+          expect(db.prepare('SELECT namespace FROM usage_receipts').all()).toEqual([{ namespace: namespaces[0] }])
+          db.exec('DROP TRIGGER fail_second')
+        } finally {
+          db.close()
+        }
+      }
+      const callId = mode === 'new ID' ? 'cross-source-retry' : 'cross-source'
+      const receipt = await runtime.recordUse(session, callId, batch.evidenceRefs, batch.batchId) as { citations: Array<{ namespace: string }> }
+      expect(runtime.pendingBatchIds(session)).toEqual([])
       expect(receipt.citations.map(c => c.namespace)).toEqual(namespaces)
       for (const [index, namespace] of namespaces.entries()) {
         const snapshot = await runtime.adminSnapshot(namespace)
-        expect(snapshot?.usageReceipts).toContainEqual(expect.objectContaining({ eventIds: [events[index]!.id] }))
+        expect(snapshot?.usageReceipts).toEqual([expect.objectContaining({ eventIds: [events[index]!.id] })])
         expect(snapshot?.events.find(event => event.id === events[index]!.id)?.weight.mentionCount)
           .toBe((before[index]?.events.find(event => event.id === events[index]!.id)?.weight.mentionCount ?? 0) + 1)
       }

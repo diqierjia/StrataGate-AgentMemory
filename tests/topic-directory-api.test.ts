@@ -12,6 +12,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { ResolvedConfig } from '../src/config.js'
 import type { DshModelBridge } from '../src/llm.js'
 import { StrataGateRuntime } from '../src/runtime.js'
+import { EvidenceBatches } from '../src/retrieval/evidence-batches.js'
 import { handleAdminRequest, type WebResponse } from '../src/web.js'
 import { memoryTopicSectionKey } from '../src/topics.js'
 
@@ -970,6 +971,7 @@ describe('read-only Topic Directory admin data', () => {
     } satisfies ResolvedConfig, {
       onAdaptersUpdated: () => () => {}, isReady: () => false, topicProjector: modelCall,
     } as unknown as DshModelBridge)
+    const publish = vi.spyOn(EvidenceBatches.prototype, 'publish')
     try {
       const before = await runtime.adminSnapshot(namespace)
       for (const path of ['topics', 'dashboard', 'topic-events&topicId=pending', 'sources&eventId=legacy-event']) {
@@ -981,10 +983,9 @@ describe('read-only Topic Directory admin data', () => {
       }
       expect(await runtime.adminSnapshot(namespace)).toEqual(before)
       expect(modelCall).not.toHaveBeenCalled()
-      const internals = runtime as unknown as { spaces: Map<string, unknown>; batches: Map<string, unknown>; latestBatchIds: Map<string, unknown> }
+      const internals = runtime as unknown as { spaces: Map<string, unknown> }
       expect(internals.spaces.size).toBe(0)
-      expect(internals.batches.size).toBe(0)
-      expect(internals.latestBatchIds.size).toBe(0)
+      expect(publish).not.toHaveBeenCalled()
       expect((await readFile(database)).equals(beforeBytes)).toBe(true)
       const reader = new DatabaseSync(database, { readOnly: true })
       try {
@@ -992,6 +993,7 @@ describe('read-only Topic Directory admin data', () => {
       }
       finally { reader.close() }
     } finally {
+      publish.mockRestore()
       await runtime.close()
       await rm(directory, { recursive: true, force: true })
     }
