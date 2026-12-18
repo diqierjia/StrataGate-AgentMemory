@@ -220,7 +220,7 @@
         h('button', { type: 'button', 'aria-label': '增加' + label, disabled: disabled || !Number.isFinite(current) || current >= max, onClick: () => bump(1) }, '+'))
     }
 
-    function MoreHome({ setView, selected, workspaceTitles, overview = {}, graphSettings, refresh, namespace, dataDirectory, updateSettings, savingSettings, usePluginSettings, setSessionMemoryEnabled, setStrataGateStatus, setShortTermStatus, setRetrievalStatus, setSidebarEntry, setDailyEnabled, setDailyTimeZone, setDailyInjectionDays }) {
+    function MoreHome({ setView, selected, workspaceTitles, overview = {}, graphSettings, refresh, namespace, dataDirectory, updateSettings, savingSettings, usePluginSettings, setSessionMemoryEnabled, setStrataGateStatus, setShortTermStatus, setRetrievalStatus, setSidebarEntry, setDailyEnabled, setDailyScope, setDailyTimeZone, setDailyInjectionDays, setDefaultSearchScope }) {
       const pluginSettings = usePluginSettings ? usePluginSettings((state) => state) : null
       const settingsWritable = pluginSettings?.writable === true
       const sessionMemoryEnabled = pluginSettings?.value?.sessionMemoryEnabled !== undefined
@@ -298,6 +298,20 @@
         setSavingKey('dailyTimeZone'); setSettingError({ key: '', text: '' })
         try { if (!await setDailyTimeZone(next)) setSettingError({ key: 'dailyTimeZone', text: '时区未保存，请重试。' }) }
         catch (reason) { setSettingError({ key: 'dailyTimeZone', text: '时区保存失败：' + String(reason?.message || reason) }) }
+        finally { setSavingKey('') }
+      }
+      const changeDailyScope = async (next) => {
+        if (!setDailyScope) return
+        setSavingKey('dailyScope'); setSettingError({ key: '', text: '' })
+        try { if (!await setDailyScope(next)) setSettingError({ key: 'dailyScope', text: '笔记范围未保存，请重试。' }) }
+        catch (reason) { setSettingError({ key: 'dailyScope', text: '笔记范围保存失败：' + String(reason?.message || reason) }) }
+        finally { setSavingKey('') }
+      }
+      const changeDefaultSearchScope = async (next) => {
+        if (!setDefaultSearchScope) return
+        setSavingKey('defaultSearchScope'); setSettingError({ key: '', text: '' })
+        try { if (!await setDefaultSearchScope(next)) setSettingError({ key: 'defaultSearchScope', text: '默认检索范围未保存，请重试。' }) }
+        catch (reason) { setSettingError({ key: 'defaultSearchScope', text: '默认检索范围保存失败：' + String(reason?.message || reason) }) }
         finally { setSavingKey('') }
       }
       const copyWorkspace = async () => {
@@ -390,12 +404,30 @@
       }
       const localTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone
       const dailyTimeZone = pluginSettings?.value?.dailyNotesTimeZone || ''
+      const dailyScope = pluginSettings?.value?.dailyNotesScope === 'namespace'
+        ? 'namespace'
+        : pluginSettings?.value?.dailyNotesScope === 'global'
+          ? 'global'
+          : (overview?.dailyNotesScope === 'namespace' ? 'namespace' : 'global')
+      const defaultSearchScope = pluginSettings?.value?.defaultSearchScope === 'current'
+        ? 'current'
+        : pluginSettings?.value?.defaultSearchScope === 'all'
+          ? 'all'
+          : (overview?.defaultSearchScope === 'current' ? 'current' : 'all')
       const dailyZones = [...new Set(['Asia/Shanghai', 'Asia/Hong_Kong', 'Asia/Tokyo', 'Asia/Singapore', 'Asia/Kolkata', 'Europe/London', 'Europe/Berlin', 'America/New_York', 'America/Los_Angeles', 'Australia/Sydney', 'UTC', dailyTimeZone].filter(Boolean))]
       const profileRows = [
         h('li', { key: 'profileLimit', className: 'sg-more-embed' }, h(ProfileLimitSettings)),
       ]
       const dailyRows = [
         switchRow({ key: 'daily', title: '写每日笔记', description: '关闭后不再写入，已有笔记保留', checked: pluginSettings?.value?.dailyNotesEnabled !== false, setter: setDailyEnabled }),
+        h('li', { key: 'dailyScope', className: 'sg-more-row' },
+          h('div', null,
+            h('span', { className: 'sg-k2' }, '笔记范围'),
+            h('span', { className: 'sg-s2' }, '默认跨工作区共享；按工作区隔离时各空间独立保存和注入'),
+            rowError('dailyScope', () => setDailyScope?.(dailyScope))),
+          h('select', { className: 'sg-effort-select', style: { maxWidth: '100%', minWidth: 0 }, 'data-testid': 'stratagate-daily-notes-scope-setting', 'aria-label': '每日笔记作用域', value: dailyScope, disabled: !settingsWritable || savingKey === 'dailyScope' || !setDailyScope, onChange: (event) => void changeDailyScope(event.target.value) },
+            h('option', { value: 'global' }, '跨工作区共享'),
+            h('option', { value: 'namespace' }, '按工作区隔离'))),
         h('li', { key: 'days', className: 'sg-more-row' }, h('div', null, h('span', { className: 'sg-k2' }, '带入天数'), h('span', { className: 'sg-s2' }, '取最近有笔记的日期')),
           SettingStepper({ value: pluginSettings?.value?.dailyNotesInjectionDays ?? 3, unit: ' 天', min: 1, max: 30, disabled: !settingsWritable || savingKey === 'dailyDays', label: '带入新会话的天数', onChange: (next) => void stepDays(next) })),
         h('li', { key: 'timezone', className: 'sg-more-row' },
@@ -419,6 +451,14 @@
             disabled: overview?.settingsWritable === false || savingKey === 'agentMemory' || savingSettings || !updateSettings,
             onClick: () => void toggleAgentMemory(!agentMemoryEnabled),
           })),
+        h('li', { key: 'defaultSearchScope', className: 'sg-more-row' },
+          h('div', null,
+            h('span', { className: 'sg-k2' }, '默认检索范围'),
+            h('span', { className: 'sg-s2' }, '助手主动检索长期记忆和知识图谱时的默认范围'),
+            rowError('defaultSearchScope', () => setDefaultSearchScope?.(defaultSearchScope))),
+          h('select', { className: 'sg-effort-select', style: { maxWidth: '100%', minWidth: 0 }, 'data-testid': 'stratagate-default-search-scope-setting', 'aria-label': '默认检索范围', value: defaultSearchScope, disabled: !settingsWritable || savingKey === 'defaultSearchScope' || !setDefaultSearchScope, onChange: (event) => void changeDefaultSearchScope(event.target.value) },
+            h('option', { value: 'all' }, '跨工作区'),
+            h('option', { value: 'current' }, '仅当前工作区'))),
         h('li', { key: 'graph', className: 'sg-more-embed' }, h(GraphSettingsPanel, { state: graphSettings, refresh })),
         ...renderParamRows(longTermParams, longTermChangedKeys),
         goRow('dreaming', 'Dreaming 记忆整理', '自动整理开关、每日来信与 Token 上限', 'dreaming'),

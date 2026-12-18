@@ -75,7 +75,7 @@ import type {
   AgentMemoryCategory,
   ExternalMemoryDecisionContext,
 } from '@diqier/stratagate'
-import type { ResolvedConfig } from './config.js'
+import type { DailyNotesScope, DefaultSearchScope, ResolvedConfig } from './config.js'
 import { EmbeddingBridge } from './embedding.js'
 import { EvidenceBatches, type BatchEvidence, type EvidenceTarget } from './retrieval/evidence-batches.js'
 import { renderBlocks, TurnFolder, type FoldedTurn } from './fold.js'
@@ -410,6 +410,16 @@ export class StrataGateRuntime {
   private readonly dailySnapshots = new Map<string, Promise<string>>()
   get sessionMemoryEnabled(): boolean { return this.config.sessionMemoryEnabled !== false }
   get dailyNotesEnabled(): boolean { return this.config.dailyNotesEnabled !== false }
+  get dailyNotesScope(): DailyNotesScope { return this.dailyNotes.scope }
+  get defaultSearchScope(): DefaultSearchScope { return this.config.defaultSearchScope ?? 'all' }
+  private readonly toolConfigListeners = new Set<() => void>()
+  onToolConfigChanged(listener: () => void): () => void {
+    this.toolConfigListeners.add(listener)
+    return () => this.toolConfigListeners.delete(listener)
+  }
+  private notifyToolConfigChanged(): void {
+    for (const listener of this.toolConfigListeners) listener()
+  }
   applyLiveSessionMemory(enabled: boolean | undefined): void {
     const nextEnabled = enabled ?? true
     if (nextEnabled === this.sessionMemoryEnabled) return
@@ -424,41 +434,68 @@ export class StrataGateRuntime {
     }
     this.wakeBackgroundWorker()
   }
-  clearDailySnapshot(sessionId: string): void { this.dailySnapshots.delete(sessionId) }
+  clearDailySnapshot(sessionId: string): void {
+    for (const key of this.dailySnapshots.keys()) {
+      if (key === sessionId || key.startsWith(`${sessionId}:`)) this.dailySnapshots.delete(key)
+    }
+  }
   buildDailyContext(session: Session): Promise<string> {
     if (!this.dailyNotesEnabled || this.isDreamingSession(session)) return Promise.resolve('')
-    const id = String(session.id)
-    let snapshot = this.dailySnapshots.get(id)
+    const namespace = this.namespaceFor(session)
+    const key = `${String(session.id)}:${namespace}`
+    let snapshot = this.dailySnapshots.get(key)
     if (!snapshot) {
-      snapshot = this.dailyNotes.snapshot(this.namespaceFor(session), workspaceDisplayName(session.header.cwd)).catch(error => {
+      snapshot = this.dailyNotes.snapshot(namespace, workspaceDisplayName(session.header.cwd)).catch(error => {
         this.onIngestError(error)
         this.notePluginError(session, error, 'autoContext')
         return DAILY_LOAD_FAILURE
       })
-      this.dailySnapshots.set(id, snapshot)
+      this.dailySnapshots.set(key, snapshot)
     }
     return snapshot
   }
 
   /**
-   * Apply a live daily-notes edit. The time zone and lookback window are
+   * Apply a live daily-notes edit. The time zone, lookback window and scope are
    * captured by DailyNotes, so a changed value needs a fresh reader; cached
    * session snapshots are discarded so the next session start sees the edit.
    */
-  applyLiveDailyNotes(enabled: boolean | undefined, timeZone: string | undefined, injectionDays: number | undefined): void {
+  applyLiveDailyNotes(
+    enabled: boolean | undefined,
+    timeZone: string | undefined,
+    injectionDays: number | undefined,
+    scope?: DailyNotesScope | undefined,
+  ): void {
     if (injectionDays !== undefined && (!Number.isSafeInteger(injectionDays) || injectionDays < 1 || injectionDays > 30)) {
       throw new TypeError('dailyNotesInjectionDays must be an integer between 1 and 30')
+    }
+    if (scope !== undefined && scope !== 'global' && scope !== 'namespace') {
+      throw new TypeError("dailyNotesScope must be 'global' or 'namespace'")
     }
     const nextTimeZone = timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone
     const nextDays = injectionDays ?? this.dailyNotes.injectionDays
     const nextEnabled = enabled ?? this.dailyNotesEnabled
-    if (nextTimeZone === this.dailyNotes.timeZone && nextDays === this.dailyNotes.injectionDays && nextEnabled === this.dailyNotesEnabled) return
+    const nextScope = scope ?? this.dailyNotes.scope
+    const scopeChanged = nextScope !== this.dailyNotes.scope
+    if (nextTimeZone === this.dailyNotes.timeZone && nextDays === this.dailyNotes.injectionDays && nextEnabled === this.dailyNotesEnabled && !scopeChanged) return
     this.config.dailyNotesEnabled = nextEnabled
+    this.config.dailyNotesScope = nextScope
     if (timeZone !== undefined) this.config.dailyNotesTimeZone = timeZone
     else delete this.config.dailyNotesTimeZone
     this.config.dailyNotesInjectionDays = nextDays
-    this.dailyNotes = new DailyNotes(this.config.database, nextTimeZone, this.config.dailyNotesContextMaxChars, nextDays)
+    this.dailyNotes = new DailyNotes(this.config.database, nextTimeZone, this.config.dailyNotesContextMaxChars, nextDays, nextScope)
     this.dailySnapshots.clear()
+    if (scopeChanged) this.notifyToolConfigChanged()
+  }
+
+  applyLiveDefaultSearchScope(scope: DefaultSearchScope | undefined): void {
+    if (scope !== undefined && scope !== 'all' && scope !== 'current') {
+      throw new TypeError("defaultSearchScope must be 'all' or 'current'")
+    }
+    const nextScope: DefaultSearchScope = scope ?? 'all'
+    if (nextScope === this.defaultSearchScope) return
+    this.config.defaultSearchScope = nextScope
+    this.notifyToolConfigChanged()
   }
 
   readonly diagnostics: DiagnosticsRecorder
@@ -612,7 +649,7 @@ export class StrataGateRuntime {
     private readonly feedbackOrigin: () => string | undefined = () => undefined,
     private readonly openPath: (path: string, signal: AbortSignal) => Promise<void> = openNativePath,
   ) {
-    this.dailyNotes = new DailyNotes(config.database, config.dailyNotesTimeZone, config.dailyNotesContextMaxChars, config.dailyNotesInjectionDays)
+    this.dailyNotes = new DailyNotes(config.database, config.dailyNotesTimeZone, config.dailyNotesContextMaxChars, config.dailyNotesInjectionDays, config.dailyNotesScope)
     this.diagnostics = new DiagnosticsRecorder(config.database)
     this.models.setDiagnostics?.(this.diagnostics, (session, sessionId) => session
       ? this.namespaceFor(session) : this.diagnosticNamespaceForSession(sessionId ?? '') ?? '@shared')
@@ -1260,7 +1297,8 @@ export class StrataGateRuntime {
   async searchEvents(session: Session, query: string, options: SearchOptions & WorkspaceFilter & { topicId?: string } = {}): Promise<unknown> {
     await this.flush()
     const { topicId, scope, workspace, ...searchOptions } = options
-    let namespaces = await this.workspaceNamespaces(session, { scope: topicId !== undefined && workspace === undefined ? 'all' : scope, workspace })
+    const effectiveScope = scope ?? this.defaultSearchScope
+    let namespaces = await this.workspaceNamespaces(session, { scope: effectiveScope, workspace })
     if (topicId !== undefined) {
       const found: string[] = []
       for (const namespace of namespaces) {
@@ -1422,13 +1460,14 @@ export class StrataGateRuntime {
     })))
   }
 
-  async searchRaw(session: Session, query: string, limit = 8, scope: SearchScope = 'all', workspace?: string): Promise<unknown> {
+  async searchRaw(session: Session, query: string, limit = 8, scope?: SearchScope, workspace?: string): Promise<unknown> {
     await this.flush()
+    const effectiveScope: SearchScope = scope ?? (workspace !== undefined ? 'all' : this.defaultSearchScope)
     const threadId = String(session.id)
-    const namespaces = await this.workspaceNamespaces(session, { scope, workspace })
+    const namespaces = await this.workspaceNamespaces(session, { scope: effectiveScope, workspace })
     const lanes: WorkspaceHits[] = []
     for (const namespace of namespaces) lanes.push(await this.readWorkspace(session, namespace, (memory) => {
-      const filter = scope === 'session' ? { threadId } : {}
+      const filter = effectiveScope === 'session' ? { threadId } : {}
       const results = memory.searchRawMemory(query, limit, filter).slice(0, limit)
       const titles = new Map(memory.listBlocks().map((block) => [block.id, blockCitationTitle(block)]))
       return { namespace, workspace: this.workspaceLabel(namespace), available: memory.hasSearchableRawMessages?.(filter),
@@ -1438,7 +1477,7 @@ export class StrataGateRuntime {
             citation: citation('block', result.blockId, titles.get(result.blockId) ?? 'Block', ref, 'blockId') } }
         }) }
     }))
-    return this.groupedSearch(session, lanes, limit, { scope, ...(scope === 'session' ? { threadId } : {}) })
+    return this.groupedSearch(session, lanes, limit, { scope: effectiveScope, ...(effectiveScope === 'session' ? { threadId } : {}) })
   }
 
   async blocks(session: Session, scope: BlockQueryScope | 'all' = 'session', options: { offset?: number; limit?: number; order?: 'oldest' | 'latest'; workspace?: string } = {}): Promise<unknown> {
@@ -3554,7 +3593,7 @@ export class StrataGateRuntime {
     await this.flush()
     const current = this.namespaceFor(session)
     const threadId = String(session.id)
-    const namespaces = await this.workspaceNamespaces(session, filter)
+    const namespaces = await this.workspaceNamespaces(session, { ...filter, scope: filter.scope ?? this.defaultSearchScope })
     const lanes: WorkspaceHits[] = []
     for (const namespace of namespaces) lanes.push(await this.readWorkspace(session, namespace, (memory) => ({
       namespace, workspace: this.workspaceLabel(namespace),
@@ -4669,13 +4708,13 @@ export class StrataGateRuntime {
 
   async adminDailyNotes(namespace: string) {
     const dates = await this.dailyNotes.dates(namespace)
-    return { scope: 'global' as const, enabled: this.dailyNotesEnabled, timeZone: this.dailyNotes.timeZone,
+    return { scope: this.dailyNotes.scope, enabled: this.dailyNotesEnabled, timeZone: this.dailyNotes.timeZone,
       today: dailyDate(new Date(), this.dailyNotes.timeZone), injectionDays: this.dailyNotes.injectionDays, injectedDates: selectDailyInjectionDates(dates, this.dailyNotes.injectionDays), dates }
   }
 
   async adminDailyNote(namespace: string, date: string) {
     const result = await this.dailyNotes.read(namespace, { date })
-    return { scope: 'global' as const, date, markdown: result.content! }
+    return { scope: this.dailyNotes.scope, date, markdown: result.content! }
   }
 
   async adminOpenDailyDirectory(namespace: string, signal: AbortSignal) {
@@ -4683,7 +4722,7 @@ export class StrataGateRuntime {
     const path = this.dailyNotes.directory(namespace)
     await mkdir(path, { recursive: true })
     await this.openPath(path, signal)
-    return { opened: true, path, scope: 'global' as const }
+    return { opened: true, path, scope: this.dailyNotes.scope }
   }
 
   async adminOpenDataDirectory(signal: AbortSignal): Promise<{ opened: true; path: string }> {
@@ -5012,7 +5051,7 @@ export class StrataGateRuntime {
   async searchGraph(session: Session, query: string, limit = 8, filter: WorkspaceFilter = {}): Promise<unknown> {
     if (!this.graphEnabled) throw new Error('Knowledge Graph is disabled')
     await this.flush()
-    const namespaces = await this.workspaceNamespaces(session, filter)
+    const namespaces = await this.workspaceNamespaces(session, { ...filter, scope: filter.scope ?? this.defaultSearchScope })
     const lanes: WorkspaceHits[] = []
     for (const namespace of namespaces) lanes.push(await this.readWorkspace(session, namespace, async (memory) => {
       const results = await memory.searchGraphNodes(query, limit)

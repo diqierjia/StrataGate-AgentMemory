@@ -270,6 +270,8 @@ config:
   namespaceMode: project # project | session | global
   namespacePrefix: dsh
   globalNamespace: global
+  dailyNotesScope: global # global | namespace
+  defaultSearchScope: all # all | current
   blockTurnSize: 6
   blockDecayLambda: 0.3
   ingestSubagents: false
@@ -282,6 +284,8 @@ config:
   # provider: deepseek
   # model: deepseek-chat
 ```
+
+`dailyNotesScope` defaults to `global` (shared across workspaces under `daily/global/YYYY-MM-DD.md`); set `namespace` (also switchable in Settings) to isolate daily notes per workspace under `daily/ns-<sha256>/YYYY-MM-DD.md`. `defaultSearchScope` defaults to `all` (grouped cross-workspace search when `scope` is omitted); set `current` (also switchable in Settings) to restrict default `memory_search` and `memory_search_graph` calls (including `topic_id` lookups) to the current workspace unless `scope: "all"` or `workspace` is passed explicitly.
 
 Topic Projection has an independent output bound of 32,768 tokens. Exact-route advertised model context capacity can lower it after subtracting estimated input and a 1,024-token margin; a context that cannot accommodate the input reports `provider-failed`, rather than a content validation error. The Host's `defaultMaxTokens` is an ordinary default and does not cap Topic requests, even when set to 512 or 1,024. No verified model output hard limit is exposed by the current resolved-model metadata; unadvertised provider limits can still fail a request. Other memory tasks retain their existing budget policies.
 

@@ -272,13 +272,14 @@
       return h(GraphControlPanel, { state, refresh })
     }
 
-    function DailyNotesSettings({ usePluginSettings, setDailyEnabled, setDailyTimeZone, setDailyInjectionDays, timeZoneOnly = false }) {
+    function DailyNotesSettings({ usePluginSettings, setDailyEnabled, setDailyScope, setDailyTimeZone, setDailyInjectionDays, timeZoneOnly = false }) {
       const settings = usePluginSettings ? usePluginSettings(state => state) : null
       const [saving, setSaving] = React.useState(false)
       const [error, setError] = React.useState('')
       const localTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone
       const timeZone = settings?.value?.dailyNotesTimeZone || ''
       const enabled = settings?.value?.dailyNotesEnabled !== false
+      const scope = settings?.value?.dailyNotesScope === 'namespace' ? 'namespace' : 'global'
       const injectionDays = settings?.value?.dailyNotesInjectionDays ?? 3
       const zones = [...new Set(['Asia/Shanghai', 'Asia/Hong_Kong', 'Asia/Tokyo', 'Asia/Singapore', 'Asia/Kolkata', 'Europe/London', 'Europe/Berlin', 'America/New_York', 'America/Los_Angeles', 'Australia/Sydney', 'UTC', timeZone].filter(Boolean))]
       const save = async (setter, value) => {
@@ -291,6 +292,10 @@
       return h('div', { className: 'sg-settings-panel sg-pipeline' },
         !timeZoneOnly ? h('div', { className: 'sg-display-setting' }, h('span', { className: 'sg-display-setting-copy' }, h('span', { className: 'sg-display-setting-title' }, '短期记忆'), h('span', { className: 'sg-display-setting-description' }, '每天一份工作笔记。关闭后不再写入和注入，已有笔记保留。')),
           h('button', { type: 'button', className: 'sg-setting-switch', role: 'switch', 'aria-label': '短期记忆', 'aria-checked': enabled, disabled: disabled || !setDailyEnabled, onClick: () => void save(setDailyEnabled, !enabled) })) : null,
+        !timeZoneOnly ? h('div', { className: 'sg-display-setting' }, h('span', { className: 'sg-display-setting-copy' }, h('span', { className: 'sg-display-setting-title' }, '每日笔记作用域'), h('span', { className: 'sg-display-setting-description' }, '默认跨工作区共享；选择按工作区隔离时各空间独立保存和注入。')),
+          h('select', { className: 'sg-effort-select', 'aria-label': '每日笔记作用域', value: scope, disabled: disabled || !setDailyScope, onChange: event => void save(setDailyScope, event.target.value) },
+            h('option', { value: 'global' }, '跨工作区共享'),
+            h('option', { value: 'namespace' }, '按工作区隔离'))) : null,
         !timeZoneOnly ? h('div', { className: 'sg-display-setting' }, h('span', { className: 'sg-display-setting-copy' }, h('span', { className: 'sg-display-setting-title' }, '带入新会话的天数'), h('span', { className: 'sg-display-setting-description' }, '取最近有笔记的日期，默认 3 天。修改后用于新会话；内容仍受长度上限约束。')),
           h('select', { className: 'sg-effort-select', 'aria-label': '带入新会话的天数', value: injectionDays, disabled: disabled || !setDailyInjectionDays, onChange: event => void save(setDailyInjectionDays, Number(event.target.value)) }, Array.from({ length: 30 }, (_, i) => h('option', { key: i + 1, value: i + 1 }, (i + 1) + ' 天')))) : null,
         h('div', { className: 'sg-stage' }, h('span', null, timeZoneOnly ? '短期记忆笔记时区' : '笔记时区'), h('select', { className: 'sg-effort-select', style: { maxWidth: '100%', minWidth: 0 }, 'aria-label': '笔记时区', value: timeZone, disabled: disabled || !setDailyTimeZone, onChange: event => void save(setDailyTimeZone, event.target.value) }, h('option', { value: '' }, '跟随本机（' + localTimeZone + '）'), zones.map(zone => h('option', { key: zone, value: zone }, zone)))),
@@ -593,7 +598,7 @@
         !saved || feedback.kind === 'failed' ? h('button', { type: 'button', className: 'sg-quiet-button', disabled: saving || reading, onClick: () => void readSaved() }, reading ? '正在读取…' : '重新读取配置') : null)
     }
 
-    function SettingsPage({ selected, workspaceTitles, graphSettings, vectorSettings, retrievalSettingsWritable, onRetrievalSettingsSaved, refresh, namespace, dataDirectory, onBack, setView, usePluginSettings, setMemoryModel, setEffort, resetEffort, setDailyEnabled, setDailyTimeZone, setDailyInjectionDays, onDirectoryChanged, onOpenDreamingSession, initialTab = 'models' }) {
+    function SettingsPage({ selected, workspaceTitles, graphSettings, vectorSettings, retrievalSettingsWritable, onRetrievalSettingsSaved, refresh, namespace, dataDirectory, onBack, setView, usePluginSettings, setMemoryModel, setEffort, resetEffort, setDailyEnabled, setDailyScope, setDailyTimeZone, setDailyInjectionDays, setDefaultSearchScope, onDirectoryChanged, onOpenDreamingSession, initialTab = 'models' }) {
       const [activeTab, setActiveTab] = React.useState(initialTab)
       const [directoryOpening, setDirectoryOpening] = React.useState(false)
       const [directoryFeedback, setDirectoryFeedback] = React.useState({ kind: '', text: '' })

@@ -20,11 +20,13 @@ describe('DeepSeek Harness plugin config', () => {
     expect(resolveConfig({ database: ' ./memory.db ' })).toEqual({
       database: './memory.db',
       dailyNotesEnabled: true,
+      dailyNotesScope: 'global',
       dailyNotesInjectionDays: 3,
       dailyNotesContextMaxChars: 12_000,
       namespaceMode: 'project',
       namespacePrefix: 'dsh',
       globalNamespace: 'global',
+      defaultSearchScope: 'all',
       sessionMemoryEnabled: true,
       blockTurnSize: 6,
       blockDecayLambda: 0.3,
@@ -158,5 +160,32 @@ describe('DeepSeek Harness plugin config', () => {
     // Rejected values still come from the live snapshot, not the wrapper object.
     expect(() => resolveConfig({ database: 'memory.db', dailyNotesInjectionDays: { get: () => 31 } as unknown as number }))
       .toThrow('dailyNotesInjectionDays')
+  })
+
+  it('exposes volatile dailyNotesScope and defaultSearchScope with backwards-compatible defaults', () => {
+    expect(Config.dict?.dailyNotesScope?.meta).toMatchObject({ default: 'global', volatile: true })
+    expect(Config.dict?.defaultSearchScope?.meta).toMatchObject({ default: 'all', volatile: true })
+    expect(resolveConfig({ database: 'memory.db' })).toMatchObject({
+      dailyNotesScope: 'global',
+      defaultSearchScope: 'all',
+    })
+    expect(resolveConfig({
+      database: 'memory.db',
+      dailyNotesScope: 'namespace',
+      defaultSearchScope: 'current',
+    })).toMatchObject({
+      dailyNotesScope: 'namespace',
+      defaultSearchScope: 'current',
+    })
+    expect(resolveConfig({
+      database: 'memory.db',
+      dailyNotesScope: { get: () => 'namespace' } as unknown as 'namespace',
+      defaultSearchScope: { get: () => 'current' } as unknown as 'current',
+    })).toMatchObject({
+      dailyNotesScope: 'namespace',
+      defaultSearchScope: 'current',
+    })
+    expect(() => resolveConfig({ database: 'memory.db', dailyNotesScope: 'invalid' as never })).toThrow('dailyNotesScope')
+    expect(() => resolveConfig({ database: 'memory.db', defaultSearchScope: 'session' as never })).toThrow('defaultSearchScope')
   })
 })

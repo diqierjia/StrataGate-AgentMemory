@@ -12,7 +12,7 @@ import type { Session } from '@deepseek-ai/dsh-session'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { buildMemoryDerivationMessages, deterministicBlockLayers, type RawMessage } from '@diqier/stratagate'
 import { DailyNotes, dailyDate, DAILY_NOTE_LABEL } from '../src/daily-notes.js'
-import { resolveConfig } from '../src/config.js'
+import { liveConfigValue, resolveConfig } from '../src/config.js'
 import * as plugin from '../src/index.js'
 import { TurnFolder } from '../src/fold.js'
 
@@ -160,6 +160,32 @@ describe('daily Markdown storage', () => {
     expect(snapshot).toContain('[Omitted for length: 2020-02-01 (1 items: 《2020-02-01》…)')
     expect(snapshot.length).toBeLessThanOrEqual(1800)
   })
+  it('isolates directories, skips legacy global migration, and updates snapshot wording when scope is namespace', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'stratagate-daily-ns-')); roots.push(root)
+    const notes = new DailyNotes(join(root, 'memory.db'), 'Asia/Shanghai', 12_000, 3, 'namespace')
+    const legacyDir = join(root, 'daily', `ns-${createHash('sha256').update('legacy-space').digest('hex')}`)
+    await mkdir(legacyDir, { recursive: true })
+    await writeFile(join(legacyDir, '2026-10-20.md'), '# 2026-10-20\n\n## Legacy\nkeep isolated\n')
+
+    await notes.write('space-a', { date: '2026-10-28', title: 'Same', content: 'Space A work' })
+    await notes.write('space-b', { date: '2026-10-28', title: 'Same', content: 'Space B work' })
+
+    expect(notes.directory('space-a')).toBe(join(root, 'daily', `ns-${createHash('sha256').update('space-a').digest('hex')}`))
+    expect(notes.directory('space-b')).not.toBe(notes.directory('space-a'))
+    expect((await notes.read('space-a', { date: '2026-10-28' })).content).toContain('Space A work')
+    expect((await notes.read('space-a', { date: '2026-10-28' })).content).not.toContain('Space B work')
+    expect((await notes.read('space-b', { date: '2026-10-28' })).content).toContain('Space B work')
+    expect((await notes.read('space-b', { date: '2026-10-28' })).content).not.toContain('Space A work')
+    expect(await notes.dates('space-a')).toEqual(['2026-10-28'])
+    expect(await readdir(join(root, 'daily'))).not.toContain('global')
+    expect(await readdir(join(root, 'daily'))).not.toContain('.global-migration')
+
+    const snapA = await notes.snapshot('space-a', 'Project A')
+    expect(snapA).toContain('Current workspace: Project A. Daily notes are isolated to this workspace.')
+    expect(snapA).toContain('Space A work')
+    expect(snapA).not.toContain('Space B work')
+    expect(() => notes.directory('   ')).toThrow('namespace')
+  })
 })
 
 describe('daily DSH integration', () => {
@@ -241,5 +267,68 @@ describe('daily DSH integration', () => {
     const raw = { id: 'json', createdAt: '', role: 'tool' as const, content: JSON.stringify({ name: 'memory_daily_read', arguments: { date: '2026-10-28' }, result: { content: 'PRIVATE_DAILY_BODY' } }) }
     expect(JSON.stringify(buildMemoryDerivationMessages([raw]))).not.toContain('PRIVATE_DAILY_BODY')
     expect(deterministicBlockLayers([raw]).l3Condensed).toContain('读取了每日笔记（2026-10-28）')
+  })
+  it('isolates daily notes and caches daily snapshots per session+namespace when dailyNotesScope=namespace', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'stratagate-daily-iso-')); roots.push(root)
+    const dirA = join(root, 'project-a')
+    const dirB = join(root, 'project-b')
+    await mkdir(dirA, { recursive: true })
+    await mkdir(dirB, { recursive: true })
+    let currentScope: 'global' | 'namespace' = 'namespace'
+    const ctx = new Context()
+    let disposePlugin: (() => Promise<void>) | undefined
+    try {
+      await ctx.plugin(LlmRuntime); await ctx.plugin(SystemPrompt, {}); await ctx.plugin(ToolRuntime, { mode: 'native' })
+      await ctx.plugin(AgentDefaultModel, { provider: 'test', model: 'test' })
+      // Verify schema validation accepts plain dailyNotesScope and live loader wrappers update via volatile-update.
+      expect(liveConfigValue(plugin.Config({ database: join(root, 'memory.db'), dailyNotesScope: 'namespace' }).dailyNotesScope)).toBe('namespace')
+      disposePlugin = await plugin.apply(ctx, {
+        database: join(root, 'memory.db'),
+        namespaceMode: 'project',
+        dailyNotesEnabled: true,
+        dailyNotesScope: { get: () => currentScope } as unknown as 'namespace',
+      })
+      const makeSession = (id: string, cwd: string) => ({ id, header: { cwd }, snapshotEvents: () => [], eventAt: () => undefined, deriveMessages: () => [] }) as unknown as Session
+      const agentA = { session: makeSession('sess-a', dirA) } as Agent
+      const agentB = { session: makeSession('sess-b', dirB) } as Agent
+      const assemble = (agent: Agent) => ctx.systemPrompt.assemble({ agent })
+      const execTool = (agent: Agent, args: object) => ctx.tools.get('memory_daily')!.execute(args as never, { agent, callId: 'daily-iso' } as never)
+
+      const promptNs = await assemble(agentA)
+      expect(promptNs.sections.find(s => s.name === 'tool:stratagate-memory')!.text).toContain('workspace-scoped')
+      expect(ctx.tools.get('memory_daily')!.description).toContain('Workspace-scoped notes')
+
+      await execTool(agentA, { action: 'write', date: '2026-10-28', title: 'Alpha', content: 'Only in A' })
+      await execTool(agentB, { action: 'write', date: '2026-10-28', title: 'Beta', content: 'Only in B' })
+
+      // Reuse the exact same session ID across two different workspace namespaces:
+      // dailySnapshots must key by `${session.id}:${namespace}` so snapshots never bleed.
+      const sharedIdA = { session: makeSession('reused-id', dirA) } as Agent
+      const sharedIdB = { session: makeSession('reused-id', dirB) } as Agent
+      const snapA = (await assemble(sharedIdA)).sections.find(s => s.name === 'stratagate:daily-notes')!.text
+      const snapB = (await assemble(sharedIdB)).sections.find(s => s.name === 'stratagate:daily-notes')!.text
+      expect(snapA).toContain('Only in A')
+      expect(snapA).not.toContain('Only in B')
+      expect(snapB).toContain('Only in B')
+      expect(snapB).not.toContain('Only in A')
+
+      // Disposing clears every cached namespace snapshot for that session id.
+      await execTool(agentA, { action: 'write', date: '2026-10-28', title: 'Alpha', old_text: 'Only in A', content: 'Updated A' })
+      ctx.emit('session/disposed', sharedIdA.session)
+      const snapAAfterDispose = (await assemble(sharedIdA)).sections.find(s => s.name === 'stratagate:daily-notes')!.text
+      expect(snapAAfterDispose).toContain('Updated A')
+
+      // Live volatile switch back to global updates protocol & tool description immediately,
+      // and must not silently merge notes created in namespace isolation mode into daily/global.
+      currentScope = 'global'
+      ;(ctx.emit as (name: string) => void)('loader/volatile-update')
+      const promptGlobal = await assemble(agentA)
+      expect(promptGlobal.sections.find(s => s.name === 'tool:stratagate-memory')!.text).toContain('shared cross-workspace')
+      expect(ctx.tools.get('memory_daily')!.description).toContain('Shared notes outside Evidence Gate')
+      const snapGlobal = promptGlobal.sections.find(s => s.name === 'stratagate:daily-notes')!.text
+      expect(snapGlobal).toContain('No daily notes yet.')
+      expect(snapGlobal).not.toContain('Updated A')
+      expect(snapGlobal).not.toContain('Only in B')
+    } finally { await disposePlugin?.(); await ctx.fiber.dispose() }
   })
 })

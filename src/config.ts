@@ -2,6 +2,8 @@ import z from '@deepseek-ai/schemastery'
 import { DEFAULT_EVENT_DECAY_LAMBDA } from '@diqier/stratagate'
 
 export type NamespaceMode = 'project' | 'session' | 'global'
+export type DailyNotesScope = 'global' | 'namespace'
+export type DefaultSearchScope = 'all' | 'current'
 export type StructuredReasoningEffortMode = 'auto' | 'force-off'
 export interface MemoryModelSelection {
   mode: 'auto' | 'custom'
@@ -26,6 +28,7 @@ export function resolveMemoryModel(value: MemoryModelSelection | undefined): Mem
 export interface Config {
   sessionMemoryEnabled?: boolean
   dailyNotesEnabled?: boolean
+  dailyNotesScope?: DailyNotesScope
   dailyNotesTimeZone?: string
   dailyNotesInjectionDays?: number
   dailyNotesContextMaxChars?: number
@@ -34,6 +37,7 @@ export interface Config {
   namespaceMode?: NamespaceMode
   namespacePrefix?: string
   globalNamespace?: string
+  defaultSearchScope?: DefaultSearchScope
   blockTurnSize?: number
   blockDecayLambda?: number
   eventDecayLambda?: number
@@ -63,6 +67,7 @@ export interface Config {
 export interface ResolvedConfig {
   sessionMemoryEnabled?: boolean
   dailyNotesEnabled?: boolean
+  dailyNotesScope?: DailyNotesScope
   dailyNotesTimeZone?: string
   dailyNotesInjectionDays?: number
   dailyNotesContextMaxChars?: number
@@ -71,6 +76,7 @@ export interface ResolvedConfig {
   namespaceMode: NamespaceMode
   namespacePrefix: string
   globalNamespace: string
+  defaultSearchScope?: DefaultSearchScope
   blockTurnSize: number
   blockDecayLambda: number
   eventDecayLambda?: number
@@ -101,6 +107,8 @@ export interface StructuredReasoningEffortSettings {
   memoryModel?: MemoryModelSelection
   structuredReasoningEffort: StructuredReasoningEffortMode
   sessionMemoryEnabled: boolean
+  dailyNotesScope: DailyNotesScope
+  defaultSearchScope: DefaultSearchScope
   showStrataGateStatus: boolean
   showShortTermStatus: boolean
   showRetrievalStatus: boolean
@@ -115,6 +123,12 @@ export const StructuredReasoningEffortSettings: z<StructuredReasoningEffortSetti
   sessionMemoryEnabled: z.boolean().default(true)
     .description('启用会话记忆（对话压缩）')
     .comment('按轮封块并分层压缩较早对话。关闭后由宿主原生管理对话上下文，不再替换历史消息；长期记忆仍按轮次自动提取，已有记录保留。'),
+  dailyNotesScope: z.union(['global', 'namespace'] as const).default('global')
+    .description('每日笔记作用域')
+    .comment('global（默认）：跨工作区共享同一份每日笔记；namespace：按工作区（namespace）独立存取每日笔记。'),
+  defaultSearchScope: z.union(['all', 'current'] as const).default('all')
+    .description('主动记忆检索默认范围')
+    .comment('all（默认）：memory_search 与图谱检索未指定 scope 时跨工作区检索；current：默认仅检索当前工作区，显式传入 scope=all 或 workspace 时再跨区。'),
   showStrataGateStatus: z.boolean().default(true)
     .description('显示 StrataGate 状态提示')
     .comment('关闭后隐藏聊天界面中的 StrataGate 状态信息；记忆、检索和后台处理不受影响。'),
@@ -138,6 +152,11 @@ export function volatileIfSupported<T>(schema: T): T {
 export const Config = z.object({
   sessionMemoryEnabled: volatileIfSupported(z.boolean().default(true)),
   dailyNotesEnabled: volatileIfSupported(z.boolean().default(true)),
+  dailyNotesScope: volatileIfSupported(
+    z.union(['global', 'namespace'] as const).default('global')
+      .description('每日笔记作用域')
+      .comment('global（默认）：跨工作区共享同一份每日笔记；namespace：按工作区（namespace）独立存取每日笔记。'),
+  ),
   dailyNotesTimeZone: volatileIfSupported(z.string()),
   dailyNotesInjectionDays: volatileIfSupported(z.natural().min(1).max(30).default(3)),
   dailyNotesContextMaxChars: z.natural().min(1024).default(12_000),
@@ -146,6 +165,11 @@ export const Config = z.object({
   namespaceMode: z.union(['project', 'session', 'global'] as const).default('project'),
   namespacePrefix: z.string().default('dsh'),
   globalNamespace: z.string().default('global'),
+  defaultSearchScope: volatileIfSupported(
+    z.union(['all', 'current'] as const).default('all')
+      .description('主动记忆检索默认范围')
+      .comment('all（默认）：memory_search 与图谱检索未指定 scope 时跨工作区检索；current：默认仅检索当前工作区，显式传入 scope=all 或 workspace 时再跨区。'),
+  ),
   blockTurnSize: z.natural().min(1).default(6),
   blockDecayLambda: z.number().step(0.05).min(0).default(0.3)
     .description('Block 衰减系数 λ')
@@ -209,8 +233,10 @@ export function isLiveConfigValue(value: unknown): value is { get(): unknown } {
 export function resolveConfig(config: Config): ResolvedConfig {
   const sessionMemoryEnabled = liveConfigValue(config.sessionMemoryEnabled)
   const dailyNotesEnabled = liveConfigValue(config.dailyNotesEnabled)
+  const dailyNotesScope = liveConfigValue(config.dailyNotesScope)
   const dailyNotesTimeZone = liveConfigValue(config.dailyNotesTimeZone)
   const dailyNotesInjectionDays = liveConfigValue(config.dailyNotesInjectionDays)
+  const defaultSearchScope = liveConfigValue(config.defaultSearchScope)
   const database = config.database?.trim() ?? ''
   const sessionRoot = config.sessionRoot?.trim()
   const namespacePrefix = config.namespacePrefix?.trim() || 'dsh'
@@ -222,6 +248,12 @@ export function resolveConfig(config: Config): ResolvedConfig {
   if (Boolean(provider) !== Boolean(model)) {
     throw new TypeError('StrataGate provider and model must be configured together')
   }
+  if (dailyNotesScope !== undefined && dailyNotesScope !== 'global' && dailyNotesScope !== 'namespace') {
+    throw new TypeError("dailyNotesScope must be 'global' or 'namespace'")
+  }
+  if (defaultSearchScope !== undefined && defaultSearchScope !== 'all' && defaultSearchScope !== 'current') {
+    throw new TypeError("defaultSearchScope must be 'all' or 'current'")
+  }
   if (dailyNotesTimeZone !== undefined) new Intl.DateTimeFormat('en-US', { timeZone: dailyNotesTimeZone }).format()
   if (config.dailyNotesContextMaxChars !== undefined && (!Number.isSafeInteger(config.dailyNotesContextMaxChars) || config.dailyNotesContextMaxChars < 1024)) throw new TypeError('dailyNotesContextMaxChars must be an integer >= 1024')
   if (dailyNotesInjectionDays !== undefined && (!Number.isSafeInteger(dailyNotesInjectionDays) || dailyNotesInjectionDays < 1 || dailyNotesInjectionDays > 30)) throw new TypeError('dailyNotesInjectionDays must be an integer between 1 and 30')
@@ -229,6 +261,7 @@ export function resolveConfig(config: Config): ResolvedConfig {
     sessionMemoryEnabled: sessionMemoryEnabled ?? true,
     dailyNotesInjectionDays: dailyNotesInjectionDays ?? 3,
     dailyNotesEnabled: dailyNotesEnabled ?? true,
+    dailyNotesScope: dailyNotesScope ?? 'global',
     ...(dailyNotesTimeZone !== undefined ? { dailyNotesTimeZone } : {}),
     dailyNotesContextMaxChars: config.dailyNotesContextMaxChars ?? 12_000,
     database,
@@ -236,6 +269,7 @@ export function resolveConfig(config: Config): ResolvedConfig {
     namespaceMode: config.namespaceMode ?? 'project',
     namespacePrefix,
     globalNamespace,
+    defaultSearchScope: defaultSearchScope ?? 'all',
     blockTurnSize: Math.max(1, Math.floor(config.blockTurnSize ?? 6)),
     blockDecayLambda: Math.max(0, config.blockDecayLambda ?? 0.3),
     eventDecayLambda: Math.max(0, config.eventDecayLambda ?? DEFAULT_EVENT_DECAY_LAMBDA),

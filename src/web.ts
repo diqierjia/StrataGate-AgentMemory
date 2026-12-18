@@ -1015,6 +1015,8 @@ async function overview(runtime: StrataGateRuntime, cachedEntries?: readonly Adm
     readonly: true,
     settingsWritable: true,
     sessionMemoryEnabled: runtime.sessionMemoryEnabled !== false,
+    dailyNotesScope: runtime.dailyNotesScope ?? 'global',
+    defaultSearchScope: runtime.defaultSearchScope ?? 'all',
     agentMemoryEnabled: runtime.adminAgentMemoryEnabled?.() ?? runtime.agentMemoryEnabled !== false,
     graphSettings: runtime.adminGraphSettings?.() ?? { enabled: false, paused: false, legacy: false, noticeSeen: true, everEnabled: false },
     // Semantic-recall settings are read back through the same PATCH endpoint
@@ -2044,10 +2046,12 @@ async function dashboard(runtime: StrataGateRuntime, url: URL, ifNoneMatch: stri
   const queryKey = JSON.stringify(['offset', 'q', 'time', 'eventType', 'eventStatus', 'participant', 'timeline'].map(key => url.searchParams.get(key) ?? ''))
   const agentMemoryWeight = runtime.adminAgentMemoryRetrievalWeight?.() ?? 1
   const sessionMemoryEnabled = runtime.sessionMemoryEnabled !== false
+  const dailyNotesScope = runtime.dailyNotesScope ?? 'global'
+  const defaultSearchScope = runtime.defaultSearchScope ?? 'all'
   const etagFor = (entries: readonly { namespace: string; revision: number }[]): string => {
     const selectedNamespace = requestedNamespace || entries[0]?.namespace || ''
     const revisionKey = entries.map(({ namespace, revision }) => `${namespace}:${revision}`).join('|')
-    const duplicateKey = JSON.stringify([entries.map(({ namespace }) => runtime.adminDuplicateRepairStatus?.(namespace) ?? null), runtime.adminGraphSettings?.(), sessionMemoryEnabled])
+    const duplicateKey = JSON.stringify([entries.map(({ namespace }) => runtime.adminDuplicateRepairStatus?.(namespace) ?? null), runtime.adminGraphSettings?.(), sessionMemoryEnabled, dailyNotesScope, defaultSearchScope])
     return `"${createHash('sha256').update(`${STRATAGATE_DSH_VERSION}\0${TOPIC_DIRECTORY_VIEW_VERSION}\0${revisionKey}\0${selectedNamespace}\0${threadId}\0${agentMemoryWeight}\0${duplicateKey}\0${queryKey}`).digest('base64url').slice(0, 24)}"`
   }
   if (ifNoneMatch && typeof runtime.adminReadNamespaceRevisions === 'function') {
@@ -2239,6 +2243,7 @@ export async function handleAdminRequest(runtime: StrataGateRuntime, req: WebReq
       sendJson(res, 200, { kind, models })
     } else if (['/api/stratagate/daily', '/api/stratagate/daily/note', '/api/stratagate/daily/open-directory'].includes(path)) {
       const namespace = url.searchParams.get('namespace')?.trim() ?? ''
+      if (runtime.dailyNotes.scope === 'namespace' && !namespace) throw new AdminHttpError(400, 'namespace is required')
       if (path.endsWith('/open-directory')) {
         if (req.method !== 'POST') throw new AdminHttpError(405, 'Daily directory open requires POST')
         sendJson(res, 200, await runtime.adminOpenDailyDirectory(namespace, AbortSignal.timeout(15_000)))
@@ -2247,7 +2252,7 @@ export async function handleAdminRequest(runtime: StrataGateRuntime, req: WebReq
         if (typeof body.title !== 'string' || typeof body.content !== 'string' || (body.date !== undefined && typeof body.date !== 'string') || (body.old_text !== undefined && typeof body.old_text !== 'string')) throw new AdminHttpError(400, 'date、title、content 或 old_text 格式无效')
         try {
           const result = await runtime.dailyNotes.write(namespace, { title: body.title, content: body.content, ...(typeof body.date === 'string' ? { date: body.date } : {}), ...(typeof body.old_text === 'string' ? { old_text: body.old_text } : {}) })
-          sendJson(res, 200, { scope: 'global', ...result })
+          sendJson(res, 200, { scope: runtime.dailyNotes.scope, ...result })
         } catch (error) {
           if (error instanceof TypeError) throw new AdminHttpError(400, error.message)
           throw new AdminHttpError(409, error instanceof Error ? error.message : String(error))

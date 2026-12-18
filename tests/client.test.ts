@@ -1669,7 +1669,7 @@ describe('StrataGate Web client contract', () => {
 
   it('uses the user-defined DSH Workspace title and keeps the compact header collision-free', () => {
     const source = readFileSync(new URL('../src/client.js', import.meta.url), 'utf8')
-    expect(source).toContain('function MemoryPage({ useWorkspaces, useSessions, navigationState, usePluginSettings, setSessionMemoryEnabled, setMemoryModel, setEffort, resetEffort, setStrataGateStatus, setShortTermStatus, setRetrievalStatus, setSidebarEntry, onOpenDreamingSession, setDailyEnabled, setDailyTimeZone, setDailyInjectionDays })')
+    expect(source).toContain('function MemoryPage({ useWorkspaces, useSessions, navigationState, usePluginSettings, setSessionMemoryEnabled, setMemoryModel, setEffort, resetEffort, setStrataGateStatus, setShortTermStatus, setRetrievalStatus, setSidebarEntry, onOpenDreamingSession, setDailyEnabled, setDailyScope, setDailyTimeZone, setDailyInjectionDays, setDefaultSearchScope })')
     expect(source).toContain("settingsScope.bind({ namespace: 'stratagate-memory' })")
     expect(source).toContain("pluginSettingsScope.set('structuredReasoningEffort', mode)")
     expect(source).toContain("pluginSettingsScope.unset('structuredReasoningEffort')")
@@ -3036,13 +3036,16 @@ describe('daily notes client', () => {
   it('binds confirmed DSH settings values without optimistic updates', async () => {
     const { DailyNotesSettings } = loadSupportHelpers()
     const enabled = vi.fn(async () => true)
+    const scope = vi.fn(async () => true)
     const timezone = vi.fn(async () => true)
     const days = vi.fn(async () => true)
-    const tree = DailyNotesSettings({ usePluginSettings: (select: any) => select({ writable: true, value: { dailyNotesEnabled: false, dailyNotesTimeZone: 'UTC', dailyNotesInjectionDays: 7 } }), setDailyEnabled: enabled, setDailyTimeZone: timezone, setDailyInjectionDays: days })
+    const tree = DailyNotesSettings({ usePluginSettings: (select: any) => select({ writable: true, value: { dailyNotesEnabled: false, dailyNotesScope: 'namespace', dailyNotesTimeZone: 'UTC', dailyNotesInjectionDays: 7 } }), setDailyEnabled: enabled, setDailyScope: scope, setDailyTimeZone: timezone, setDailyInjectionDays: days })
     const props = deepElementProps(tree)
     const toggle = props.find(prop => prop.role === 'switch')
     expect(toggle['aria-checked']).toBe(false)
     toggle.onClick(); await Promise.resolve(); expect(enabled).toHaveBeenCalledWith(true)
+    const scopeSelect = props.find(prop => prop['aria-label'] === '每日笔记作用域')
+    expect(scopeSelect.value).toBe('namespace'); scopeSelect.onChange({ target: { value: 'global' } }); await Promise.resolve(); expect(scope).toHaveBeenCalledWith('global')
     const select = props.find(prop => prop['aria-label'] === '笔记时区')
     expect(select.value).toBe('UTC'); select.onChange({ target: { value: '' } }); await Promise.resolve(); expect(timezone).toHaveBeenCalledWith('')
     const daySelect = props.find(prop => prop['aria-label'] === '带入新会话的天数')
@@ -3053,7 +3056,57 @@ describe('daily notes client', () => {
     expect(JSON.stringify(tree)).toContain('已有笔记保留')
     const source = readFileSync(new URL('../src/client.js', import.meta.url), 'utf8')
     expect(source).toContain("pluginSettingsScope.set('dailyNotesEnabled', enabled)")
+    expect(source).toContain("pluginSettingsScope.set('dailyNotesScope', scope)")
+    expect(source).toContain("pluginSettingsScope.set('defaultSearchScope', scope)")
     expect(source).toContain("pluginSettingsScope.unset('dailyNotesTimeZone')")
+  })
+
+  it('wires dailyNotesScope and defaultSearchScope selectors in MoreHome and reflects scope in DailyNotesPage', async () => {
+    const { MoreHome, DailyNotesPage } = loadSupportHelpers()
+    const setDailyScope = vi.fn(async () => true)
+    const setDefaultSearchScope = vi.fn(async () => true)
+    const moreTree = MoreHome({
+      setView: () => {},
+      selected: { blockTurnSize: 6, blockDecayLambda: 0.3, eventDecayLambda: 0.015, agentMemoryEnabled: true, agentMemoryRetrievalWeight: 1 },
+      workspaceTitles: {},
+      overview: { settingsWritable: true, dailyNotesScope: 'global', defaultSearchScope: 'all' },
+      graphSettings: {},
+      refresh: () => {},
+      namespace: 'dsh:project:demo',
+      dataDirectory: '/tmp/sg',
+      updateSettings: async () => {},
+      savingSettings: false,
+      usePluginSettings: (select: any) => select({ writable: true, value: { dailyNotesScope: 'namespace', defaultSearchScope: 'current' } }),
+      setDailyScope,
+      setDefaultSearchScope,
+    })
+    const moreProps = deepElementProps(moreTree)
+    const dailyScopeSelect = moreProps.find(prop => prop['data-testid'] === 'stratagate-daily-notes-scope-setting')
+    const searchScopeSelect = moreProps.find(prop => prop['data-testid'] === 'stratagate-default-search-scope-setting')
+    expect(dailyScopeSelect?.value).toBe('namespace')
+    expect(searchScopeSelect?.value).toBe('current')
+    dailyScopeSelect.onChange({ target: { value: 'global' } })
+    searchScopeSelect.onChange({ target: { value: 'all' } })
+    await Promise.resolve()
+    expect(setDailyScope).toHaveBeenCalledWith('global')
+    expect(setDefaultSearchScope).toHaveBeenCalledWith('all')
+
+    const nsDaily = loadSupportHelpers([
+      { scope: 'namespace', dates: ['2026-10-28'], injectedDates: ['2026-10-28'], enabled: true, today: '2026-10-28', injectionDays: 3 },
+      false, '', '2026-10-28', { loading: false, date: '2026-10-28', markdown: '', error: '' }, 0, 0, {}, false, '', null, false,
+    ]).DailyNotesPage({
+      namespace: 'dsh:project:demo',
+      usePluginSettings: (select: any) => select({ writable: true, value: { dailyNotesScope: 'namespace' } }),
+    })
+    expect(JSON.stringify(nsDaily)).toContain('当前工作区独立 · 新会话带入最近 3 个有笔记日期')
+    const nsDailyWithoutLiveSettings = loadSupportHelpers([
+      null, false, '', '', { loading: false, date: '', markdown: '', error: '' }, 0, 0, {}, false, '', null, false,
+    ]).DailyNotesPage({
+      namespace: 'dsh:project:demo',
+      dailyNotesScope: 'namespace',
+    })
+    expect(JSON.stringify(nsDailyWithoutLiveSettings)).toContain('当前工作区独立 · 新会话带入最近 3 个有笔记日期')
+    expect(typeof DailyNotesPage).toBe('function')
   })
   it('updates DailyNotesPage injection days immediately and restores the saved value on failure', async () => {
     const index = { dates: ['2026-10-28'], injectedDates: ['2026-10-28'], enabled: true, today: '2026-10-28', injectionDays: 3 }
