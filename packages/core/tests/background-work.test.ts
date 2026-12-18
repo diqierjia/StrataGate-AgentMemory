@@ -759,4 +759,241 @@ describe('rebuildable SQLite background schedule', () => {
       } finally { await reopened.close(); }
     } finally { await memory.close(); await storage.close(); }
   });
+
+  it('aborts resumePendingWork on the first StorageConflictError instead of spinning through remaining pending extraction blocks', async () => {
+    const database = await filename();
+    const namespace = 'extraction-conflict-abort';
+    const seed = await StrataGate.open({
+      database, namespace, blockTurnSize: 1,
+      summarizer: async () => ({ ...(await summary()), shouldExtract: true }),
+    });
+    try {
+      for (let index = 0; index < 5; index++) {
+        await seed.appendTurn({ user: `pending extraction ${index}`, assistant: 'stored' });
+      }
+    } finally { await seed.close(); }
+
+    const extractor = vi.fn(async () => ({ shouldExtract: false, reason: 'none', events: [] }));
+    const worker = await StrataGate.open({
+      database, namespace, blockTurnSize: 1,
+      summarizer: async () => ({ ...(await summary()), shouldExtract: true }),
+      extractor,
+    });
+    let peer: StrataGate | undefined;
+    try {
+      peer = await StrataGate.open({ database, namespace, blockTurnSize: 1 });
+      await peer.appendTurn({ user: 'concurrent turn', assistant: 'stored' }, { deferDerivation: true });
+
+      const saveChanges = vi.spyOn(SqliteStorage.prototype, 'saveChanges');
+      await expect(worker.resumePendingWork()).rejects.toBeInstanceOf(StorageConflictError);
+      expect(saveChanges).toHaveBeenCalledTimes(1);
+      expect(extractor).not.toHaveBeenCalled();
+      saveChanges.mockRestore();
+
+      await worker.reloadFromStorage();
+      await worker.resumePendingWork();
+      expect(worker.listBlocks()).toHaveLength(6);
+      expect(worker.listBlocks().every((block) => block.processingStatus === 'ready')).toBe(true);
+    } finally { await peer?.close(); await worker.close(); }
+  });
+
+  it.each(['summary', 'extraction'] as const)('propagates %s StorageConflictError without a doomed failure write or processing later blocks', async (kind) => {
+    const database = await filename();
+    const namespace = `in-flight-conflict:${kind}`;
+    const seed = await StrataGate.open({
+      database, namespace, blockTurnSize: 1,
+      summarizer: async () => ({ ...(await summary()), shouldExtract: true }),
+    });
+    try {
+      for (let index = 0; index < 3; index++) {
+        await seed.appendTurn({ user: `task ${index}`, assistant: 'stored' }, { deferDerivation: kind === 'summary' });
+      }
+    } finally { await seed.close(); }
+
+    let finish: ((value: never) => void) | undefined;
+    let settled = false;
+    const model = vi.fn(() => new Promise<never>((resolve) => { finish = resolve; }));
+    const worker = await StrataGate.open({
+      database, namespace, blockTurnSize: 1,
+      summarizer: kind === 'summary' ? model : async () => ({ ...(await summary()), shouldExtract: true }),
+      ...(kind === 'extraction' ? { extractor: model } : {}),
+    });
+    let peer: StrataGate | undefined;
+    let running: Promise<unknown> | undefined;
+    try {
+      peer = await StrataGate.open({ database, namespace, blockTurnSize: 1 });
+      running = worker.resumePendingWork();
+      await vi.waitFor(() => expect(model).toHaveBeenCalledTimes(1), { timeout: 5_000 });
+
+      await peer.reloadFromStorage();
+      await peer.appendTurn({ user: 'concurrent turn', assistant: 'stored' }, { deferDerivation: true });
+
+      const saveChanges = vi.spyOn(SqliteStorage.prototype, 'saveChanges');
+      settled = true;
+      finish?.((kind === 'summary' ? { ...(await summary()), shouldExtract: false } : { shouldExtract: false, reason: 'none', events: [] }) as never);
+      await expect(running).rejects.toBeInstanceOf(StorageConflictError);
+      expect(saveChanges).toHaveBeenCalledTimes(1);
+      expect(model).toHaveBeenCalledTimes(1);
+      const jobs = kind === 'summary' ? worker.listSummaryJobs() : worker.listExtractionJobs();
+      expect(jobs.filter((job) => job.status === 'failed')).toHaveLength(0);
+    } finally {
+      if (!settled) {
+        finish?.((kind === 'summary' ? { ...(await summary()), shouldExtract: false } : { shouldExtract: false, reason: 'none', events: [] }) as never);
+      }
+      await running?.catch(() => {});
+      await peer?.close();
+      await worker.close();
+    }
+  });
+
+  it.each(['summary', 'extraction'] as const)('updates live reloaded block cleanly if reloadFromStorage runs during in-flight %s', async (kind) => {
+    const database = await filename();
+    const namespace = `reload-in-flight:${kind}`;
+    const seed = await StrataGate.open({
+      database, namespace, blockTurnSize: 1,
+      summarizer: async () => ({ ...(await summary()), shouldExtract: true }),
+    });
+    let targetBlockId!: string;
+    try {
+      targetBlockId = (await seed.appendTurn({ user: 'target turn', assistant: 'stored' }, { deferDerivation: kind === 'summary' })).sealedBlock!.id;
+    } finally { await seed.close(); }
+
+    let finish: ((value: never) => void) | undefined;
+    let settled = false;
+    const model = vi.fn(() => new Promise<never>((resolve) => { finish = resolve; }));
+    const worker = await StrataGate.open({
+      database, namespace, blockTurnSize: 1,
+      summarizer: kind === 'summary' ? model : async () => ({ ...(await summary()), shouldExtract: true }),
+      ...(kind === 'extraction' ? { extractor: model } : {}),
+    });
+    let peer: StrataGate | undefined;
+    let running: Promise<{ readyBlocks: { id: string; processingStatus: string }[] }> | undefined;
+    try {
+      peer = await StrataGate.open({ database, namespace, blockTurnSize: 1 });
+      running = worker.resumePendingWork();
+      await vi.waitFor(() => expect(model).toHaveBeenCalledTimes(1), { timeout: 5_000 });
+
+      await peer.reloadFromStorage();
+      await peer.appendTurn({ user: 'unrelated turn', assistant: 'stored' }, { deferDerivation: true });
+      await worker.reloadFromStorage();
+
+      const liveBefore = worker.listBlocks().find((block) => block.id === targetBlockId)!;
+      settled = true;
+      finish?.((kind === 'summary'
+        ? { l0Title: 'reloaded title', l0Tags: ['tag'], l1Summary: 'reloaded summary', l2Keypoints: ['kp'], shouldExtract: false }
+        : {
+          shouldExtract: true, reason: 'durable fact',
+          events: [{ title: 'Reloaded fact', summary: 'Committed after concurrent reload.', sourceBlockId: targetBlockId, sourceMessageIds: [liveBefore.l5Raw[0]!.id] }],
+        }) as never);
+
+      const resumed = await running;
+      expect(resumed.readyBlocks.some((block) => block.id === targetBlockId && block.processingStatus === 'ready')).toBe(true);
+      const updated = worker.listBlocks().find((block) => block.id === targetBlockId)!;
+      expect(updated.processingStatus).toBe('ready');
+      if (kind === 'summary') expect(updated.l0Title).toBe('reloaded title');
+      else expect(worker.listEvents()).toHaveLength(1);
+    } finally {
+      if (!settled) {
+        finish?.((kind === 'summary' ? { ...(await summary()), shouldExtract: false } : { shouldExtract: false, reason: 'none', events: [] }) as never);
+      }
+      await running?.catch(() => {});
+      await peer?.close();
+      await worker.close();
+    }
+  });
+
+  it.each(['summary', 'extraction'] as const)('rejects stale in-flight %s completion when reloadFromStorage adopts a newer completion', async (kind) => {
+    const database = await filename();
+    const namespace = `reload-claim-fence:${kind}`;
+    let clock = Date.now();
+    const seed = await StrataGate.open({
+      database, namespace, blockTurnSize: 1, now: () => new Date(clock),
+      summarizer: async () => ({ ...(await summary()), shouldExtract: true }),
+    });
+    let targetBlockId!: string;
+    try {
+      targetBlockId = (await seed.appendTurn({ user: 'fenced turn', assistant: 'stored' }, { deferDerivation: kind === 'summary' })).sealedBlock!.id;
+    } finally { await seed.close(); }
+
+    let finish: ((value: never) => void) | undefined;
+    let settled = false;
+    const model = vi.fn(() => new Promise<never>((resolve) => { finish = resolve; }));
+    const worker = await StrataGate.open({
+      database, namespace, blockTurnSize: 1, now: () => new Date(clock),
+      summarizer: kind === 'summary' ? model : async () => ({ ...(await summary()), shouldExtract: true }),
+      ...(kind === 'extraction' ? { extractor: model } : {}),
+    });
+    let peer: StrataGate | undefined;
+    let running: Promise<unknown> | undefined;
+    try {
+      running = worker.resumePendingWork();
+      await vi.waitFor(() => expect(model).toHaveBeenCalledTimes(1), { timeout: 5_000 });
+
+      clock += DERIVATION_LEASE_MS + 5_000;
+      peer = await StrataGate.open({
+        database, namespace, blockTurnSize: 1, now: () => new Date(clock),
+        summarizer: async () => ({ l0Title: 'peer title', l0Tags: [], l1Summary: 'peer summary', l2Keypoints: [], shouldExtract: kind === 'extraction' }),
+        extractor: async (context) => ({
+          shouldExtract: true, reason: 'peer extracted',
+          events: [{ title: 'Peer fact', summary: 'Committed by peer.', sourceBlockId: context.target.id, sourceMessageIds: [context.target.l5Raw[0]!.id] }],
+        }),
+      });
+      await peer.resumePendingWork({ retryFailed: true });
+
+      await worker.reloadFromStorage();
+      const targetMsgId = worker.listBlocks().find((block) => block.id === targetBlockId)!.l5Raw[0]!.id;
+      settled = true;
+      finish?.((kind === 'summary'
+        ? { l0Title: 'stale title', l0Tags: [], l1Summary: 'stale summary', l2Keypoints: [], shouldExtract: false }
+        : {
+          shouldExtract: true, reason: 'stale duplicate',
+          events: [{ title: 'Stale duplicate', summary: 'Must not be persisted.', sourceBlockId: targetBlockId, sourceMessageIds: [targetMsgId] }],
+        }) as never);
+
+      await expect(running).rejects.toBeInstanceOf(StorageConflictError);
+      const block = worker.listBlocks().find((candidate) => candidate.id === targetBlockId)!;
+      if (kind === 'summary') expect(block.l0Title).toBe('peer title');
+      else expect(worker.listEvents().map((event) => event.title)).toEqual(['Peer fact']);
+    } finally {
+      if (!settled) {
+        finish?.((kind === 'summary' ? { ...(await summary()), shouldExtract: false } : { shouldExtract: false, reason: 'none', events: [] }) as never);
+      }
+      await running?.catch(() => {});
+      await peer?.close();
+      await worker.close();
+    }
+  });
+
+  it('stops between summary and extraction and leaves remaining blocks untouched when shouldYield returns true', async () => {
+    const database = await filename();
+    const namespace = 'resume-should-yield';
+    const seed = await StrataGate.open({ database, namespace, blockTurnSize: 1 });
+    try {
+      for (let index = 0; index < 2; index++) {
+        await seed.appendTurn({ user: `block ${index}`, assistant: 'stored' }, { deferDerivation: true });
+      }
+    } finally { await seed.close(); }
+
+    let yielded = false;
+    const summarizer = vi.fn(async () => {
+      yielded = true;
+      return { ...(await summary()), shouldExtract: true };
+    });
+    const extractor = vi.fn(async () => ({ shouldExtract: false, reason: 'none', events: [] }));
+    const worker = await StrataGate.open({ database, namespace, blockTurnSize: 1, summarizer, extractor });
+    try {
+      const resumed = await worker.resumePendingWork({ shouldYield: () => yielded });
+      expect(summarizer).toHaveBeenCalledTimes(1);
+      expect(extractor).not.toHaveBeenCalled();
+      expect(resumed.readyBlocks).toHaveLength(0);
+      expect(worker.listSummaryJobs().filter((job) => job.status === 'pending' && job.attempts === 0)).toHaveLength(1);
+      expect(worker.listExtractionJobs()).toHaveLength(0);
+
+      yielded = false;
+      await worker.resumePendingWork();
+      expect(summarizer).toHaveBeenCalledTimes(2);
+      expect(extractor).toHaveBeenCalledTimes(2);
+      expect(worker.listBlocks().every((block) => block.processingStatus === 'ready')).toBe(true);
+    } finally { await worker.close(); }
+  });
 });
