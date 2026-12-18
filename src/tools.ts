@@ -2,6 +2,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import type { Session } from '@deepseek-ai/dsh-session'
 import { defineTool as hostDefineTool, type ToolRunContext } from '@deepseek-ai/dsh-tools'
+import type { DailyNotesScope, DefaultSearchScope } from './config.js'
 import type { StrataGateRuntime } from './runtime.js'
 import type {} from '@deepseek-ai/dsh-tools'
 import { toLosslessJson } from './lossless-json.js'
@@ -95,11 +96,13 @@ export function registerMemoryTools(ctx: Context, runtime: StrataGateRuntime): v
       ...(args.offset !== undefined ? { offset: args.offset } : {}),
     }) as never,
   }))
-  registerRetrievalTools(ctx, runtime)
+  const syncRetrievalTools = registerRetrievalTools(ctx, runtime)
 
-  const graphDefinitions = [defineTool({
+  const createGraphDefinitions = (searchScope: DefaultSearchScope) => [defineTool({
     name: 'memory_search_graph',
-    description: 'This tool is provided by the StrataGate plugin. Search the Event-backed Knowledge Graph across workspaces by default; results are grouped by workspace. Use scope=current or workspace to narrow. Results distinguish current and historical information; rankScore is ranking only.' + SEARCH_RESULT_GUIDANCE,
+    description: (searchScope === 'current'
+      ? 'This tool is provided by the StrataGate plugin. Search the Event-backed Knowledge Graph in the current workspace by default; results are grouped by workspace. Use scope=all or workspace to widen. Results distinguish current and historical information; rankScore is ranking only.'
+      : 'This tool is provided by the StrataGate plugin. Search the Event-backed Knowledge Graph across workspaces by default; results are grouped by workspace. Use scope=current or workspace to narrow. Results distinguish current and historical information; rankScore is ranking only.') + SEARCH_RESULT_GUIDANCE,
     parameters: {
       query: { type: 'string', required: true },
       limit: { type: 'integer', description: 'Maximum results, 1-20.' },
@@ -126,13 +129,20 @@ export function registerMemoryTools(ctx: Context, runtime: StrataGateRuntime): v
     execute: async (args, exec) => runtime.expandElement(sessionOf(exec), args.id, args.at, args.workspace) as never,
   })]
   let graphDisposers: Array<() => void> = []
+  let graphSearchScope: DefaultSearchScope | undefined
   let assessmentDisposer: (() => void) | undefined
   let assessmentGraphEnabled: boolean | undefined
   const syncGraphTools = () => {
+    const scope: DefaultSearchScope = runtime.defaultSearchScope ?? 'all'
     if (runtime.graphEnabled === false) {
       for (const dispose of graphDisposers) dispose?.()
       graphDisposers = []
-    } else if (!graphDisposers.length) graphDisposers = graphDefinitions.map(definition => ctx.tools.register(definition))
+      graphSearchScope = undefined
+    } else if (!graphDisposers.length || graphSearchScope !== scope) {
+      for (const dispose of graphDisposers) dispose?.()
+      graphDisposers = createGraphDefinitions(scope).map(definition => ctx.tools.register(definition))
+      graphSearchScope = scope
+    }
     const enabled = runtime.graphEnabled !== false
     if (assessmentGraphEnabled === enabled) return
     assessmentDisposer?.()
@@ -142,9 +152,14 @@ export function registerMemoryTools(ctx: Context, runtime: StrataGateRuntime): v
   syncGraphTools()
   runtime.onGraphAvailabilityChanged?.(syncGraphTools)
   const syncWritingTools = registerWritingTools(ctx, runtime)
-  ctx.on?.('system-prompt/assemble', async (_assembly, _context, next) => {
+  const syncScopeTools = () => {
+    syncRetrievalTools()
     syncGraphTools()
     syncWritingTools()
+  }
+  runtime.onToolConfigChanged?.(syncScopeTools)
+  ctx.on?.('system-prompt/assemble', async (_assembly, _context, next) => {
+    syncScopeTools()
     return next()
   })
 }
@@ -159,7 +174,7 @@ function checkFields(args: object, allowed: string[]): void {
   if (unexpected.length) throw new Error(`Unsupported for this operation: ${unexpected.join(', ')}`)
 }
 
-function registerRetrievalTools(ctx: Context, runtime: StrataGateRuntime): void {
+function registerRetrievalTools(ctx: Context, runtime: StrataGateRuntime): () => void {
   ctx.tools.register(defineTool({
     name: 'memory_topics',
     description: 'This tool is provided by the StrataGate plugin. List topics (current workspace by default) or pass id to read an overview. Navigation only, no evidence batch. Verify via memory_search(kind=events, topic_id).',
@@ -179,9 +194,11 @@ function registerRetrievalTools(ctx: Context, runtime: StrataGateRuntime): void 
       return runtime.expandTopic(sessionOf(exec), id, args.workspace) as never
     },
   }))
-  ctx.tools.register(defineTool({
+  const registerSearchTool = (searchScope: DefaultSearchScope) => ctx.tools.register(defineTool({
     name: 'memory_search',
-    description: 'This tool is provided by the StrataGate plugin. Search across workspaces by default. events: facts and decisions, topic and time filters. unmatchedFilters identifies unmet conditions; participants are actual participants. temporalIntent orders by sourceTime (see sourceTimeBasis); rankScore is relevance only. experiences: proven methods, verify applicability. raw: archived messages, supports session and namespace, no offset. Evidence Gate applies to each batchId, even with no refs.' + SEARCH_RESULT_GUIDANCE,
+    description: (searchScope === 'current'
+      ? 'This tool is provided by the StrataGate plugin. Search the current workspace by default; use scope=all or workspace to search other workspaces. events: facts and decisions, topic and time filters. unmatchedFilters identifies unmet conditions; participants are actual participants. temporalIntent orders by sourceTime (see sourceTimeBasis); rankScore is relevance only. experiences: proven methods, verify applicability. raw: archived messages, supports session and namespace, no offset. Evidence Gate applies to each batchId, even with no refs.'
+      : 'This tool is provided by the StrataGate plugin. Search across workspaces by default. events: facts and decisions, topic and time filters. unmatchedFilters identifies unmet conditions; participants are actual participants. temporalIntent orders by sourceTime (see sourceTimeBasis); rankScore is relevance only. experiences: proven methods, verify applicability. raw: archived messages, supports session and namespace, no offset. Evidence Gate applies to each batchId, even with no refs.') + SEARCH_RESULT_GUIDANCE,
     parameters: {
       kind: { type: 'string', enum: ['events', 'experiences', 'raw'] as const, required: true },
       query: { type: 'string', required: true, description: 'Use names, versions, decisions or outcomes. May be empty to browse topic_id.' },
@@ -215,6 +232,16 @@ function registerRetrievalTools(ctx: Context, runtime: StrataGateRuntime): void 
       }) as never
     },
   }))
+  let searchDisposer: (() => void) | undefined
+  let registeredSearchScope: DefaultSearchScope | undefined
+  const syncSearch = () => {
+    const scope: DefaultSearchScope = runtime.defaultSearchScope ?? 'all'
+    if (searchDisposer && registeredSearchScope === scope) return
+    searchDisposer?.()
+    registeredSearchScope = scope
+    searchDisposer = registerSearchTool(scope)
+  }
+  syncSearch()
   ctx.tools.register(defineTool({
     name: 'memory_read',
     description: 'This tool is provided by the StrataGate plugin. blocks: list conversation Blocks (default session, oldest first). block: expand id to target. event: read Event id with excerpts and sourceHint. Each batchId requires Evidence Gate.',
@@ -240,6 +267,7 @@ function registerRetrievalTools(ctx: Context, runtime: StrataGateRuntime): void 
       return (action === 'block' ? runtime.expandBlock(session, id, args.target, workspace) : runtime.expandEvent(session, id, workspace)) as never
     },
   }))
+  return syncSearch
 }
 
 function registerEvidenceTool(ctx: Context, runtime: StrataGateRuntime, graph: boolean) {
@@ -283,13 +311,20 @@ function registerEvidenceTool(ctx: Context, runtime: StrataGateRuntime, graph: b
 
 function registerWritingTools(ctx: Context, runtime: StrataGateRuntime): () => void {
   let dailyDisposer: (() => void) | undefined
+  let dailyScope: DailyNotesScope | undefined
   let eventDisposer: (() => void) | undefined
   let createEnabled: boolean | undefined
   const sync = () => {
+    const scope: DailyNotesScope = runtime.dailyNotesScope ?? 'global'
     if (!runtime.dailyNotesEnabled) {
       dailyDisposer?.()
       dailyDisposer = undefined
-    } else if (!dailyDisposer) dailyDisposer = registerDailyTool(ctx, runtime)
+      dailyScope = undefined
+    } else if (!dailyDisposer || dailyScope !== scope) {
+      dailyDisposer?.()
+      dailyScope = scope
+      dailyDisposer = registerDailyTool(ctx, runtime, scope)
+    }
     if (eventDisposer && createEnabled === runtime.agentMemoryEnabled) return
     eventDisposer?.()
     createEnabled = runtime.agentMemoryEnabled
@@ -300,10 +335,12 @@ function registerWritingTools(ctx: Context, runtime: StrataGateRuntime): () => v
   return sync
 }
 
-function registerDailyTool(ctx: Context, runtime: StrataGateRuntime) {
+function registerDailyTool(ctx: Context, runtime: StrataGateRuntime, scope: DailyNotesScope = 'global') {
   return ctx.tools.register(defineTool({
     name: 'memory_daily',
-    description: 'This tool is provided by the StrataGate plugin. Shared notes outside Evidence Gate. read by date, search by query or list recent items. write needs title and content. To edit, supply unique exact old_text from a fresh read or tool result, empty replacement deletes. On conflict merge against returned text. Include workspace in notes.',
+    description: scope === 'namespace'
+      ? 'This tool is provided by the StrataGate plugin. Workspace-scoped notes outside Evidence Gate. read by date, search by query or list recent items. write needs title and content. To edit, supply unique exact old_text from a fresh read or tool result, empty replacement deletes. On conflict merge against returned text.'
+      : 'This tool is provided by the StrataGate plugin. Shared notes outside Evidence Gate. read by date, search by query or list recent items. write needs title and content. To edit, supply unique exact old_text from a fresh read or tool result, empty replacement deletes. On conflict merge against returned text. Include workspace in notes.',
     parameters: {
       action: { type: 'string', enum: ['read', 'write'] as const, required: true },
       date: { type: 'string', description: 'YYYY-MM-DD, defaults to today for writes.' },

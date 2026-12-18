@@ -478,8 +478,16 @@ describe('memory topic runtime boundaries', () => {
       expect(await runtime.buildMemoryDirectory(second)).not.toContain('甲项目主题')
       expect(JSON.stringify(await runtime.listTopics(second))).toContain('乙项目主题')
       expect(await runtime.expandTopic(second, firstTopics[0]!.id)).toMatchObject({ namespace: firstNamespace })
-      const crossTopic = await runtime.searchEvents(second, '项目', { topicId: firstTopics[0]!.id, scope: 'current' }) as EventBatch
+      const crossTopic = await runtime.searchEvents(second, '项目', { topicId: firstTopics[0]!.id }) as EventBatch
       expect(eventItems(crossTopic).map(event => event.id)).toContain('same-id')
+      await expect(runtime.searchEvents(second, '项目', { topicId: firstTopics[0]!.id, scope: 'current' })).rejects.toThrow('Unknown or unavailable memory topic')
+
+      runtime.applyLiveDefaultSearchScope('current')
+      await expect(runtime.searchEvents(second, '项目', { topicId: firstTopics[0]!.id })).rejects.toThrow('Unknown or unavailable memory topic')
+      const explicitAllTopic = await runtime.searchEvents(second, '项目', { topicId: firstTopics[0]!.id, scope: 'all' }) as EventBatch
+      expect(eventItems(explicitAllTopic).map(event => event.id)).toContain('same-id')
+      const explicitWorkspaceTopic = await runtime.searchEvents(second, '项目', { topicId: firstTopics[0]!.id, workspace: firstNamespace }) as EventBatch
+      expect(eventItems(explicitWorkspaceTopic).map(event => event.id)).toContain('same-id')
     } finally {
       await runtime.close()
       await rm(directory, { recursive: true, force: true })

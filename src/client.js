@@ -5327,7 +5327,7 @@ window.__ModuleLoader__.load({
       }
       return items
     }
-    function DailyNotesPage({ usePluginSettings, setDailyInjectionDays }) {
+    function DailyNotesPage({ namespace, usePluginSettings, setDailyInjectionDays }) {
       const [index, setIndex] = React.useState(null)
       const [indexLoading, setIndexLoading] = React.useState(true)
       const [indexError, setIndexError] = React.useState('')
@@ -5344,24 +5344,29 @@ window.__ModuleLoader__.load({
       const pluginSettings = usePluginSettings ? usePluginSettings((state) => state) : null
       const liveEnabled = pluginSettings?.value?.dailyNotesEnabled
       const liveInjectionDays = pluginSettings?.value?.dailyNotesInjectionDays
+      const liveScope = pluginSettings?.value?.dailyNotesScope
+      const scope = liveScope === 'namespace' || liveScope === 'global' ? liveScope : (index?.scope === 'namespace' ? 'namespace' : 'global')
+      const queryNamespace = scope === 'namespace' ? (namespace || '') : ''
+      const queryParams = queryNamespace ? { namespace: queryNamespace } : {}
       React.useEffect(() => {
         const abort = new AbortController()
-        setIndexLoading(true); setIndexError(''); setOpenDay(false)
-        void api('daily', {}, { signal: abort.signal }).then(data => {
+        setIndexLoading(true); setIndexError(''); setOpenDay(false); setDayDigests({})
+        if (scope === 'namespace' && !queryNamespace) { setIndex(null); setSelected(''); setIndexLoading(false); return () => abort.abort() }
+        void api('daily', queryParams, { signal: abort.signal }).then(data => {
           if (abort.signal.aborted) return
           setDaysOverride(null)
           setIndex(data); setSelected(current => data.dates.includes(current) ? current : data.injectedDates[0] || data.dates[0] || '')
         }).catch(error => { if (!abort.signal.aborted) setIndexError(String(error.message || error)) }).finally(() => { if (!abort.signal.aborted) setIndexLoading(false) })
         return () => abort.abort()
-      }, [revision])
+      }, [scope, queryNamespace, revision])
       React.useEffect(() => {
         const abort = new AbortController()
         setNote({ loading: Boolean(selected), date: selected, markdown: '', error: '' })
-        if (selected) void api('daily/note', { date: selected }, { signal: abort.signal }).then(data => {
+        if (selected && (scope !== 'namespace' || queryNamespace)) void api('daily/note', { ...queryParams, date: selected }, { signal: abort.signal }).then(data => {
           if (!abort.signal.aborted) setNote({ loading: false, date: selected, markdown: data.markdown, error: '' })
         }).catch(error => { if (!abort.signal.aborted) setNote({ loading: false, date: selected, markdown: '', error: String(error.message || error) }) })
         return () => abort.abort()
-      }, [selected, noteRevision])
+      }, [scope, queryNamespace, selected, noteRevision])
       React.useEffect(() => {
         if (Number.isInteger(liveInjectionDays)) setDaysOverride(null)
       }, [liveInjectionDays])
@@ -5378,10 +5383,10 @@ window.__ModuleLoader__.load({
         let active = true
         const controller = new AbortController()
         const wanted = dates.slice(0, 14).filter(date => !(date in digests))
-        if (!wanted.length || indexError) return () => controller.abort()
+        if (!wanted.length || indexError || (scope === 'namespace' && !queryNamespace)) return () => controller.abort()
         void Promise.all(wanted.map(async date => {
           try {
-            const value = await api('daily/note', { date }, { signal: controller.signal })
+            const value = await api('daily/note', { ...queryParams, date }, { signal: controller.signal })
             return [date, dailyNoteDigest(value?.markdown)]
           } catch { return [date, null] }
         })).then(entries => {
@@ -5393,7 +5398,7 @@ window.__ModuleLoader__.load({
           })
         })
         return () => { active = false; controller.abort() }
-      }, [indexError, dates.join(',')])
+      }, [scope, queryNamespace, indexError, dates.join(',')])
       const stepDays = async (delta) => {
         if (!setDailyInjectionDays || daySaving) return
         const next = Math.min(30, Math.max(1, injectionDays + delta))
@@ -5471,10 +5476,11 @@ window.__ModuleLoader__.load({
         return rows
       }
       const showNotePanel = Boolean(openDay)
+      const scopeLabel = scope === 'namespace' ? '当前工作区独立' : '跨工作区共享'
       return h('div', { className: 'sg-daily' },
         h('div', { className: 'sg-pg-head' },
           h('div', { className: 'sg-pg-title' }, h('i', { className: 'sg-sw sand', 'aria-hidden': 'true' }), h('h2', null, '短期记忆')),
-          h('span', { className: 'sg-pg-tag' }, enabled ? '跨工作区共享 · 新会话带入最近 ' + injectionDays + ' 个有笔记日期' : '跨工作区共享 · 已暂停注入'),
+          h('span', { className: 'sg-pg-tag' }, enabled ? scopeLabel + ' · 新会话带入最近 ' + injectionDays + ' 个有笔记日期' : scopeLabel + ' · 已暂停注入'),
           setDailyInjectionDays ? h('span', { className: 'sg-pg-end' },
             h('span', { className: 'sg-stp-label' }, '带入'),
             h('span', { className: 'sg-stp', role: 'group', 'aria-label': '带入新会话的天数' },
@@ -6242,7 +6248,7 @@ window.__ModuleLoader__.load({
         h('button', { type: 'button', 'aria-label': '增加' + label, disabled: disabled || !Number.isFinite(current) || current >= max, onClick: () => bump(1) }, '+'))
     }
 
-    function MoreHome({ setView, selected, workspaceTitles, overview = {}, graphSettings, refresh, namespace, dataDirectory, updateSettings, savingSettings, usePluginSettings, setSessionMemoryEnabled, setStrataGateStatus, setShortTermStatus, setRetrievalStatus, setSidebarEntry, setDailyEnabled, setDailyTimeZone, setDailyInjectionDays }) {
+    function MoreHome({ setView, selected, workspaceTitles, overview = {}, graphSettings, refresh, namespace, dataDirectory, updateSettings, savingSettings, usePluginSettings, setSessionMemoryEnabled, setStrataGateStatus, setShortTermStatus, setRetrievalStatus, setSidebarEntry, setDailyEnabled, setDailyScope, setDailyTimeZone, setDailyInjectionDays, setDefaultSearchScope }) {
       const pluginSettings = usePluginSettings ? usePluginSettings((state) => state) : null
       const settingsWritable = pluginSettings?.writable === true
       const sessionMemoryEnabled = pluginSettings?.value?.sessionMemoryEnabled !== undefined
@@ -6320,6 +6326,20 @@ window.__ModuleLoader__.load({
         setSavingKey('dailyTimeZone'); setSettingError({ key: '', text: '' })
         try { if (!await setDailyTimeZone(next)) setSettingError({ key: 'dailyTimeZone', text: '时区未保存，请重试。' }) }
         catch (reason) { setSettingError({ key: 'dailyTimeZone', text: '时区保存失败：' + String(reason?.message || reason) }) }
+        finally { setSavingKey('') }
+      }
+      const changeDailyScope = async (next) => {
+        if (!setDailyScope) return
+        setSavingKey('dailyScope'); setSettingError({ key: '', text: '' })
+        try { if (!await setDailyScope(next)) setSettingError({ key: 'dailyScope', text: '笔记范围未保存，请重试。' }) }
+        catch (reason) { setSettingError({ key: 'dailyScope', text: '笔记范围保存失败：' + String(reason?.message || reason) }) }
+        finally { setSavingKey('') }
+      }
+      const changeDefaultSearchScope = async (next) => {
+        if (!setDefaultSearchScope) return
+        setSavingKey('defaultSearchScope'); setSettingError({ key: '', text: '' })
+        try { if (!await setDefaultSearchScope(next)) setSettingError({ key: 'defaultSearchScope', text: '默认检索范围未保存，请重试。' }) }
+        catch (reason) { setSettingError({ key: 'defaultSearchScope', text: '默认检索范围保存失败：' + String(reason?.message || reason) }) }
         finally { setSavingKey('') }
       }
       const copyWorkspace = async () => {
@@ -6412,12 +6432,30 @@ window.__ModuleLoader__.load({
       }
       const localTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone
       const dailyTimeZone = pluginSettings?.value?.dailyNotesTimeZone || ''
+      const dailyScope = pluginSettings?.value?.dailyNotesScope === 'namespace'
+        ? 'namespace'
+        : pluginSettings?.value?.dailyNotesScope === 'global'
+          ? 'global'
+          : (overview?.dailyNotesScope === 'namespace' ? 'namespace' : 'global')
+      const defaultSearchScope = pluginSettings?.value?.defaultSearchScope === 'current'
+        ? 'current'
+        : pluginSettings?.value?.defaultSearchScope === 'all'
+          ? 'all'
+          : (overview?.defaultSearchScope === 'current' ? 'current' : 'all')
       const dailyZones = [...new Set(['Asia/Shanghai', 'Asia/Hong_Kong', 'Asia/Tokyo', 'Asia/Singapore', 'Asia/Kolkata', 'Europe/London', 'Europe/Berlin', 'America/New_York', 'America/Los_Angeles', 'Australia/Sydney', 'UTC', dailyTimeZone].filter(Boolean))]
       const profileRows = [
         h('li', { key: 'profileLimit', className: 'sg-more-embed' }, h(ProfileLimitSettings)),
       ]
       const dailyRows = [
         switchRow({ key: 'daily', title: '写每日笔记', description: '关闭后不再写入，已有笔记保留', checked: pluginSettings?.value?.dailyNotesEnabled !== false, setter: setDailyEnabled }),
+        h('li', { key: 'dailyScope', className: 'sg-more-row' },
+          h('div', null,
+            h('span', { className: 'sg-k2' }, '笔记范围'),
+            h('span', { className: 'sg-s2' }, '默认跨工作区共享；按工作区隔离时各空间独立保存和注入'),
+            rowError('dailyScope', () => setDailyScope?.(dailyScope))),
+          h('select', { className: 'sg-effort-select', style: { maxWidth: '100%', minWidth: 0 }, 'data-testid': 'stratagate-daily-notes-scope-setting', 'aria-label': '每日笔记作用域', value: dailyScope, disabled: !settingsWritable || savingKey === 'dailyScope' || !setDailyScope, onChange: (event) => void changeDailyScope(event.target.value) },
+            h('option', { value: 'global' }, '跨工作区共享'),
+            h('option', { value: 'namespace' }, '按工作区隔离'))),
         h('li', { key: 'days', className: 'sg-more-row' }, h('div', null, h('span', { className: 'sg-k2' }, '带入天数'), h('span', { className: 'sg-s2' }, '取最近有笔记的日期')),
           SettingStepper({ value: pluginSettings?.value?.dailyNotesInjectionDays ?? 3, unit: ' 天', min: 1, max: 30, disabled: !settingsWritable || savingKey === 'dailyDays', label: '带入新会话的天数', onChange: (next) => void stepDays(next) })),
         h('li', { key: 'timezone', className: 'sg-more-row' },
@@ -6441,6 +6479,14 @@ window.__ModuleLoader__.load({
             disabled: overview?.settingsWritable === false || savingKey === 'agentMemory' || savingSettings || !updateSettings,
             onClick: () => void toggleAgentMemory(!agentMemoryEnabled),
           })),
+        h('li', { key: 'defaultSearchScope', className: 'sg-more-row' },
+          h('div', null,
+            h('span', { className: 'sg-k2' }, '默认检索范围'),
+            h('span', { className: 'sg-s2' }, '未传 scope 时 memory_search 与图谱检索的默认范围'),
+            rowError('defaultSearchScope', () => setDefaultSearchScope?.(defaultSearchScope))),
+          h('select', { className: 'sg-effort-select', style: { maxWidth: '100%', minWidth: 0 }, 'data-testid': 'stratagate-default-search-scope-setting', 'aria-label': '默认检索范围', value: defaultSearchScope, disabled: !settingsWritable || savingKey === 'defaultSearchScope' || !setDefaultSearchScope, onChange: (event) => void changeDefaultSearchScope(event.target.value) },
+            h('option', { value: 'all' }, '跨工作区'),
+            h('option', { value: 'current' }, '仅当前工作区'))),
         h('li', { key: 'graph', className: 'sg-more-embed' }, h(GraphSettingsPanel, { state: graphSettings, refresh })),
         ...renderParamRows(longTermParams, longTermChangedKeys),
         goRow('dreaming', 'Dreaming 记忆整理', '自动整理开关、每日来信与 Token 上限', 'dreaming'),
@@ -7840,13 +7886,14 @@ window.__ModuleLoader__.load({
       return h(GraphControlPanel, { state, refresh })
     }
 
-    function DailyNotesSettings({ usePluginSettings, setDailyEnabled, setDailyTimeZone, setDailyInjectionDays, timeZoneOnly = false }) {
+    function DailyNotesSettings({ usePluginSettings, setDailyEnabled, setDailyScope, setDailyTimeZone, setDailyInjectionDays, timeZoneOnly = false }) {
       const settings = usePluginSettings ? usePluginSettings(state => state) : null
       const [saving, setSaving] = React.useState(false)
       const [error, setError] = React.useState('')
       const localTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone
       const timeZone = settings?.value?.dailyNotesTimeZone || ''
       const enabled = settings?.value?.dailyNotesEnabled !== false
+      const scope = settings?.value?.dailyNotesScope === 'namespace' ? 'namespace' : 'global'
       const injectionDays = settings?.value?.dailyNotesInjectionDays ?? 3
       const zones = [...new Set(['Asia/Shanghai', 'Asia/Hong_Kong', 'Asia/Tokyo', 'Asia/Singapore', 'Asia/Kolkata', 'Europe/London', 'Europe/Berlin', 'America/New_York', 'America/Los_Angeles', 'Australia/Sydney', 'UTC', timeZone].filter(Boolean))]
       const save = async (setter, value) => {
@@ -7859,6 +7906,10 @@ window.__ModuleLoader__.load({
       return h('div', { className: 'sg-settings-panel sg-pipeline' },
         !timeZoneOnly ? h('div', { className: 'sg-display-setting' }, h('span', { className: 'sg-display-setting-copy' }, h('span', { className: 'sg-display-setting-title' }, '短期记忆'), h('span', { className: 'sg-display-setting-description' }, '每天一份工作笔记。关闭后不再写入和注入，已有笔记保留。')),
           h('button', { type: 'button', className: 'sg-setting-switch', role: 'switch', 'aria-label': '短期记忆', 'aria-checked': enabled, disabled: disabled || !setDailyEnabled, onClick: () => void save(setDailyEnabled, !enabled) })) : null,
+        !timeZoneOnly ? h('div', { className: 'sg-display-setting' }, h('span', { className: 'sg-display-setting-copy' }, h('span', { className: 'sg-display-setting-title' }, '每日笔记作用域'), h('span', { className: 'sg-display-setting-description' }, '默认跨工作区共享；选择按工作区隔离时各空间独立保存和注入。')),
+          h('select', { className: 'sg-effort-select', 'aria-label': '每日笔记作用域', value: scope, disabled: disabled || !setDailyScope, onChange: event => void save(setDailyScope, event.target.value) },
+            h('option', { value: 'global' }, '跨工作区共享'),
+            h('option', { value: 'namespace' }, '按工作区隔离'))) : null,
         !timeZoneOnly ? h('div', { className: 'sg-display-setting' }, h('span', { className: 'sg-display-setting-copy' }, h('span', { className: 'sg-display-setting-title' }, '带入新会话的天数'), h('span', { className: 'sg-display-setting-description' }, '取最近有笔记的日期，默认 3 天。修改后用于新会话；内容仍受长度上限约束。')),
           h('select', { className: 'sg-effort-select', 'aria-label': '带入新会话的天数', value: injectionDays, disabled: disabled || !setDailyInjectionDays, onChange: event => void save(setDailyInjectionDays, Number(event.target.value)) }, Array.from({ length: 30 }, (_, i) => h('option', { key: i + 1, value: i + 1 }, (i + 1) + ' 天')))) : null,
         h('div', { className: 'sg-stage' }, h('span', null, timeZoneOnly ? '短期记忆笔记时区' : '笔记时区'), h('select', { className: 'sg-effort-select', style: { maxWidth: '100%', minWidth: 0 }, 'aria-label': '笔记时区', value: timeZone, disabled: disabled || !setDailyTimeZone, onChange: event => void save(setDailyTimeZone, event.target.value) }, h('option', { value: '' }, '跟随本机（' + localTimeZone + '）'), zones.map(zone => h('option', { key: zone, value: zone }, zone)))),
@@ -8161,7 +8212,7 @@ window.__ModuleLoader__.load({
         !saved || feedback.kind === 'failed' ? h('button', { type: 'button', className: 'sg-quiet-button', disabled: saving || reading, onClick: () => void readSaved() }, reading ? '正在读取…' : '重新读取配置') : null)
     }
 
-    function SettingsPage({ selected, workspaceTitles, graphSettings, vectorSettings, retrievalSettingsWritable, onRetrievalSettingsSaved, refresh, namespace, dataDirectory, onBack, setView, usePluginSettings, setMemoryModel, setEffort, resetEffort, setDailyEnabled, setDailyTimeZone, setDailyInjectionDays, onDirectoryChanged, onOpenDreamingSession, initialTab = 'models' }) {
+    function SettingsPage({ selected, workspaceTitles, graphSettings, vectorSettings, retrievalSettingsWritable, onRetrievalSettingsSaved, refresh, namespace, dataDirectory, onBack, setView, usePluginSettings, setMemoryModel, setEffort, resetEffort, setDailyEnabled, setDailyScope, setDailyTimeZone, setDailyInjectionDays, setDefaultSearchScope, onDirectoryChanged, onOpenDreamingSession, initialTab = 'models' }) {
       const [activeTab, setActiveTab] = React.useState(initialTab)
       const [directoryOpening, setDirectoryOpening] = React.useState(false)
       const [directoryFeedback, setDirectoryFeedback] = React.useState({ kind: '', text: '' })
@@ -8365,7 +8416,7 @@ window.__ModuleLoader__.load({
           h('div', { className: 'sg-heat-scale' }, h('span', null, heatmap.length > 14 ? '4 周前' : '2 周前'), h('span', null, '今天'))))
     }
 
-    function MemoryPage({ useWorkspaces, useSessions, navigationState, usePluginSettings, setSessionMemoryEnabled, setMemoryModel, setEffort, resetEffort, setStrataGateStatus, setShortTermStatus, setRetrievalStatus, setSidebarEntry, onOpenDreamingSession, setDailyEnabled, setDailyTimeZone, setDailyInjectionDays }) {
+    function MemoryPage({ useWorkspaces, useSessions, navigationState, usePluginSettings, setSessionMemoryEnabled, setMemoryModel, setEffort, resetEffort, setStrataGateStatus, setShortTermStatus, setRetrievalStatus, setSidebarEntry, onOpenDreamingSession, setDailyEnabled, setDailyScope, setDailyTimeZone, setDailyInjectionDays, setDefaultSearchScope }) {
       const TAB_SWATCH = { profile: 'ink', short: 'water', daily: 'sand', long: 'lib' }
       const workspaceItems = useWorkspaces((state) => state.items)
       const sessionById = useSessions((state) => state.byId || {})
@@ -8686,7 +8737,7 @@ window.__ModuleLoader__.load({
       let content = null
       if (selected && (section === 'long' || view.name === 'support') && loadedNamespaceRef.current !== namespace) content = h(Loading)
       else if (loading && !selected && !namespace) content = h(Loading)
-      else if (view.name === 'settings') content = h(SettingsPage, { workspaceTitles, selected: selected || { blockTurnSize: 6, blockDecayLambda: 0.3, eventDecayLambda: 0.015, agentMemoryEnabled: overview.agentMemoryEnabled !== false, agentMemoryRetrievalWeight: 1, currentTurn: 0, schemaVersion: 12 }, graphSettings: overview.graphSettings, vectorSettings: overview.vectorSettings, retrievalSettingsWritable: overview.settingsWritable, onRetrievalSettingsSaved, refresh, namespace, dataDirectory: overview.dataDirectory, onBack: moreBack, setView, updateSettings, savingSettings, usePluginSettings, setSessionMemoryEnabled, setMemoryModel, setEffort, resetEffort, setDailyEnabled, setDailyTimeZone, setDailyInjectionDays, onDirectoryChanged: refreshDirectory, onOpenDreamingSession })
+      else if (view.name === 'settings') content = h(SettingsPage, { workspaceTitles, selected: selected || { blockTurnSize: 6, blockDecayLambda: 0.3, eventDecayLambda: 0.015, agentMemoryEnabled: overview.agentMemoryEnabled !== false, agentMemoryRetrievalWeight: 1, currentTurn: 0, schemaVersion: 12 }, graphSettings: overview.graphSettings, vectorSettings: overview.vectorSettings, retrievalSettingsWritable: overview.settingsWritable, onRetrievalSettingsSaved, refresh, namespace, dataDirectory: overview.dataDirectory, onBack: moreBack, setView, updateSettings, savingSettings, usePluginSettings, setSessionMemoryEnabled, setMemoryModel, setEffort, resetEffort, setDailyEnabled, setDailyScope, setDailyTimeZone, setDailyInjectionDays, setDefaultSearchScope, onDirectoryChanged: refreshDirectory, onOpenDreamingSession })
       else if (view.name === 'dreaming') content = h('div', { className: 'sg-settings-shell' },
         h(BackBar, { label: '更多', onBack: moreBack }),
         h('div', { className: 'sg-pg-head' }, h('h2', null, 'Dreaming 记忆整理')),
@@ -8694,7 +8745,7 @@ window.__ModuleLoader__.load({
       else if (section === 'overview' && view.name === 'root') content = h(OverviewPage, { key: namespace, selected: overviewSelected, loading, onOpenSection: goSection, usePluginSettings,
         dreaming: selected && namespace ? h(DreamingPanel, { key: namespace, namespace, active: true, available: true, onDirectoryChanged: refreshDirectory, onOpenDreamingSession }) : null })
       else if (section === 'profile' && view.name === 'root') content = h(ProfilePage)
-      else if (section === 'daily' && view.name === 'root') content = h(DailyNotesPage, { usePluginSettings, setDailyInjectionDays })
+      else if (section === 'daily' && view.name === 'root') content = h(DailyNotesPage, { namespace, usePluginSettings, setDailyInjectionDays })
       else if (!selected && section !== 'more') content = h(Empty, { title: '还没有记忆', copy: '完成一些 DSH 对话后，会话记忆和长期记忆会出现在这里。' })
       else if (view.name === 'event') content = h(EventDetail, {
         event: view.item,
@@ -8725,7 +8776,7 @@ window.__ModuleLoader__.load({
       else content = h(React.Fragment, null,
         loading ? h(Loading) : section === 'short' ? h(ShortTermPage, { key: namespace + ':' + conversationId, blockTurnSize: selected?.blockTurnSize || 6, blocks: data.blocks, blockPage: data.pagination?.blocks, openBlock: data.openBlock, conversations, activeThreadId: conversationId || data.activeThreadId || '', namespace, onConversationChange: selectConversation, refresh, usePluginSettings, sessionMemoryEnabled: overview.sessionMemoryEnabled })
           : section === 'long' ? null
-            : h(MoreHome, { setView, selected, workspaceTitles, overview, graphSettings: overview.graphSettings, refresh, namespace, dataDirectory: overview.dataDirectory, updateSettings, savingSettings, usePluginSettings, setSessionMemoryEnabled, setStrataGateStatus, setShortTermStatus, setRetrievalStatus, setSidebarEntry, setDailyEnabled, setDailyTimeZone, setDailyInjectionDays }))
+            : h(MoreHome, { setView, selected, workspaceTitles, overview, graphSettings: overview.graphSettings, refresh, namespace, dataDirectory: overview.dataDirectory, updateSettings, savingSettings, usePluginSettings, setSessionMemoryEnabled, setStrataGateStatus, setShortTermStatus, setRetrievalStatus, setSidebarEntry, setDailyEnabled, setDailyScope, setDailyTimeZone, setDailyInjectionDays, setDefaultSearchScope }))
 
       return h('main', { className: 'sg-memory sg-unified-top' + (section === 'overview' && view.name === 'root' ? ' sg-overview-page' : '') + (view.name === 'duplicates' ? ' sg-memory-review' : '') + (view.name === 'settings' || view.name === 'display' || view.name === 'dreaming' || (section === 'more' && view.name === 'root') ? ' sg-settings-page' : ''), 'data-testid': 'stratagate-memory-ui' },
         h('style', null, css + DUPLICATE_STYLES + DAILY_NOTES_CSS + R6_STYLES),
@@ -8803,8 +8854,10 @@ window.__ModuleLoader__.load({
           setMemoryModel: pluginSettingsScope ? selection => pluginSettingsScope.set('memoryModel', selection) : null,
           setEffort: pluginSettingsScope ? (mode) => pluginSettingsScope.set('structuredReasoningEffort', mode) : null,
           setDailyEnabled: pluginSettingsScope ? enabled => pluginSettingsScope.set('dailyNotesEnabled', enabled) : null,
+          setDailyScope: pluginSettingsScope ? scope => pluginSettingsScope.set('dailyNotesScope', scope) : null,
           setDailyInjectionDays: pluginSettingsScope ? days => pluginSettingsScope.set('dailyNotesInjectionDays', days) : null,
           setDailyTimeZone: pluginSettingsScope ? zone => zone ? pluginSettingsScope.set('dailyNotesTimeZone', zone) : pluginSettingsScope.unset('dailyNotesTimeZone') : null,
+          setDefaultSearchScope: pluginSettingsScope ? scope => pluginSettingsScope.set('defaultSearchScope', scope) : null,
           resetEffort: pluginSettingsScope ? () => pluginSettingsScope.unset('structuredReasoningEffort') : null,
           setStrataGateStatus: pluginSettingsScope ? (visible) => pluginSettingsScope.set('showStrataGateStatus', visible) : null,
           setShortTermStatus: pluginSettingsScope ? (visible) => pluginSettingsScope.set('showShortTermStatus', visible) : null,
@@ -8827,8 +8880,10 @@ window.__ModuleLoader__.load({
         ...(pluginSettingsScope ? { hooks: { pluginSettings: pluginSettingsScope } } : {}),
         setEffort: pluginSettingsScope ? (mode) => pluginSettingsScope.set('structuredReasoningEffort', mode) : null,
           setDailyEnabled: pluginSettingsScope ? enabled => pluginSettingsScope.set('dailyNotesEnabled', enabled) : null,
+          setDailyScope: pluginSettingsScope ? scope => pluginSettingsScope.set('dailyNotesScope', scope) : null,
           setDailyInjectionDays: pluginSettingsScope ? days => pluginSettingsScope.set('dailyNotesInjectionDays', days) : null,
           setDailyTimeZone: pluginSettingsScope ? zone => zone ? pluginSettingsScope.set('dailyNotesTimeZone', zone) : pluginSettingsScope.unset('dailyNotesTimeZone') : null,
+          setDefaultSearchScope: pluginSettingsScope ? scope => pluginSettingsScope.set('defaultSearchScope', scope) : null,
         resetEffort: pluginSettingsScope ? () => pluginSettingsScope.unset('structuredReasoningEffort') : null,
         setStrataGateStatus: pluginSettingsScope ? (visible) => pluginSettingsScope.set('showStrataGateStatus', visible) : null,
         setShortTermStatus: pluginSettingsScope ? (visible) => pluginSettingsScope.set('showShortTermStatus', visible) : null,

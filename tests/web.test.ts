@@ -1837,4 +1837,58 @@ describe('read-only daily-note admin routes', () => {
       await rm(directory, { recursive: true, force: true })
     }
   })
+
+  it('isolates daily-note admin routes by namespace and reflects live scope changes in overview and dashboard ETag', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'stratagate-daily-ns-api-'))
+    const opened = vi.fn(async () => {})
+    const runtime = new StrataGateRuntime(
+      resolveConfig({
+        database: join(root, 'memory.db'),
+        dailyNotesScope: 'namespace',
+        defaultSearchScope: 'current',
+        dailyNotesTimeZone: 'Asia/Shanghai',
+      }),
+      { isReady: () => false, onAdaptersUpdated: () => () => {} } as unknown as DshModelBridge,
+      () => {},
+      async () => {},
+      () => undefined,
+      opened,
+    )
+    try {
+      expect((await request('/api/stratagate/daily', 'GET', runtime)).status).toBe(400)
+      expect((await request('/api/stratagate/daily/note?date=2026-10-28', 'GET', runtime)).status).toBe(400)
+      expect((await request('/api/stratagate/daily/open-directory', 'POST', runtime)).status).toBe(400)
+
+      const writeA = await request('/api/stratagate/daily?namespace=ns-a', 'POST', runtime, { date: '2026-10-28', title: 'Task', content: 'A only' })
+      expect(writeA).toMatchObject({ status: 200, body: { scope: 'namespace', date: '2026-10-28' } })
+      const writeB = await request('/api/stratagate/daily?namespace=ns-b', 'POST', runtime, { date: '2026-10-28', title: 'Task', content: 'B only' })
+      expect(writeB).toMatchObject({ status: 200, body: { scope: 'namespace', date: '2026-10-28' } })
+
+      const noteA = await request('/api/stratagate/daily/note?namespace=ns-a&date=2026-10-28', 'GET', runtime)
+      const noteB = await request('/api/stratagate/daily/note?namespace=ns-b&date=2026-10-28', 'GET', runtime)
+      expect(noteA.body).toMatchObject({ scope: 'namespace', markdown: expect.stringContaining('A only') })
+      expect(noteA.body.markdown).not.toContain('B only')
+      expect(noteB.body).toMatchObject({ scope: 'namespace', markdown: expect.stringContaining('B only') })
+      expect(noteB.body.markdown).not.toContain('A only')
+
+      expect((await request('/api/stratagate/daily?namespace=ns-empty', 'GET', runtime)).body).toMatchObject({ scope: 'namespace', dates: [] })
+
+      const openA = await request('/api/stratagate/daily/open-directory?namespace=ns-a', 'POST', runtime)
+      expect(openA).toMatchObject({ status: 200, body: { opened: true, scope: 'namespace', path: runtime.dailyNotes.directory('ns-a') } })
+
+      const overviewBefore = await request('/api/stratagate/overview', 'GET', runtime)
+      expect(overviewBefore.body).toMatchObject({ dailyNotesScope: 'namespace', defaultSearchScope: 'current' })
+      const dashBefore = await request('/api/stratagate/dashboard', 'GET', runtime)
+
+      runtime.applyLiveDailyNotes(true, 'Asia/Shanghai', 3, 'global')
+      runtime.applyLiveDefaultSearchScope('all')
+      const overviewAfter = await request('/api/stratagate/overview', 'GET', runtime)
+      expect(overviewAfter.body).toMatchObject({ dailyNotesScope: 'global', defaultSearchScope: 'all' })
+      const dashAfter = await request('/api/stratagate/dashboard', 'GET', runtime)
+      expect(dashAfter.headers.ETag).not.toBe(dashBefore.headers.ETag)
+    } finally {
+      await runtime.close()
+      await rm(root, { recursive: true, force: true })
+    }
+  })
 })

@@ -15,6 +15,7 @@ import { StrataGate } from '@diqier/stratagate'
 import { SqliteStorage } from '@diqier/stratagate/sqlite'
 import { describe, expect, it, vi, type MockInstance } from 'vitest'
 import * as plugin from '../src/index.js'
+import { liveConfigValue } from '../src/config.js'
 import { AGENT_FEEDBACK_ENABLED, registerMemoryTools } from '../src/tools.js'
 import { emptyProfile, PROFILE_FIELDS } from '../packages/core/src/profile.js'
 import { StrataGateRuntime } from '../src/runtime.js'
@@ -412,6 +413,8 @@ describe('DSH plugin composition', () => {
         entry: {
           structuredReasoningEffort: expected,
           sessionMemoryEnabled: true,
+          dailyNotesScope: 'global',
+          defaultSearchScope: 'all',
           showStrataGateStatus: true,
           showShortTermStatus: true,
           showRetrievalStatus: true,
@@ -836,6 +839,83 @@ Memory writing:
         properties: { action: { enum: ['update', 'forget'] } },
       })
     } finally {
+      await ctx.fiber.dispose()
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+
+  it('defaults memory_search and memory_search_graph to current workspace when defaultSearchScope=current and updates tool descriptions live', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'stratagate-dsh-search-scope-'))
+    const dirA = join(directory, 'project-a')
+    const dirB = join(directory, 'project-b')
+    await mkdir(dirA, { recursive: true })
+    await mkdir(dirB, { recursive: true })
+    const database = join(directory, 'memory.db')
+    const { DshMetadataStore } = await import('../src/metadata.js')
+    const controls = new DshMetadataStore(database)
+    const policy = controls.graphSettings()
+    controls.updateGraphSettings(policy.epoch, { enabled: true, epoch: policy.epoch + 1 })
+    controls.close()
+
+    let searchScope: 'all' | 'current' = 'current'
+    const ctx = new Context()
+    let disposePlugin: (() => Promise<void>) | undefined
+    try {
+      await ctx.plugin(LlmRuntime)
+      await ctx.plugin(SystemPrompt, {})
+      await ctx.plugin(ToolRuntime, { mode: 'native' })
+      await ctx.plugin(AgentDefaultModelConfig, { provider: 'test', model: 'test' })
+      ctx.provide('webServer', { host: '127.0.0.1', port: 10261, register: () => () => {} })
+      expect(liveConfigValue(plugin.Config({ database, defaultSearchScope: 'current' }).defaultSearchScope)).toBe('current')
+      disposePlugin = await plugin.apply(ctx, {
+        database,
+        namespaceMode: 'project',
+        defaultSearchScope: { get: () => searchScope } as unknown as 'current',
+      })
+
+      expect(ctx.tools.get('memory_search')!.description).toContain('Search the current workspace by default')
+      expect(ctx.tools.get('memory_search')!.description).toContain('scope=all')
+      expect(ctx.tools.get('memory_search_graph')!.description).toContain('in the current workspace by default')
+      expect(ctx.tools.get('memory_search_graph')!.description).toContain('scope=all')
+
+      const makeSession = (id: string, cwd: string) => ({
+        id,
+        header: { id, version: 0, createdAt: 0, cwd },
+        snapshotEvents: () => [],
+        eventAt: () => undefined,
+        deriveMessages: () => [],
+      }) as unknown as Session
+      const agentA = { session: makeSession('scope-a', dirA) } as Agent
+      const agentB = { session: makeSession('scope-b', dirB) } as Agent
+      const runTool = (agent: Agent, name: string, args: object, callId: string) =>
+        ctx.tools.get(name)!.execute(args as never, { agent, callId } as never) as Promise<any>
+
+      await runTool(agentA, 'memory_event', { action: 'create', title: 'Alpha secret', content: 'Project Alpha uses Rust backend.' }, 'create-a')
+      await runTool(agentB, 'memory_event', { action: 'create', title: 'Beta note', content: 'Project Beta uses Python backend.' }, 'create-b')
+
+      // Default search in B must stay inside B when defaultSearchScope='current'.
+      const defaultInB = await runTool(agentB, 'memory_search', { kind: 'events', query: 'backend' }, 'search-b-default')
+      expect(defaultInB.groups.flatMap((g: any) => g.items).map((i: any) => i.title)).toEqual(['Beta note'])
+      expect(JSON.stringify(defaultInB)).not.toContain('Alpha secret')
+
+      // Explicit scope='all' or workspace crosses into A.
+      const explicitAllInB = await runTool(agentB, 'memory_search', { kind: 'events', query: 'Rust', scope: 'all' }, 'search-b-all')
+      expect(explicitAllInB.groups.flatMap((g: any) => g.items).map((i: any) => i.title)).toContain('Alpha secret')
+
+      const rawDefaultInB = await runTool(agentB, 'memory_search', { kind: 'raw', query: 'Rust' }, 'raw-b-default')
+      expect(rawDefaultInB.scope).toBe('current')
+      expect(rawDefaultInB.groups).toEqual([])
+
+      // Live volatile toggle to 'all' updates tool descriptions and default search immediately.
+      searchScope = 'all'
+      ;(ctx.emit as (name: string) => void)('loader/volatile-update')
+      expect(ctx.tools.get('memory_search')!.description).toContain('Search across workspaces by default')
+      expect(ctx.tools.get('memory_search_graph')!.description).toContain('across workspaces by default')
+
+      const afterToggleInB = await runTool(agentB, 'memory_search', { kind: 'events', query: 'Rust' }, 'search-b-after-toggle')
+      expect(afterToggleInB.groups.flatMap((g: any) => g.items).map((i: any) => i.title)).toContain('Alpha secret')
+    } finally {
+      await disposePlugin?.()
       await ctx.fiber.dispose()
       await rm(directory, { recursive: true, force: true })
     }

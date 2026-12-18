@@ -227,7 +227,7 @@
       }
       return items
     }
-    function DailyNotesPage({ usePluginSettings, setDailyInjectionDays }) {
+    function DailyNotesPage({ namespace, usePluginSettings, setDailyInjectionDays }) {
       const [index, setIndex] = React.useState(null)
       const [indexLoading, setIndexLoading] = React.useState(true)
       const [indexError, setIndexError] = React.useState('')
@@ -244,24 +244,29 @@
       const pluginSettings = usePluginSettings ? usePluginSettings((state) => state) : null
       const liveEnabled = pluginSettings?.value?.dailyNotesEnabled
       const liveInjectionDays = pluginSettings?.value?.dailyNotesInjectionDays
+      const liveScope = pluginSettings?.value?.dailyNotesScope
+      const scope = liveScope === 'namespace' || liveScope === 'global' ? liveScope : (index?.scope === 'namespace' ? 'namespace' : 'global')
+      const queryNamespace = scope === 'namespace' ? (namespace || '') : ''
+      const queryParams = queryNamespace ? { namespace: queryNamespace } : {}
       React.useEffect(() => {
         const abort = new AbortController()
-        setIndexLoading(true); setIndexError(''); setOpenDay(false)
-        void api('daily', {}, { signal: abort.signal }).then(data => {
+        setIndexLoading(true); setIndexError(''); setOpenDay(false); setDayDigests({})
+        if (scope === 'namespace' && !queryNamespace) { setIndex(null); setSelected(''); setIndexLoading(false); return () => abort.abort() }
+        void api('daily', queryParams, { signal: abort.signal }).then(data => {
           if (abort.signal.aborted) return
           setDaysOverride(null)
           setIndex(data); setSelected(current => data.dates.includes(current) ? current : data.injectedDates[0] || data.dates[0] || '')
         }).catch(error => { if (!abort.signal.aborted) setIndexError(String(error.message || error)) }).finally(() => { if (!abort.signal.aborted) setIndexLoading(false) })
         return () => abort.abort()
-      }, [revision])
+      }, [scope, queryNamespace, revision])
       React.useEffect(() => {
         const abort = new AbortController()
         setNote({ loading: Boolean(selected), date: selected, markdown: '', error: '' })
-        if (selected) void api('daily/note', { date: selected }, { signal: abort.signal }).then(data => {
+        if (selected && (scope !== 'namespace' || queryNamespace)) void api('daily/note', { ...queryParams, date: selected }, { signal: abort.signal }).then(data => {
           if (!abort.signal.aborted) setNote({ loading: false, date: selected, markdown: data.markdown, error: '' })
         }).catch(error => { if (!abort.signal.aborted) setNote({ loading: false, date: selected, markdown: '', error: String(error.message || error) }) })
         return () => abort.abort()
-      }, [selected, noteRevision])
+      }, [scope, queryNamespace, selected, noteRevision])
       React.useEffect(() => {
         if (Number.isInteger(liveInjectionDays)) setDaysOverride(null)
       }, [liveInjectionDays])
@@ -278,10 +283,10 @@
         let active = true
         const controller = new AbortController()
         const wanted = dates.slice(0, 14).filter(date => !(date in digests))
-        if (!wanted.length || indexError) return () => controller.abort()
+        if (!wanted.length || indexError || (scope === 'namespace' && !queryNamespace)) return () => controller.abort()
         void Promise.all(wanted.map(async date => {
           try {
-            const value = await api('daily/note', { date }, { signal: controller.signal })
+            const value = await api('daily/note', { ...queryParams, date }, { signal: controller.signal })
             return [date, dailyNoteDigest(value?.markdown)]
           } catch { return [date, null] }
         })).then(entries => {
@@ -293,7 +298,7 @@
           })
         })
         return () => { active = false; controller.abort() }
-      }, [indexError, dates.join(',')])
+      }, [scope, queryNamespace, indexError, dates.join(',')])
       const stepDays = async (delta) => {
         if (!setDailyInjectionDays || daySaving) return
         const next = Math.min(30, Math.max(1, injectionDays + delta))
@@ -371,10 +376,11 @@
         return rows
       }
       const showNotePanel = Boolean(openDay)
+      const scopeLabel = scope === 'namespace' ? '当前工作区独立' : '跨工作区共享'
       return h('div', { className: 'sg-daily' },
         h('div', { className: 'sg-pg-head' },
           h('div', { className: 'sg-pg-title' }, h('i', { className: 'sg-sw sand', 'aria-hidden': 'true' }), h('h2', null, '短期记忆')),
-          h('span', { className: 'sg-pg-tag' }, enabled ? '跨工作区共享 · 新会话带入最近 ' + injectionDays + ' 个有笔记日期' : '跨工作区共享 · 已暂停注入'),
+          h('span', { className: 'sg-pg-tag' }, enabled ? scopeLabel + ' · 新会话带入最近 ' + injectionDays + ' 个有笔记日期' : scopeLabel + ' · 已暂停注入'),
           setDailyInjectionDays ? h('span', { className: 'sg-pg-end' },
             h('span', { className: 'sg-stp-label' }, '带入'),
             h('span', { className: 'sg-stp', role: 'group', 'aria-label': '带入新会话的天数' },
