@@ -1451,6 +1451,44 @@ describe('memory topic model projection', () => {
     await expect(bridge.run(session, () => bridge.topicProjector(context()))).rejects.toThrow(invalid === 'absent' ? /schema mismatch/ : /section/);
   })
 
+  it('accepts blank optional labels and missing overviews in one call', async () => {
+    const chapter = {
+      title: '迁移', description: '数据库迁移记录', sourceEventIds: ['evt_topic_new'],
+      sections: [{ title: '计划', sourceEventIds: ['evt_topic_new'] }],
+    }
+    const entry = { kind: 'scope', text: '涵盖迁移计划。', sourceEventIds: ['evt_topic_new'] }
+    const second = { ...chapter, title: '运维' }
+    const { bridge, session, calls } = modelBridge([{ tool: { topics: [
+      { ...chapter, topicId: ' \t' }, { ...second, overview: [{ ...entry, title: '　' }] },
+    ] } }])
+    expect(await bridge.run(session, () => bridge.topicProjector(context()))).toStrictEqual({
+      topics: [{ ...chapter, overview: [] }, { ...second, overview: [entry] }],
+    })
+    expect(calls).toHaveBeenCalledTimes(1)
+  })
+
+  it('trims the lightweight catalog before detailed chapters and validates against the retained prefix', async () => {
+    const input = context()
+    input.otherExistingTopics = [{ id: 'first', title: '项目' }, { id: 'last', title: '甲'.repeat(60_000) }]
+    const chapter = {
+      title: '项目', description: '项目迁移记录', sourceEventIds: ['evt_topic_new'], overview: [],
+      sections: [{ title: '计划', sourceEventIds: ['evt_topic_new'] }],
+    }
+    const accepted = { topics: [{ ...chapter, topicId: 'first' }] }
+    const { bridge, session, calls } = modelBridge([
+      { tool: { topics: [{ ...chapter, topicId: 'last' }] } }, { tool: accepted },
+    ])
+    expect(await bridge.run(session, () => bridge.topicProjector(input))).toEqual(accepted)
+    expect(calls).toHaveBeenCalledTimes(2)
+    for (const [request] of calls.mock.calls) {
+      const payload = JSON.parse(request.messages[0].content[0].text)
+      expect(payload.otherExistingTopics).toEqual([{ id: 'first', title: '项目' }])
+      expect(payload.existingTopics).toEqual(input.existingTopics)
+      expect(payload.candidateTopicsOmitted).toBe(0)
+    }
+    expect(input.otherExistingTopics).toHaveLength(2)
+  })
+
   it('retries semantic validation without retaining raw topic responses', async () => {
     const invalid = proposal()
     invalid.topics[0]!.overview[0]!.text = 'SQLite 现在是最终选型。'
