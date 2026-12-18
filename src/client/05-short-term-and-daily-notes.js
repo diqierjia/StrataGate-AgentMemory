@@ -227,7 +227,7 @@
       }
       return items
     }
-    function DailyNotesPage({ namespace, usePluginSettings, setDailyInjectionDays }) {
+    function DailyNotesPage({ namespace, dailyNotesScope, usePluginSettings, setDailyInjectionDays }) {
       const [index, setIndex] = React.useState(null)
       const [indexLoading, setIndexLoading] = React.useState(true)
       const [indexError, setIndexError] = React.useState('')
@@ -245,14 +245,18 @@
       const liveEnabled = pluginSettings?.value?.dailyNotesEnabled
       const liveInjectionDays = pluginSettings?.value?.dailyNotesInjectionDays
       const liveScope = pluginSettings?.value?.dailyNotesScope
-      const scope = liveScope === 'namespace' || liveScope === 'global' ? liveScope : (index?.scope === 'namespace' ? 'namespace' : 'global')
+      const scope = liveScope === 'namespace' || liveScope === 'global'
+        ? liveScope
+        : (index?.scope === 'namespace' || index?.scope === 'global'
+          ? index.scope
+          : (dailyNotesScope === 'namespace' ? 'namespace' : 'global'))
       const queryNamespace = scope === 'namespace' ? (namespace || '') : ''
-      const queryParams = queryNamespace ? { namespace: queryNamespace } : {}
+      const requestParams = namespace ? { namespace } : {}
       React.useEffect(() => {
         const abort = new AbortController()
         setIndexLoading(true); setIndexError(''); setOpenDay(false); setDayDigests({})
         if (scope === 'namespace' && !queryNamespace) { setIndex(null); setSelected(''); setIndexLoading(false); return () => abort.abort() }
-        void api('daily', queryParams, { signal: abort.signal }).then(data => {
+        void api('daily', requestParams, { signal: abort.signal }).then(data => {
           if (abort.signal.aborted) return
           setDaysOverride(null)
           setIndex(data); setSelected(current => data.dates.includes(current) ? current : data.injectedDates[0] || data.dates[0] || '')
@@ -262,7 +266,7 @@
       React.useEffect(() => {
         const abort = new AbortController()
         setNote({ loading: Boolean(selected), date: selected, markdown: '', error: '' })
-        if (selected && (scope !== 'namespace' || queryNamespace)) void api('daily/note', { ...queryParams, date: selected }, { signal: abort.signal }).then(data => {
+        if (selected && (scope !== 'namespace' || queryNamespace)) void api('daily/note', { ...requestParams, date: selected }, { signal: abort.signal }).then(data => {
           if (!abort.signal.aborted) setNote({ loading: false, date: selected, markdown: data.markdown, error: '' })
         }).catch(error => { if (!abort.signal.aborted) setNote({ loading: false, date: selected, markdown: '', error: String(error.message || error) }) })
         return () => abort.abort()
@@ -286,7 +290,7 @@
         if (!wanted.length || indexError || (scope === 'namespace' && !queryNamespace)) return () => controller.abort()
         void Promise.all(wanted.map(async date => {
           try {
-            const value = await api('daily/note', { ...queryParams, date }, { signal: controller.signal })
+            const value = await api('daily/note', { ...requestParams, date }, { signal: controller.signal })
             return [date, dailyNoteDigest(value?.markdown)]
           } catch { return [date, null] }
         })).then(entries => {

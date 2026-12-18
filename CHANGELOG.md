@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.26
+
+- 新增可选配置 `dailyNotesScope`（默认 `global` 跨工作区共享，可切 `namespace` 按工作区独立保存与注入）和 `defaultSearchScope`（默认 `all` 跨工作区检索，可切 `current` 仅检索当前工作区），支持配置文件与设置界面自由切换，工具描述、提示词与网页端同步生效（PR #266，感谢 @yanjingzhaisun）。
+
 ## 0.4.25
 
 - 重构 Core 图谱节点检索：将匹配、排序和证据结果组装从存储模块拆分，保持检索接口与结果行为一致。

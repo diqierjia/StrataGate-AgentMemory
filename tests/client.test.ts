@@ -3099,6 +3099,13 @@ describe('daily notes client', () => {
       usePluginSettings: (select: any) => select({ writable: true, value: { dailyNotesScope: 'namespace' } }),
     })
     expect(JSON.stringify(nsDaily)).toContain('当前工作区独立 · 新会话带入最近 3 个有笔记日期')
+    const nsDailyWithoutLiveSettings = loadSupportHelpers([
+      null, false, '', '', { loading: false, date: '', markdown: '', error: '' }, 0, 0, {}, false, '', null, false,
+    ]).DailyNotesPage({
+      namespace: 'dsh:project:demo',
+      dailyNotesScope: 'namespace',
+    })
+    expect(JSON.stringify(nsDailyWithoutLiveSettings)).toContain('当前工作区独立 · 新会话带入最近 3 个有笔记日期')
     expect(typeof DailyNotesPage).toBe('function')
   })
   it('updates DailyNotesPage injection days immediately and restores the saved value on failure', async () => {

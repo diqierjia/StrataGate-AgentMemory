@@ -454,7 +454,7 @@
         h('li', { key: 'defaultSearchScope', className: 'sg-more-row' },
           h('div', null,
             h('span', { className: 'sg-k2' }, '默认检索范围'),
-            h('span', { className: 'sg-s2' }, '未传 scope 时 memory_search 与图谱检索的默认范围'),
+            h('span', { className: 'sg-s2' }, '助手主动检索长期记忆和知识图谱时的默认范围'),
             rowError('defaultSearchScope', () => setDefaultSearchScope?.(defaultSearchScope))),
           h('select', { className: 'sg-effort-select', style: { maxWidth: '100%', minWidth: 0 }, 'data-testid': 'stratagate-default-search-scope-setting', 'aria-label': '默认检索范围', value: defaultSearchScope, disabled: !settingsWritable || savingKey === 'defaultSearchScope' || !setDefaultSearchScope, onChange: (event) => void changeDefaultSearchScope(event.target.value) },
             h('option', { value: 'all' }, '跨工作区'),

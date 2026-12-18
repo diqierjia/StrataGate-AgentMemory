@@ -75,6 +75,7 @@ export class DailyNotes {
       for (const source of sources) {
         const files = (await readdir(join(root, source))).filter(name => /^\d{4}-\d{2}-\d{2}\.md$/.test(name)).sort()
         for (const file of files) {
+          try { await stat(join(root, source, `.isolated-${file}`)); continue } catch (error) { if (!missing(error)) throw error }
           const id = `${source}-${file}`
           const done = join(stateDir, `${id}.done`)
           try { await stat(done); continue } catch (error) { if (!missing(error)) throw error }
@@ -183,6 +184,9 @@ export class DailyNotes {
         await writeFile(temporary, updated, { encoding: 'utf8', flag: 'wx' })
         if (previous !== undefined) { await writeFile(backup, previous, { encoding: 'utf8', flag: 'wx' }); await rename(backup, `${path}.bak`) }
         await checkpoint?.beforePublish()
+        if (this.scope === 'namespace') {
+          await writeFile(join(dirname(path), `.isolated-${date}.md`), '', 'utf8')
+        }
         await rename(temporary, path)
       } finally { await rm(temporary, { force: true }); await rm(backup, { force: true }) }
       const info = checkpoint ? await stat(path) : undefined

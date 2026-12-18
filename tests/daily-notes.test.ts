@@ -318,12 +318,17 @@ describe('daily DSH integration', () => {
       const snapAAfterDispose = (await assemble(sharedIdA)).sections.find(s => s.name === 'stratagate:daily-notes')!.text
       expect(snapAAfterDispose).toContain('Updated A')
 
-      // Live volatile switch back to global updates protocol & tool description immediately.
+      // Live volatile switch back to global updates protocol & tool description immediately,
+      // and must not silently merge notes created in namespace isolation mode into daily/global.
       currentScope = 'global'
       ;(ctx.emit as (name: string) => void)('loader/volatile-update')
       const promptGlobal = await assemble(agentA)
       expect(promptGlobal.sections.find(s => s.name === 'tool:stratagate-memory')!.text).toContain('shared cross-workspace')
       expect(ctx.tools.get('memory_daily')!.description).toContain('Shared notes outside Evidence Gate')
+      const snapGlobal = promptGlobal.sections.find(s => s.name === 'stratagate:daily-notes')!.text
+      expect(snapGlobal).toContain('No daily notes yet.')
+      expect(snapGlobal).not.toContain('Updated A')
+      expect(snapGlobal).not.toContain('Only in B')
     } finally { await disposePlugin?.(); await ctx.fiber.dispose() }
   })
 })

@@ -5327,7 +5327,7 @@ window.__ModuleLoader__.load({
       }
       return items
     }
-    function DailyNotesPage({ namespace, usePluginSettings, setDailyInjectionDays }) {
+    function DailyNotesPage({ namespace, dailyNotesScope, usePluginSettings, setDailyInjectionDays }) {
       const [index, setIndex] = React.useState(null)
       const [indexLoading, setIndexLoading] = React.useState(true)
       const [indexError, setIndexError] = React.useState('')
@@ -5345,14 +5345,18 @@ window.__ModuleLoader__.load({
       const liveEnabled = pluginSettings?.value?.dailyNotesEnabled
       const liveInjectionDays = pluginSettings?.value?.dailyNotesInjectionDays
       const liveScope = pluginSettings?.value?.dailyNotesScope
-      const scope = liveScope === 'namespace' || liveScope === 'global' ? liveScope : (index?.scope === 'namespace' ? 'namespace' : 'global')
+      const scope = liveScope === 'namespace' || liveScope === 'global'
+        ? liveScope
+        : (index?.scope === 'namespace' || index?.scope === 'global'
+          ? index.scope
+          : (dailyNotesScope === 'namespace' ? 'namespace' : 'global'))
       const queryNamespace = scope === 'namespace' ? (namespace || '') : ''
-      const queryParams = queryNamespace ? { namespace: queryNamespace } : {}
+      const requestParams = namespace ? { namespace } : {}
       React.useEffect(() => {
         const abort = new AbortController()
         setIndexLoading(true); setIndexError(''); setOpenDay(false); setDayDigests({})
         if (scope === 'namespace' && !queryNamespace) { setIndex(null); setSelected(''); setIndexLoading(false); return () => abort.abort() }
-        void api('daily', queryParams, { signal: abort.signal }).then(data => {
+        void api('daily', requestParams, { signal: abort.signal }).then(data => {
           if (abort.signal.aborted) return
           setDaysOverride(null)
           setIndex(data); setSelected(current => data.dates.includes(current) ? current : data.injectedDates[0] || data.dates[0] || '')
@@ -5362,7 +5366,7 @@ window.__ModuleLoader__.load({
       React.useEffect(() => {
         const abort = new AbortController()
         setNote({ loading: Boolean(selected), date: selected, markdown: '', error: '' })
-        if (selected && (scope !== 'namespace' || queryNamespace)) void api('daily/note', { ...queryParams, date: selected }, { signal: abort.signal }).then(data => {
+        if (selected && (scope !== 'namespace' || queryNamespace)) void api('daily/note', { ...requestParams, date: selected }, { signal: abort.signal }).then(data => {
           if (!abort.signal.aborted) setNote({ loading: false, date: selected, markdown: data.markdown, error: '' })
         }).catch(error => { if (!abort.signal.aborted) setNote({ loading: false, date: selected, markdown: '', error: String(error.message || error) }) })
         return () => abort.abort()
@@ -5386,7 +5390,7 @@ window.__ModuleLoader__.load({
         if (!wanted.length || indexError || (scope === 'namespace' && !queryNamespace)) return () => controller.abort()
         void Promise.all(wanted.map(async date => {
           try {
-            const value = await api('daily/note', { ...queryParams, date }, { signal: controller.signal })
+            const value = await api('daily/note', { ...requestParams, date }, { signal: controller.signal })
             return [date, dailyNoteDigest(value?.markdown)]
           } catch { return [date, null] }
         })).then(entries => {
@@ -6482,7 +6486,7 @@ window.__ModuleLoader__.load({
         h('li', { key: 'defaultSearchScope', className: 'sg-more-row' },
           h('div', null,
             h('span', { className: 'sg-k2' }, '默认检索范围'),
-            h('span', { className: 'sg-s2' }, '未传 scope 时 memory_search 与图谱检索的默认范围'),
+            h('span', { className: 'sg-s2' }, '助手主动检索长期记忆和知识图谱时的默认范围'),
             rowError('defaultSearchScope', () => setDefaultSearchScope?.(defaultSearchScope))),
           h('select', { className: 'sg-effort-select', style: { maxWidth: '100%', minWidth: 0 }, 'data-testid': 'stratagate-default-search-scope-setting', 'aria-label': '默认检索范围', value: defaultSearchScope, disabled: !settingsWritable || savingKey === 'defaultSearchScope' || !setDefaultSearchScope, onChange: (event) => void changeDefaultSearchScope(event.target.value) },
             h('option', { value: 'all' }, '跨工作区'),
@@ -8745,7 +8749,7 @@ window.__ModuleLoader__.load({
       else if (section === 'overview' && view.name === 'root') content = h(OverviewPage, { key: namespace, selected: overviewSelected, loading, onOpenSection: goSection, usePluginSettings,
         dreaming: selected && namespace ? h(DreamingPanel, { key: namespace, namespace, active: true, available: true, onDirectoryChanged: refreshDirectory, onOpenDreamingSession }) : null })
       else if (section === 'profile' && view.name === 'root') content = h(ProfilePage)
-      else if (section === 'daily' && view.name === 'root') content = h(DailyNotesPage, { namespace, usePluginSettings, setDailyInjectionDays })
+      else if (section === 'daily' && view.name === 'root') content = h(DailyNotesPage, { namespace, dailyNotesScope: overview.dailyNotesScope, usePluginSettings, setDailyInjectionDays })
       else if (!selected && section !== 'more') content = h(Empty, { title: '还没有记忆', copy: '完成一些 DSH 对话后，会话记忆和长期记忆会出现在这里。' })
       else if (view.name === 'event') content = h(EventDetail, {
         event: view.item,
