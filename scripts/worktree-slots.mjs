@@ -1,7 +1,19 @@
 #!/usr/bin/env node
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
-import { dirname, resolve } from 'node:path'
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  realpathSync,
+  rmdirSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 const STRATAGATE_PROJECT_ID = 'ae5aca5d-7487-45e8-a32c-2657822268e9'
@@ -14,6 +26,8 @@ const BOOLEAN_FLAGS = new Set([
   'offline',
   'remote',
   'npm',
+  'remove',
+  'force',
 ])
 
 function git(args, cwd = process.cwd()) {
@@ -192,15 +206,144 @@ export function parseArgs(argv) {
   return { command: positional[0] || 'status', positional: positional.slice(1), flags }
 }
 
+const WORKTREE_DEP_LINKS = [
+  ['node_modules', 'node_modules'],
+  ['release-candidates/first-login-browser-fixture/node_modules', 'release-candidates/first-login-browser-fixture/node_modules'],
+]
+
+function safeLstat(targetPath) {
+  try {
+    return lstatSync(targetPath)
+  } catch {
+    return null
+  }
+}
+
+function safeRealpath(targetPath) {
+  try {
+    return realpathSync(targetPath)
+  } catch {
+    return null
+  }
+}
+
+function cleanLinkTarget(raw) {
+  let value = String(raw || '')
+  if (value.startsWith('\\\\?\\UNC\\')) {
+    value = `\\\\${value.slice('\\\\?\\UNC\\'.length)}`
+  } else if (value.startsWith('\\\\?\\')) {
+    value = value.slice('\\\\?\\'.length)
+  }
+  return value
+}
+
+function isPathInside(candidatePath, parentPath) {
+  const normParent = normalizePath(parentPath).replace(/\/+$/, '')
+  const normCandidate = normalizePath(candidatePath).replace(/\/+$/, '')
+  if (!normParent || !normCandidate) return false
+  return normCandidate === normParent || normCandidate.startsWith(`${normParent}/`)
+}
+
+function collectCandidateDepLinkPaths(worktreePath) {
+  const candidates = new Set(WORKTREE_DEP_LINKS.map(([, destRel]) => resolve(worktreePath, destRel)))
+  for (const parentRel of ['packages', 'integrations', 'release-candidates']) {
+    const parentDir = resolve(worktreePath, parentRel)
+    const parentStat = safeLstat(parentDir)
+    if (!parentStat || !parentStat.isDirectory()) continue
+    try {
+      for (const entry of readdirSync(parentDir, { withFileTypes: true })) {
+        if (entry.isDirectory()) {
+          candidates.add(join(parentDir, entry.name, 'node_modules'))
+        }
+      }
+    } catch {
+      // ignore unreadable workspace subdirs
+    }
+  }
+  return [...candidates]
+}
+
+function removeSymlinkEntryOnly(linkPath) {
+  const stat = safeLstat(linkPath)
+  if (!stat || !stat.isSymbolicLink()) return false
+  try {
+    unlinkSync(linkPath)
+    return true
+  } catch (err) {
+    if (process.platform === 'win32' && (err?.code === 'EPERM' || err?.code === 'EISDIR')) {
+      rmdirSync(linkPath)
+      return true
+    }
+    throw err
+  }
+}
+
+function pruneEmptyAncestorDirs(startDir, stopDir) {
+  let current = resolve(startDir)
+  const stop = resolve(stopDir)
+  while (normalizePath(current) !== normalizePath(stop) && isPathInside(current, stop)) {
+    const stat = safeLstat(current)
+    if (!stat || !stat.isDirectory() || stat.isSymbolicLink()) break
+    try {
+      if (readdirSync(current).length > 0) break
+      rmdirSync(current)
+      current = dirname(current)
+    } catch {
+      break
+    }
+  }
+}
+
+export function detachWorktreeDepLinks(worktreePath, { repoRoot = null } = {}) {
+  const resolvedWorktree = resolve(worktreePath)
+  if (!safeLstat(resolvedWorktree)) return []
+  if (repoRoot && normalizePath(resolvedWorktree) === normalizePath(repoRoot)) {
+    return []
+  }
+  const realWorktree = safeRealpath(resolvedWorktree) || resolvedWorktree
+  const detached = []
+  for (const linkPath of collectCandidateDepLinkPaths(resolvedWorktree)) {
+    const stat = safeLstat(linkPath)
+    if (!stat || !stat.isSymbolicLink()) continue
+    let rawTarget = ''
+    try {
+      rawTarget = readlinkSync(linkPath)
+    } catch {
+      continue
+    }
+    const resolvedTarget = resolve(dirname(linkPath), cleanLinkTarget(rawTarget))
+    const realTarget = safeRealpath(resolvedTarget) || resolvedTarget
+    const pointsInsideWorktree = isPathInside(resolvedTarget, resolvedWorktree) || isPathInside(realTarget, realWorktree)
+    if (pointsInsideWorktree) continue
+    if (removeSymlinkEntryOnly(linkPath)) {
+      detached.push(linkPath)
+      pruneEmptyAncestorDirs(dirname(linkPath), resolvedWorktree)
+    }
+  }
+  return detached
+}
+
+export function safeRemoveWorktree(worktreePath, repoRoot, { force = false, gitRunner = git } = {}) {
+  const resolvedWorktree = resolve(worktreePath)
+  const resolvedRepoRoot = resolve(repoRoot)
+  if (normalizePath(resolvedWorktree) === normalizePath(resolvedRepoRoot)) {
+    throw new Error(`拒绝删除主仓库目录：${resolvedWorktree}`)
+  }
+  const detached = detachWorktreeDepLinks(resolvedWorktree, { repoRoot: resolvedRepoRoot })
+  if (safeLstat(resolvedWorktree)) {
+    const args = ['worktree', 'remove']
+    if (force) args.push('--force')
+    args.push(resolvedWorktree)
+    gitRunner(args, resolvedRepoRoot)
+  }
+  return { detached, removed: !safeLstat(resolvedWorktree) }
+}
+
 function ensureWorktreeDeps(worktreePath, repoRoot) {
-  const links = [
-    ['node_modules', 'node_modules'],
-    ['release-candidates/first-login-browser-fixture/node_modules', 'release-candidates/first-login-browser-fixture/node_modules'],
-  ]
-  for (const [srcRel, destRel] of links) {
+  for (const [srcRel, destRel] of WORKTREE_DEP_LINKS) {
     const src = resolve(repoRoot, srcRel)
     const dest = resolve(worktreePath, destRel)
-    if (!existsSync(src) || existsSync(dest)) continue
+    if (!existsSync(src) || safeLstat(dest)) continue
     try {
       mkdirSync(dirname(dest), { recursive: true })
       symlinkSync(src, dest, process.platform === 'win32' ? 'junction' : 'dir')
@@ -614,7 +757,7 @@ export function buildWorkerPrompt(entry, bugDetail = '', queueInfo = null) {
     `1. 全程在 \`${entry.path}\` 下定位并修复该问题，不要混入其他工位或主目录的改动。`,
     `2. 每次向用户汇报开头第一行必须输出工位状态（可运行 \`node scripts/worktree-slots.mjs status --path "${entry.path}"\` 获取）：\`当前并行工位：共 N 个 ｜ 我是【${entry.slot} 号工位】\`。`,
     `3. 阶段进展变化时，用 \`node scripts/worktree-slots.mjs claim --path "${entry.path}" --slot ${entry.slot} --state "<当前状态>"\` 更新工位状态（如“排查中”、“本地测试通过·待验收”）。`,
-    `4. 修复完成后跑通对应单测/检查${isChore && !isFrontend ? '' : '（凡涉及前端或界面展示的改动，必须先打出 `.tgz` 候选包而非正式发布，装入桌面版 DeepSeek Harness，用 computer use 基于有旧数据的非空真实库端到端实测并看图确认；交付用户验收时必须直接展示修改前与修改后的对比截图）'}。本仓库遵循**一个 PR 一个独立版本**（不设免发版特例）与**并行开发、顺序合并**（前面独立同时开发，最后严禁多工位并发合入 \`main\`）：等待用户 \`pass\` 并确认轮到自己顺序合并后，先基于最新 \`origin/main\` 变基并递增 \`package.json\`、\`package-lock.json\`、\`CHANGELOG.md\` 为**全新的独立版本号**（当前建议 \`${nextVerExample}\`，严禁与前序待发版单或其他工位共用同一版本号）再合入 \`main\`，随后执行 \`node scripts/worktree-slots.mjs release ${entry.slot}\` 释放工位，并调用 \`set_thread_title\` 去掉工位号改为 \`${pendingReleaseTitle}\`（\`<版本号>\` 取本单独占的新版本号末位，如 \`${nextPatchHint}\`；正式发版后改为 \`已发版\`；${titleTagNote}）。`,
+    `4. 修复完成后跑通对应单测/检查${isChore && !isFrontend ? '' : '（凡涉及前端或界面展示的改动，必须先打出 `.tgz` 候选包而非正式发布，装入桌面版 DeepSeek Harness，用 computer use 基于有旧数据的非空真实库端到端实测并看图确认；交付用户验收时必须直接展示修改前与修改后的对比截图）'}。本仓库遵循**一个 PR 一个独立版本**（不设免发版特例）与**并行开发、顺序合并**（前面独立同时开发，最后严禁多工位并发合入 \`main\`）：等待用户 \`pass\` 并确认轮到自己顺序合并后，先基于最新 \`origin/main\` 变基并递增 \`package.json\`、\`package-lock.json\`、\`CHANGELOG.md\` 为**全新的独立版本号**（当前建议 \`${nextVerExample}\`，严禁与前序待发版单或其他工位共用同一版本号）再合入 \`main\`，随后优先在主目录或其它安全目录执行 \`node scripts/worktree-slots.mjs release ${entry.slot} --remove\` 一步安全拆除 \`node_modules\` junction 并删除工作树（或先运行 \`node scripts/worktree-slots.mjs release ${entry.slot}\` 自动拆联接后再 \`git worktree remove\`；严禁对仍含 \`node_modules\` junction 的工作树直接运行 \`git worktree remove --force\`，以免钻穿联接清空主目录 \`node_modules\`），并调用 \`set_thread_title\` 去掉工位号改为 \`${pendingReleaseTitle}\`（\`<版本号>\` 取本单独占的新版本号末位，如 \`${nextPatchHint}\`；正式发版后改为 \`已发版\`；${titleTagNote}）。`,
   ].filter(Boolean).join('\n')
 }
 
@@ -813,15 +956,47 @@ export async function main(argv = process.argv.slice(2), options = {}) {
   } else if (command === 'release') {
     const slotArg = positional[0] ? Number(positional[0]) : (flags.slot ? Number(flags.slot) : null)
     const normTarget = normalizePath(targetPath)
+    const repoRoot = resolve(getCommonGitDir(targetPath), '..')
+    const releasedEntries = registry.slots.filter((s) => {
+      if (slotArg !== null && Number.isInteger(slotArg)) return Number(s.slot) === slotArg
+      return normalizePath(s.path) === normTarget
+    })
+    const worktreesToClean = new Map()
+    for (const entry of releasedEntries) {
+      if (entry.path) worktreesToClean.set(normalizePath(entry.path), resolve(entry.path))
+    }
+    if (worktreesToClean.size === 0 && (flags.path || normTarget !== normalizePath(repoRoot))) {
+      worktreesToClean.set(normTarget, resolve(targetPath))
+    }
+    const shouldRemove = parseBooleanFlag(flags.remove, false)
+    const forceRemove = parseBooleanFlag(flags.force, false)
+    const detachedLinks = []
+    const removedWorktrees = []
+    for (const wtPath of worktreesToClean.values()) {
+      if (normalizePath(wtPath) === normalizePath(repoRoot)) continue
+      if (shouldRemove) {
+        if (isPathInside(process.cwd(), wtPath)) {
+          process.chdir(repoRoot)
+        }
+        const { detached, removed } = safeRemoveWorktree(wtPath, repoRoot, { force: forceRemove })
+        detachedLinks.push(...detached)
+        if (removed) removedWorktrees.push(wtPath)
+      } else {
+        detachedLinks.push(...detachWorktreeDepLinks(wtPath, { repoRoot }))
+      }
+    }
     const beforeCount = registry.slots.length
     registry.slots = registry.slots.filter((s) => {
       if (slotArg !== null && Number.isInteger(slotArg)) return Number(s.slot) !== slotArg
       return normalizePath(s.path) !== normTarget
     })
-    saveRegistry(registry, targetPath)
-    const queueInfo = await collectVersionQueue({ targetPath, registry, checkRemote, fetchImpl: options.fetchImpl })
-    console.log(`已释放工位（移除 ${beforeCount - registry.slots.length} 个），剩余并行工位 ${registry.slots.length} 个。`)
-    printStatus(registry, targetPath, queueInfo)
+    saveRegistry(registry, repoRoot)
+    const statusTarget = existsSync(targetPath) ? targetPath : repoRoot
+    const queueInfo = await collectVersionQueue({ targetPath: statusTarget, repoRoot, registry, checkRemote, fetchImpl: options.fetchImpl })
+    const detachNote = detachedLinks.length ? `，已安全拆除 ${detachedLinks.length} 个外部依赖联接` : ''
+    const removeNote = removedWorktrees.length ? `，已移除 ${removedWorktrees.length} 个工作树` : ''
+    console.log(`已释放工位（移除 ${beforeCount - registry.slots.length} 个${detachNote}${removeNote}），剩余并行工位 ${registry.slots.length} 个。`)
+    printStatus(registry, statusTarget, queueInfo)
   } else if (command === 'queue') {
     const queueInfo = await collectVersionQueue({ targetPath, registry, checkRemote, fetchImpl: options.fetchImpl })
     if (flags.json === 'true') {

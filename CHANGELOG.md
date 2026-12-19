@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.30
+
+- 修复 `scripts/worktree-slots.mjs` 的 `release` 命令在 Windows 上未先拆除工作树 `node_modules` 等外部 NTFS junction 导致紧接着运行 `git worktree remove --force` 误清空主目录 `node_modules` 的问题，新增 `--remove` 一步安全拆联接并移除工作树选项，更新 `AGENTS.md` 与跨平台回归单测（并在 GitHub Actions Windows Runner 中运行校验）。
+
 ## 0.4.29
 
 - 修复会话记忆页面切换历史块层级（L0–L5）改不了或弹回原样的问题：将历史块摘要层级可用性与长期事件提取状态解耦，打通 DSH 0.3 实时会话上下文回写，并优化页面切换时的状态同步与就地提示（修复 #272）。
