@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.32
+
+- 重构 Web 后端模块：将事件权重轨迹计算、HTTP 请求体解析与脱敏、派生任务状态、历史会话恢复、主题目录投影与路由处理（含每日笔记作用域隔离与 ETag 联动）拆分为独立模块，保持接口响应与前端展示不变。
+
 ## 0.4.31
 
 - 优化长周期大数据量场景下的向量存储与检索性能：`event_vectors` 增量新增 4 字节小端 `Float32Array` `vector_blob` 列与 `(namespace, model)` 索引，新写入直接落二进制 BLOB，旧库只读零改动、可写加载时按批无损惰性迁移；按 `(namespace, model)` 维护有界 LRU `Float32Array` + 预计算 L2 范数缓存并通过 `PRAGMA data_version` 跨连接自动失效（Ref #265，感谢 @yanjingzhaisun）。
