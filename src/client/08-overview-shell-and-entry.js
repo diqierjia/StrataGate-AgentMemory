@@ -143,6 +143,8 @@
       const directoryScrollRef = React.useRef(null)
       const [hostNamespaces, setHostNamespaces] = React.useState([])
       const hostSignatureRef = React.useRef(workspaceSignature)
+      const conversationIdRef = React.useRef(conversationId)
+      conversationIdRef.current = conversationId
       const reportError = (reason) => {
         const message = String(reason?.message || reason)
         setError(message)
@@ -297,7 +299,7 @@
         const refreshHost = () => {
           if (stopped) return
           if (dashboardRequestRef.current) { timer = window.setTimeout(refreshHost, 150); return }
-          void loadDashboard(namespaceRef.current, { background: true })
+          void loadDashboard(namespaceRef.current, { background: true, threadId: conversationIdRef.current })
         }
         timer = window.setTimeout(refreshHost, 150)
         return () => { stopped = true; if (timer !== null) window.clearTimeout(timer) }
@@ -466,7 +468,7 @@
       else if (view.name === 'display') content = h(DisplayPage, { onBack: moreBack, usePluginSettings, setStrataGateStatus, setShortTermStatus, setRetrievalStatus, setSidebarEntry })
       else if (view.name === 'support') content = h(SupportPage, { key: namespace, namespace, overview, selected, data, recentError, onBack: moreBack })
       else content = h(React.Fragment, null,
-        loading ? h(Loading) : section === 'short' ? h(ShortTermPage, { key: namespace + ':' + conversationId, blockTurnSize: selected?.blockTurnSize || 6, blocks: data.blocks, blockPage: data.pagination?.blocks, openBlock: data.openBlock, conversations, activeThreadId: conversationId || data.activeThreadId || '', namespace, onConversationChange: selectConversation, refresh, usePluginSettings, sessionMemoryEnabled: overview.sessionMemoryEnabled })
+        loading ? h(Loading) : section === 'short' ? h(ShortTermPage, { key: namespace + ':' + (conversationId || data.activeThreadId || ''), blockTurnSize: selected?.blockTurnSize || 6, blocks: data.blocks, blockPage: data.pagination?.blocks, openBlock: data.openBlock, conversations, activeThreadId: conversationId || data.activeThreadId || '', namespace, onConversationChange: selectConversation, refresh, usePluginSettings, sessionMemoryEnabled: overview.sessionMemoryEnabled })
           : section === 'long' ? null
             : h(MoreHome, { setView, selected, workspaceTitles, overview, graphSettings: overview.graphSettings, refresh, namespace, dataDirectory: overview.dataDirectory, updateSettings, savingSettings, usePluginSettings, setSessionMemoryEnabled, setStrataGateStatus, setShortTermStatus, setRetrievalStatus, setSidebarEntry, setDailyEnabled, setDailyScope, setDailyTimeZone, setDailyInjectionDays, setDefaultSearchScope }))
 

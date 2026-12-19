@@ -140,7 +140,10 @@ export async function apply(ctx: Context, config: StrataGateConfig): Promise<() 
   }, async (session) => {
     const sessions = ctx.get('sessions') as Context['sessions'] | undefined
     if (sessions) await sessions.flush(session)
-  }, () => feedbackWebOrigin(ctx))
+  }, () => feedbackWebOrigin(ctx), undefined, (sessionId) => {
+    const sessions = ctx.get('sessions') as Context['sessions'] | undefined
+    return sessions?.get(sessionId as never)
+  })
   const dreamingSessions = new DshDreamingSessions(ctx, runtime, () => models.dreamingModelOptions())
   runtime.setDreamingHost(dreamingSessions)
   await runtime.syncConfiguredSettings()
@@ -327,8 +330,9 @@ export async function apply(ctx: Context, config: StrataGateConfig): Promise<() 
       result.isError ? { error: result.error.message } : {})
   })
   const disposeAdminRoutes = registerAdminRoutes(ctx, runtime)
+  ctx.on('session/created', (session) => runtime.onSessionCreated(session))
   ctx.on('session/event', (session, event) => runtime.acceptEvent(session, event))
-  ctx.on('session/disposed', session => runtime.clearDailySnapshot(String(session.id)))
+  ctx.on('session/disposed', (session) => runtime.onSessionDisposed(session))
 
   ctx.logger.info(`stratagate-memory ready (DSH ${compatibility.cliVersion}, ${resolved.namespaceMode} namespaces, ${resolved.database})`)
   return async () => {

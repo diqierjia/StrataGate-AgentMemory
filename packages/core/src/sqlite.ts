@@ -1448,7 +1448,11 @@ export class SqliteStorage implements StorageAdapter {
             if (field === 'pointerAnchorBlockPosition' && (!Number.isSafeInteger(value) || Number(value) < 1)) throw new TypeError('Invalid block anchor');
             if (field === 'lastLiftedBy' && value !== null && value !== 'user' && value !== 'agent') throw new TypeError('Invalid block lift source');
           }
-          const update = this.database.prepare(`UPDATE blocks SET ${fields.map(([field]) => `${columns[field as keyof typeof columns]} = ?`).join(', ')} WHERE namespace = ? AND id = ? AND processing_status = 'ready'`)
+          const allowsPending = fields.every(([field, value]) => field === 'surfaceCurrentLevel' && value === 5);
+          const readyFilter = allowsPending
+            ? ''
+            : " AND (processing_status = 'ready' OR (l0_title IS NOT NULL AND trim(l0_title) != '' AND l1_summary IS NOT NULL AND trim(l1_summary) != '' AND l0_tags_json IS NOT NULL AND l2_keypoints_json IS NOT NULL))";
+          const update = this.database.prepare(`UPDATE blocks SET ${fields.map(([field]) => `${columns[field as keyof typeof columns]} = ?`).join(', ')} WHERE namespace = ? AND id = ?${readyFilter}`)
             .run(...fields.map(([, value]) => value as string | number | null), key, block.id);
           if (Number(update.changes) !== 1) throw new Error(`Block ${block.id} is not ready or missing`);
         }

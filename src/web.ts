@@ -14,6 +14,7 @@ import {
   EXTERNAL_MEMORY_EXPORT_PROMPT_ZH_CN,
   formatRawTranscript,
   getBlockDecayView,
+  hasBlockSummaryLayers,
   KNOWLEDGE_GRAPH_PROJECTOR_VERSION,
   MEMORY_TOPIC_PROJECTOR_VERSION,
   MemoryTopicDirectory,
@@ -233,7 +234,7 @@ function withLayerMetrics(layers: Array<{ level: number; content: string }>): Di
 
 function blockLayers(block: MemoryBlock): DisplayLayer[] {
   const deterministic = deterministicBlockLayers(block.l5Raw)
-  if (block.processingStatus !== 'ready' || !block.l0Title || !block.l0Tags || !block.l1Summary || !block.l2Keypoints) {
+  if (!hasBlockSummaryLayers(block)) {
     return withLayerMetrics([
       { level: 3, content: preserveAttachmentReferences(deterministic.l3Condensed, block.l5Raw) },
       { level: 4, content: preserveAttachmentReferences(deterministic.l4Readable, block.l5Raw) },
@@ -2051,7 +2052,11 @@ async function dashboard(runtime: StrataGateRuntime, url: URL, ifNoneMatch: stri
   const etagFor = (entries: readonly { namespace: string; revision: number }[]): string => {
     const selectedNamespace = requestedNamespace || entries[0]?.namespace || ''
     const revisionKey = entries.map(({ namespace, revision }) => `${namespace}:${revision}`).join('|')
-    const duplicateKey = JSON.stringify([entries.map(({ namespace }) => runtime.adminDuplicateRepairStatus?.(namespace) ?? null), runtime.adminGraphSettings?.(), sessionMemoryEnabled, dailyNotesScope, defaultSearchScope])
+    const duplicateKey = JSON.stringify([
+      entries.map(({ namespace }) => runtime.adminDuplicateRepairStatus?.(namespace) ?? null),
+      entries.map(({ namespace }) => runtime.adminSurfaceSyncFingerprint?.(namespace) ?? ''),
+      runtime.adminGraphSettings?.(), sessionMemoryEnabled, dailyNotesScope, defaultSearchScope,
+    ])
     return `"${createHash('sha256').update(`${STRATAGATE_DSH_VERSION}\0${TOPIC_DIRECTORY_VIEW_VERSION}\0${revisionKey}\0${selectedNamespace}\0${threadId}\0${agentMemoryWeight}\0${duplicateKey}\0${queryKey}`).digest('base64url').slice(0, 24)}"`
   }
   if (ifNoneMatch && typeof runtime.adminReadNamespaceRevisions === 'function') {
@@ -2075,6 +2080,9 @@ async function dashboard(runtime: StrataGateRuntime, url: URL, ifNoneMatch: stri
   const snapshotRuntime = {
     adminSnapshot: async (namespace: string) => namespace === selected.namespace ? selected.snapshot : null,
     adminAgentMemoryRetrievalWeight: () => agentMemoryWeight,
+    adminBlockSurfaceSync: runtime.adminBlockSurfaceSync
+      ? (namespace: string, blockId: string) => runtime.adminBlockSurfaceSync(namespace, blockId)
+      : undefined,
     sessionMemoryEnabled,
   } as unknown as StrataGateRuntime
   const memoryUrl = (kind: string, limit?: string): URL => {

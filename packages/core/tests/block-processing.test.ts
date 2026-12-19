@@ -190,4 +190,53 @@ describe('sealed Block processing boundary', () => {
     expect(memory.listBlocks()[0]).toMatchObject({ id: blockId, processingStatus: 'ready' });
     expect(memory.listExtractionJobs()[0]).toMatchObject({ status: 'skipped', attempts: 1, lastError: null });
   });
+
+  it('allows layered rendering, surface tracking, and manual expansion after summary succeeds even when extraction fails', async () => {
+    const { mkdtemp, rm } = await import('node:fs/promises');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const dir = await mkdtemp(join(tmpdir(), 'stratagate-summary-ready-'));
+    const database = join(dir, 'memory.db');
+    let failExtraction = true;
+    const memory = await StrataGate.open({
+      database,
+      namespace: 'issue-272',
+      blockTurnSize: 1,
+      summarizer: validSummary,
+      extractor: async () => {
+        if (failExtraction) throw new Error('extractor failed');
+        return { shouldExtract: false, reason: 'none', events: [] };
+      },
+    });
+    try {
+      await memory.appendTurn({ user: 'Keep layered switching available.', assistant: 'Recorded.' });
+      const block = memory.listBlocks()[0]!;
+      expect(block.processingStatus).toBe('pending');
+      expect(memory.listSummaryJobs()[0]?.status).toBe('succeeded');
+      expect(memory.listExtractionJobs()[0]?.status).toBe('failed');
+      expect(memory.getBlockContext()).toHaveLength(1);
+
+      const expanded = await memory.expandBlock(block.id, 'L2', 'user');
+      expect(expanded).toMatchObject({ id: block.id, level: 2 });
+      await memory.setBlockSurfaceLevel(block.id, 2);
+      expect(memory.listBlocks()[0]).toMatchObject({
+        processingStatus: 'pending',
+        pointerAnchorLevel: 2,
+        surfaceCurrentLevel: 2,
+        lastLiftedBy: 'user',
+      });
+
+      failExtraction = false;
+      await memory.retryEventExtraction(block.id);
+      expect(memory.listBlocks()[0]).toMatchObject({
+        processingStatus: 'ready',
+        pointerAnchorLevel: 2,
+        surfaceCurrentLevel: 2,
+        lastLiftedBy: 'user',
+      });
+    } finally {
+      await memory.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });

@@ -312,6 +312,7 @@ describe('StrataGate Web client contract', () => {
     const feedbackProps = deepElementProps(render()).find(item => item.block && 'feedback' in item)!
     const text = JSON.stringify(BlockSelectionFeedback(feedbackProps))
     expect(refresh).toHaveBeenCalledTimes(1)
+    expect(refresh).toHaveBeenCalledWith({ background: true, propagateError: true })
     if (status === 'rejected') expect(text).toContain('暂时无法应用 L4。容量不足')
     else if (status === 'applied') expect(text).toContain('已应用 L4，供助手后续回复参考')
     else if (status === 'interrupted' || status === 'refresh-failed') {
@@ -319,11 +320,101 @@ describe('StrataGate Web client contract', () => {
       expect(text).not.toContain('暂时无法应用')
       await buttonProps(BlockSelectionFeedback(feedbackProps), '刷新状态').onClick()
       expect(refresh).toHaveBeenCalledTimes(2)
+      expect(refresh).toHaveBeenLastCalledWith({ background: true, propagateError: true })
       const refreshed = deepElementProps(render()).find(item => item.block && 'feedback' in item)!
       expect(refreshed.feedback).toBeNull()
     }
     else expect(text).toContain(status + ' 的真实状态')
     if (status !== 'applied') expect(text).toContain(status === 'interrupted' || status === 'refresh-failed' ? '上次确认助手可见 L0' : '助手当前可见 L0')
+  })
+
+  it('keeps ShortTermPage mounted during background refresh so selection and rejection feedback are preserved', async () => {
+    const hooks: any[] = []
+    const effects: Array<() => void> = []
+    const same = (a: any[] | undefined, b: any[]) => a && a.length === b.length && a.every((value, i) => Object.is(value, b[i]))
+    let cursor = 0
+    let dirty = true
+    const react = {
+      createContext: (value: unknown) => ({ value }), createElement: (...args: unknown[]) => args, Fragment: 'fragment',
+      useState(initial: any) {
+        const index = cursor++
+        if (!(index in hooks)) hooks[index] = typeof initial === 'function' ? initial() : initial
+        return [hooks[index], (value: any) => {
+          const next = typeof value === 'function' ? value(hooks[index]) : value
+          if (!Object.is(hooks[index], next)) { hooks[index] = next; dirty = true }
+        }]
+      },
+      useRef(initial: unknown) { const index = cursor++; return hooks[index] ??= { current: initial } },
+      useCallback(callback: unknown, deps: any[]) {
+        const index = cursor++
+        if (!same(hooks[index]?.deps, deps)) hooks[index] = { deps, callback }
+        return hooks[index].callback
+      },
+      useEffect(effect: () => (() => void) | undefined, deps: any[]) {
+        const index = cursor++
+        if (same(hooks[index]?.deps, deps)) return
+        const previous = hooks[index]
+        hooks[index] = { deps }
+        effects.push(() => { previous?.cleanup?.(); hooks[index].cleanup = effect() })
+      },
+    }
+    const pendingDashboards: Array<() => void> = []
+    const { MemoryPage, ShortTermPage } = loadSupportHelpers([], {
+      react, AbortController,
+      document: { hidden: true, addEventListener() {}, removeEventListener() {} },
+      window: { location: { search: '' } },
+      fetch: () => new Promise(resolve => pendingDashboards.push(() => resolve({
+        ok: true, status: 200, headers: { get: () => null },
+        json: async () => ({
+          namespace: 'A', overview: { namespaces: [{ namespace: 'A' }] },
+          data: {
+            conversations: [{ id: 't1', label: '对话 1' }], activeThreadId: 't1',
+            events: [], blocks: [{ id: 'blk_1', sequence: 1, currentLevel: 5, targetLevel: 5, surfaceLevelKnown: true }],
+            graph: { nodes: [], edges: [] }, audit: [],
+          },
+        }),
+      }))),
+    })
+    let tree: any
+    const pump = () => {
+      let attempts = 0
+      while (dirty) {
+        expect(++attempts).toBeLessThan(20)
+        dirty = false; cursor = 0
+        tree = MemoryPage({ useWorkspaces: (select: any) => select({ items: [] }), useSessions: (select: any) => select({ byId: {} }) })
+        effects.splice(0).forEach(effect => effect())
+      }
+      return tree
+    }
+    const settle = async () => { for (let i = 0; i < 12; i++) { await Promise.resolve(); pump() } }
+    const findShortTerm = () => {
+      let found: any = null
+      const visit = (value: any) => { if (!Array.isArray(value) || found) return; if (value[0] === ShortTermPage) { found = value[1]; return } value.forEach(visit) }
+      visit(tree); return found
+    }
+    pump(); pendingDashboards.shift()!(); await settle()
+    deepElementProps(tree).find(props => props.className?.includes('sg-tab') && String(JSON.stringify(props)).includes('会话记忆') === false)
+    // Open the Session Memory tab.
+    const findTab = (label: string) => {
+      let hit: any = null
+      const visit = (node: any) => {
+        if (!Array.isArray(node) || hit) return
+        if (node[0] === 'button' && node[1]?.className?.includes('sg-tab') && node.slice(2).includes(label)) { hit = node[1]; return }
+        node.forEach(visit)
+      }
+      visit(tree); return hit
+    }
+    findTab('会话记忆').onClick(); pump()
+    const beforeRefresh = findShortTerm()
+    expect(beforeRefresh).not.toBeNull()
+    // Trigger background refresh just as ShortTermPage.expandTo does; ShortTermPage must stay mounted while the request is in flight.
+    const refreshPromise = beforeRefresh.refresh({ background: true, propagateError: true })
+    pump()
+    expect(findShortTerm()).not.toBeNull()
+    pendingDashboards.shift()!()
+    await refreshPromise
+    await settle()
+    expect(findShortTerm()).not.toBeNull()
   })
 
   it('shows projection drain status and requires restart instead of offering resume for a conflicted Dreaming', () => {

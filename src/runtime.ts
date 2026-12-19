@@ -23,6 +23,7 @@ import {
   blockLevelLabel,
   buildBlockTimeline,
   getBlockDecayView,
+  isBlockLayeredReady,
   normalizeBlockLevel,
   previewMemoryTitle,
   renderBlock,
@@ -439,6 +440,54 @@ export class StrataGateRuntime {
       if (key === sessionId || key.startsWith(`${sessionId}:`)) this.dailySnapshots.delete(key)
     }
   }
+  onSessionCreated(session: Session): void {
+    if (this.closed || this.isDreamingSession(session)) return
+    if (!this.config.ingestSubagents && session.header.origin === 'subagent') return
+    const sessionId = String(session.id)
+    this.knownSessions.set(sessionId, new WeakRef(session))
+    if (!this.sessionMemoryEnabled) return
+    const namespace = this.namespaceFor(session)
+    const hasPendingSync = [...this.pendingSurfaceSync.values()].some(
+      (item) => item.namespace === namespace && !item.blocked,
+    )
+    if (!hasPendingSync && session.seq === 0) return
+    if (!hasPendingSync && !this.spaces.has(namespace) && !this.hasPersistedThreadBlocks(namespace, sessionId)) return
+    void this.space(session).catch((error: unknown) => this.onIngestError(error))
+  }
+  onSessionDisposed(session: Session): void {
+    const sessionId = String(session.id)
+    this.clearDailySnapshot(sessionId)
+    if (this.knownSessions.get(sessionId)?.deref() === session) this.knownSessions.delete(sessionId)
+    const surface = this.surfaceMaintenance.get(sessionId)
+    if (surface?.session === session) {
+      if (surface.timer) clearTimeout(surface.timer)
+      surface.timer = undefined
+      surface.dirty = false
+      this.surfaceMaintenance.delete(sessionId)
+    }
+  }
+  private hasPersistedThreadBlocks(namespace: string, threadId: string): boolean {
+    if (this.config.database === ':memory:' || !existsSync(this.config.database)) return false
+    try {
+      const db = new DatabaseSync(this.config.database, { readOnly: true })
+      try {
+        const row = db.prepare('SELECT 1 FROM blocks WHERE namespace = ? AND thread_id = ? LIMIT 1').get(namespace, threadId)
+        return row !== undefined
+      } finally {
+        db.close()
+      }
+    } catch {
+      return false
+    }
+  }
+  private resolveLiveSession(sessionId: string, expectedNamespace?: string): Session | undefined {
+    const hostSession = this.findLiveSession(sessionId)
+    const live = hostSession ?? this.knownSessions.get(sessionId)?.deref()
+    if (!live) return undefined
+    if (expectedNamespace !== undefined && this.namespaceFor(live) !== expectedNamespace) return undefined
+    if (hostSession) this.knownSessions.set(sessionId, new WeakRef(hostSession))
+    return live
+  }
   buildDailyContext(session: Session): Promise<string> {
     if (!this.dailyNotesEnabled || this.isDreamingSession(session)) return Promise.resolve('')
     const namespace = this.namespaceFor(session)
@@ -648,6 +697,7 @@ export class StrataGateRuntime {
     private readonly flushNativeSession: (session: Session) => Promise<void> = async () => {},
     private readonly feedbackOrigin: () => string | undefined = () => undefined,
     private readonly openPath: (path: string, signal: AbortSignal) => Promise<void> = openNativePath,
+    private readonly findLiveSession: (sessionId: string) => Session | undefined = () => undefined,
   ) {
     this.dailyNotes = new DailyNotes(config.database, config.dailyNotesTimeZone, config.dailyNotesContextMaxChars, config.dailyNotesInjectionDays, config.dailyNotesScope)
     this.diagnostics = new DiagnosticsRecorder(config.database)
@@ -1029,7 +1079,7 @@ export class StrataGateRuntime {
         if (!runnable) return
         if (!this.models.isReady() || shouldYield() || hasActiveSessionWork()) return
         readyBefore = new Set(currentMemory.listBlocks()
-          .filter((block) => block.processingStatus === 'ready')
+          .filter(isBlockLayeredReady)
           .map((block) => block.id))
         syncReadyBlocks = true
         await this.models.runDetached(
@@ -1094,7 +1144,7 @@ export class StrataGateRuntime {
         const newlyReady = syncReadyBlocks && memory && this.sessionMemoryEnabled
           ? (() => {
             const skippedSummaries = new Set(memory.listSummaryJobs().filter((job) => job.status === 'skipped').map((job) => job.blockId))
-            return memory.listBlocks().filter((block) => block.processingStatus === 'ready'
+            return memory.listBlocks().filter((block) => isBlockLayeredReady(block)
               && !readyBefore.has(block.id) && Boolean(block.threadId) && !skippedSummaries.has(block.id))
           })()
           : []
@@ -1107,8 +1157,8 @@ export class StrataGateRuntime {
           const sessionsToSync = new Set<Session>()
           for (const block of newlyReady) {
             this.queueSurfaceSync(namespace, block.id)
-            const session = this.knownSessions.get(block.threadId!)?.deref()
-            if (session && this.namespaceFor(session) === namespace) sessionsToSync.add(session)
+            const session = this.resolveLiveSession(block.threadId!, namespace)
+            if (session) sessionsToSync.add(session)
           }
           for (const session of sessionsToSync) {
             // Admin-only workers close their owned connection above. A live session
@@ -2228,7 +2278,7 @@ export class StrataGateRuntime {
         // Plan before mutating anything. Only owned checkpoints are eligible:
         // raw input, tool chains and every other manual selection stay intact.
         const candidates = memory.listBlocks().filter((candidate) => candidate.id !== block.id
-          && candidate.threadId === block.threadId && candidate.processingStatus === 'ready'
+          && candidate.threadId === block.threadId && isBlockLayeredReady(candidate)
           && candidate.lastLiftedBy !== 'user').sort((a, b) => a.sequence - b.sequence)
         for (const candidate of candidates) {
           const checkpoint = current.get(candidate.id)
@@ -2326,6 +2376,17 @@ export class StrataGateRuntime {
           : '已保存选择，打开这段对话后生效。' }
   }
 
+  adminSurfaceSyncFingerprint(namespace: string): string {
+    const items: Array<[string, BlockSurfaceSyncStatus]> = []
+    for (const item of this.pendingSurfaceSync.values()) {
+      if (item.namespace !== namespace || item.reason !== 'user-expansion') continue
+      const status = this.adminBlockSurfaceSync(namespace, item.blockId)
+      if (status) items.push([item.blockId, status])
+    }
+    items.sort(([left], [right]) => left.localeCompare(right))
+    return JSON.stringify(items)
+  }
+
   private async commitSurfaceLevels(memory: StrataGate, levels: ReadonlyMap<string, BlockLevel>): Promise<void> {
     if (levels.size > 0) await memory.setBlockSurfaceLevels([...levels].map(([id, level]) => ({ id, level })))
   }
@@ -2388,12 +2449,12 @@ export class StrataGateRuntime {
     const blocks = new Map(memory.listBlocks().filter((block) => block.threadId === threadId).map((block) => [block.id, block]))
     const automatic = pending.flatMap(([, item]) => {
       const block = blocks.get(item.blockId)
-      return !item.reason && !existing.has(item.blockId) && block?.processingStatus === 'ready' ? [block] : []
+      return !item.reason && !existing.has(item.blockId) && block && isBlockLayeredReady(block) ? [block] : []
     })
     const recovery = recoverable ?? recoverableSealedSurfaceSources(session, automatic)
     pending = pending.filter(([key, item]) => {
       const block = blocks.get(item.blockId)
-      if (item.reason || existing.has(item.blockId) || block?.processingStatus !== 'ready' || recovery.sources.has(item.blockId)) return true
+      if (item.reason || existing.has(item.blockId) || !block || !isBlockLayeredReady(block) || recovery.sources.has(item.blockId)) return true
       // An automatic retry no longer owns a range after host compaction.
       // Explicit selections retain their visible blocked/pending status.
       // Missing event history can also mean the session has not loaded yet.
@@ -2409,7 +2470,7 @@ export class StrataGateRuntime {
       const { blockId } = item
       const block = blocks.get(blockId)
       const context = contexts.get(blockId)
-      if (!block || block.processingStatus !== 'ready' || !context) continue
+      if (!block || !isBlockLayeredReady(block) || !context) continue
       if (item.reason === 'user-expansion') {
         if (!this.applyExpandedSurface(session, memory, block, context, levels)) continue
         changed = true
@@ -2451,7 +2512,7 @@ export class StrataGateRuntime {
     const compressedBlocks = memory.listBlocks().filter((block) => !skippedSummaries.has(block.id))
     const timeline = buildBlockTimeline(compressedBlocks)
     for (const block of compressedBlocks) {
-      if (block.threadId !== String(session.id) || block.processingStatus !== 'ready') continue
+      if (block.threadId !== String(session.id) || !isBlockLayeredReady(block)) continue
       const node = current.get(block.id)
       const target = getBlockDecayView(block, timeline.get(block.id)!, memory.blockDecayLambda).level
       const userSelection = block.lastLiftedBy === 'user' && target === block.pointerAnchorLevel
@@ -2567,7 +2628,7 @@ export class StrataGateRuntime {
       const current = currentBlockSurfaceMessages(session)
       const skippedSummaries = new Set(state.memory.listSummaryJobs().filter((job) => job.status === 'skipped').map((job) => job.blockId))
       const missing = state.memory.listBlocks().filter((block) => block.threadId === String(session.id)
-        && block.processingStatus === 'ready' && !skippedSummaries.has(block.id) && !current.has(block.id))
+        && isBlockLayeredReady(block) && !skippedSummaries.has(block.id) && !current.has(block.id))
       const recoverable = recoverableSealedSurfaceSources(session, missing)
       for (const block of missing) {
         if (block.lastLiftedBy === 'user' || recoverable.sources.has(block.id)) {
@@ -2729,7 +2790,7 @@ export class StrataGateRuntime {
       const adopted = adoptions.filter(r => r.eventIds.length > 0 || r.elementIds.length > 0)
       const skippedSummaries = new Set(snapshot.summaryJobs.filter((job) => job.status === 'skipped').map((job) => job.blockId))
       const sampledBlocks = snapshot.blocks
-        .filter((block) => block.processingStatus === 'ready' && !skippedSummaries.has(block.id) && block.l0Title && block.l1Summary && block.l0Tags && block.l2Keypoints)
+        .filter((block) => isBlockLayeredReady(block) && !skippedSummaries.has(block.id) && block.l0Title && block.l1Summary && block.l0Tags && block.l2Keypoints)
         .slice(-64)
       const layerTokenEstimates = Object.fromEntries([0, 1, 2, 3, 4, 5].map(level => [
         `L${level}`, sampledBlocks.reduce((sum, block) => sum + estimateTokens(renderBlock(block, level as BlockLevel)), 0),
@@ -4801,11 +4862,19 @@ export class StrataGateRuntime {
       try {
         const block = memory.listBlocks().find((candidate) => candidate.id === id)
         if (!block) throw new Error(`Unknown block: ${id}`)
-        if (block.processingStatus !== 'ready') throw new Error(`Block ${id} is not ready for expansion`)
-        if (!block.threadId) throw new Error('无法确认这段历史所属的对话，暂时不能应用。可以让助手查找这段历史。')
-        const session = this.knownSessions.get(block.threadId)?.deref()
-        if (session && this.namespaceFor(session) === key) {
-          const position = buildBlockTimeline(memory.listBlocks()).get(id)!
+        if (!isBlockLayeredReady(block)) {
+          throw Object.assign(new Error('这段对话的摘要尚未生成完成，暂时无法切换层级。'), { code: 'BLOCK_SELECTION_REJECTED' })
+        }
+        if (memory.listSummaryJobs().some((job) => job.blockId === block.id && job.status === 'skipped')) {
+          throw Object.assign(new Error('该记忆块未启用会话记忆压缩，无法切换对话层级。'), { code: 'BLOCK_SELECTION_REJECTED' })
+        }
+        if (!block.threadId) {
+          throw Object.assign(new Error('无法确认这段历史所属的对话，暂时不能应用。可以让助手查找这段历史。'), { code: 'BLOCK_SELECTION_REJECTED' })
+        }
+        const session = this.resolveLiveSession(block.threadId, key)
+        if (session) {
+          const skippedSummaries = new Set(memory.listSummaryJobs().filter((job) => job.status === 'skipped').map((job) => job.blockId))
+          const position = buildBlockTimeline(memory.listBlocks().filter((candidate) => !skippedSummaries.has(candidate.id))).get(id)!
           const current = getBlockDecayView(block, position, memory.blockDecayLambda)
           const level = normalizeBlockLevel(target, current.level)
           const plan = this.expandedSurfacePlan(session, memory, block, {
@@ -4816,10 +4885,10 @@ export class StrataGateRuntime {
           if (plan.status === 'blocked') throw Object.assign(new Error(plan.message), { code: 'BLOCK_SELECTION_REJECTED' })
         }
         const result = await memory.expandBlock(id, target, 'user')
-        if (session && this.namespaceFor(session) === key) this.clearSurfaceFailure(session, memory)
+        if (session) this.clearSurfaceFailure(session, memory)
         this.pendingSurfaceSync.delete(`${key}\u0000${id}`)
         this.queueSurfaceSync(key, id, 'user-expansion')
-        if (session && this.namespaceFor(session) === key) {
+        if (session) {
           await this.syncPendingRetrySurface(session, memory, false, true)
         }
         return {
@@ -4880,7 +4949,7 @@ export class StrataGateRuntime {
         if (kind !== 'graph-projection' && !block) throw new Error(`Unknown block: ${jobId}`)
         if (kind === 'graph-projection' && !graphJob) throw new Error(`Unknown graph projection: ${jobId}`)
         const threadId = block?.threadId ?? `admin-job-retry:${kind}:${jobId}`
-        const session = block?.threadId ? this.knownSessions.get(block.threadId)?.deref() : undefined
+        const session = block?.threadId ? this.resolveLiveSession(block.threadId, key) : undefined
         const retry = async (): Promise<unknown> => {
           if (kind === 'block-summary') return memory.retryBlockSummary(jobId, singleAttempt)
           if (kind === 'event-extraction') return memory.retryEventExtraction(jobId, singleAttempt)
@@ -4889,15 +4958,15 @@ export class StrataGateRuntime {
         if (!this.models.isReady(session)) {
           throw new Error('StrataGate model adapter is not ready; retry after DSH finishes registering adapters')
         }
-        const result = session && this.namespaceFor(session) === key
+        const result = session
           ? await this.models.run(session, retry)
           : await this.models.runDetached(threadId, retry, undefined, namespace)
         await this.persistSuccessfulResponses(memory)
         const currentBlock = blockId ? memory.listBlocks().find(({ id: candidateId }) => candidateId === blockId) : undefined
         const currentSummarySkipped = currentBlock ? memory.listSummaryJobs().some((job) => job.blockId === currentBlock.id && job.status === 'skipped') : false
-        if (this.sessionMemoryEnabled && !currentSummarySkipped && kind !== 'graph-projection' && currentBlock?.processingStatus === 'ready' && currentBlock.threadId) {
+        if (this.sessionMemoryEnabled && !currentSummarySkipped && kind !== 'graph-projection' && currentBlock && isBlockLayeredReady(currentBlock) && currentBlock.threadId) {
           this.queueSurfaceSync(key, currentBlock.id)
-          if (session && this.namespaceFor(session) === key) await this.syncPendingRetrySurface(session, memory)
+          if (session) await this.syncPendingRetrySurface(session, memory)
         }
         const job = kind === 'block-summary'
           ? memory.listSummaryJobs().find(({ blockId: candidateId }) => candidateId === jobId)
@@ -5217,14 +5286,14 @@ export class StrataGateRuntime {
       if (this.closed || !this.models.isReady(session)) return
       const failedBefore = this.failedCoreJobs(memory)
       const readyBefore = new Set(memory.listBlocks()
-        .filter((block) => block.threadId === threadId && block.processingStatus === 'ready')
+        .filter((block) => block.threadId === threadId && isBlockLayeredReady(block))
         .map((block) => block.id))
       let retryDelay = 0
       const syncReady = () => {
         if (this.closed || !this.sessionMemoryEnabled) return
         const skippedSummaries = new Set(memory.listSummaryJobs().filter((job) => job.status === 'skipped').map((job) => job.blockId))
         const surfaceReadyBlocks = memory.listBlocks()
-          .filter((block) => block.threadId === threadId && block.processingStatus === 'ready'
+          .filter((block) => block.threadId === threadId && isBlockLayeredReady(block)
             && !readyBefore.has(block.id) && !skippedSummaries.has(block.id))
         for (const block of surfaceReadyBlocks) {
           this.queueSurfaceSync(this.namespaceFor(session), block.id)

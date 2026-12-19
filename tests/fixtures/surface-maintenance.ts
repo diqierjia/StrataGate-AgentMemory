@@ -14,11 +14,16 @@ const models = {
   summarizer: async () => ({ l0Title: 'Saved work', l0Tags: [], l1Summary: 'Saved work summary.', l2Keypoints: ['Saved result.'], shouldExtract: false }),
 } as unknown as DshModelBridge
 
-export function surfaceRuntime(database: string, flush: (session: Session) => Promise<void> = async () => {}, onError: (error: unknown) => void = () => {}) {
+export function surfaceRuntime(
+  database: string,
+  flush: (session: Session) => Promise<void> = async () => {},
+  onError: (error: unknown) => void = () => {},
+  findLiveSession: (sessionId: string) => Session | undefined = () => undefined,
+) {
   return new StrataGateRuntime({
     database, namespaceMode: 'session', namespacePrefix: 'dsh', globalNamespace: 'global',
     blockTurnSize: 1, blockDecayLambda: 0.3, ingestSubagents: false, maxOutputTokens: 2048,
-  }, models, onError, flush)
+  }, models, onError, flush, () => undefined, undefined, findLiveSession)
 }
 
 export interface SurfaceInternals {

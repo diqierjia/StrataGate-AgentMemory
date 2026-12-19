@@ -115,7 +115,7 @@
       const selected = Number.isInteger(level) ? 'L' + level : '所选内容'
       const message = value.status === 'applied' ? value.message
         : (value.status === 'pending' ? '已选择 ' + selected + '。' : '暂时无法应用 ' + selected + '。') + value.message + ' ' + current
-      return h('div', { className: 'sg-selection-feedback' + (value.status === 'blocked' ? ' error' : ''), role: value.status === 'blocked' ? 'alert' : 'status' }, message,
+      return h('div', { className: 'sg-selection-feedback' + (value.status === 'blocked' ? ' error' : value.status === 'applied' ? ' applied' : ''), role: value.status === 'blocked' ? 'alert' : 'status' }, message,
         value.uncertain && onRefresh ? h('button', { type: 'button', className: 'sg-quiet-button', onClick: onRefresh }, '刷新状态') : null)
     }
 
@@ -490,7 +490,7 @@
         }
         if (isCurrent()) {
           try {
-            await refresh()
+            await refresh({ background: true, propagateError: true })
             if (isCurrent() && pagedBlocks.page.offset > 0) await pagedBlocks.loadOffset(pagedBlocks.page.offset)
             if (result && isCurrent()) setSelectionFeedback((current) => ({ ...current, [block.id]: result.surfaceSync?.status === 'applied'
               ? { scope, level, status: 'applied', message: '已应用 L' + level + '，供助手后续回复参考。' }
@@ -503,6 +503,15 @@
           selectionRequest.current = null
           setExpanding({ blockId: '', level: -1 })
         }
+      }
+
+      const refreshBlockStatus = async (blockId) => {
+        try {
+          await refresh({ background: true, propagateError: true })
+          if (activeScope.current !== scope) return
+          if (pagedBlocks.page.offset > 0) await pagedBlocks.loadOffset(pagedBlocks.page.offset)
+          if (activeScope.current === scope) setSelectionFeedback((current) => ({ ...current, [blockId]: null }))
+        } catch { /* Keep the existing explanation and refresh action available. */ }
       }
 
       // Turns per Block can differ from the historical 6, so the open Block's dot
@@ -556,14 +565,7 @@
                       h('span', { className: 'sg-ss-tail' },
                         h('span', { className: 'sg-ss-meter', 'aria-hidden': 'true' }, [0, 1, 2, 3, 4, 5].map((index) => h('i', { key: index, className: index <= level ? 'on' : '' }))),
                         h('span', { className: 'sg-ss-cost' }, formatShortTokens(rowTokens)))),
-                    h(BlockSelectionFeedback, { block, feedback: selectionFeedback[block.id]?.scope === scope ? selectionFeedback[block.id] : null, onRefresh: async () => {
-                      try {
-                        await refresh()
-                        if (activeScope.current !== scope) return
-                        if (pagedBlocks.page.offset > 0) await pagedBlocks.loadOffset(pagedBlocks.page.offset)
-                        if (activeScope.current === scope) setSelectionFeedback((current) => ({ ...current, [block.id]: null }))
-                      } catch { /* Keep the existing explanation and refresh action available. */ }
-                    } }),
+                    !isSelected ? h(BlockSelectionFeedback, { block, feedback: selectionFeedback[block.id]?.scope === scope ? selectionFeedback[block.id] : null, onRefresh: () => refreshBlockStatus(block.id) }) : null,
                     summaryUnavailable(block) ? h(SummaryUnavailable, { key: namespace + ':' + block.id, namespace, block }) : null)
                 }),
                 sessionMemoryEnabled ? h('div', { className: 'sg-block-unit' }, h('div', { className: 'sg-ss-open' },
@@ -592,6 +594,11 @@
                 onExpand: (level) => expandTo(selectedBlock, level),
                 onRetry: () => fetchDetail(selectedBlock.id),
                 sessionMemoryEnabled,
+              }),
+              h(BlockSelectionFeedback, {
+                block: selectedBlock,
+                feedback: selectionFeedback[selectedBlock.id]?.scope === scope ? selectionFeedback[selectedBlock.id] : null,
+                onRefresh: () => refreshBlockStatus(selectedBlock.id),
               })) : null)),
         showPagination ? h(Pagination, { page: pagedBlocks.page, loading: pagedBlocks.loading, error: pagedBlocks.error, onOffset: pagedBlocks.loadOffset }) : null)
     }

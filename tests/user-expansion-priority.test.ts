@@ -204,4 +204,53 @@ describe('explicit user Block selections', () => {
       expect(f.level()).toBeLessThan(4)
     } finally { await f.dispose() }
   })
+
+  it('allows manual level switching when L0-L2 summaries exist even if long-term extraction failed', async () => {
+    const f = await surfaceFixture(1)
+    try {
+      const storage = new (await import('@diqier/stratagate/sqlite')).SqliteStorage({ filename: f.database })
+      try {
+        const loaded = await storage.load(f.namespace)
+        loaded!.snapshot.blocks[0]!.processingStatus = 'pending'
+        loaded!.snapshot.blocks[0]!.shouldExtract = true
+        loaded!.snapshot.extractionJobs = [{
+          blockId: f.ids[0]!, status: 'failed', attempts: 3, lastError: 'extractor failed',
+          nextRetryAt: null, updatedAt: '2026-12-19T10:00:00.000Z', dismissedAt: '2026-12-19T10:05:00.000Z',
+        }]
+        await storage.save(f.namespace, loaded!.snapshot, loaded!.revision)
+      } finally { await storage.close() }
+      await f.memory.reloadFromStorage()
+      expect(f.memory.listBlocks()[0]!.processingStatus).toBe('pending')
+
+      const result = await f.plugin.adminExpandBlock(f.namespace, f.ids[0]!, 1)
+      expect(result).toMatchObject({ level: 1, surfaceLevel: 1, surfaceSync: { status: 'applied' } })
+      expect(f.level()).toBe(1)
+      expect(f.memory.listBlocks()[0]).toMatchObject({ processingStatus: 'pending', surfaceCurrentLevel: 1, lastLiftedBy: 'user' })
+    } finally { await f.dispose() }
+  })
+
+  it('resolves a live host session via findLiveSession after restart and applies pending selections on session/created', async () => {
+    const f = await surfaceFixture(1)
+    let restarted: ReturnType<typeof surfaceRuntime> | undefined
+    try {
+      await f.plugin.close()
+      let liveSession: Session | undefined = f.session
+      restarted = surfaceRuntime(f.database, async () => {}, () => {}, (id) => (liveSession && String(liveSession.id) === id ? liveSession : undefined))
+      const applied = await restarted.adminExpandBlock(f.namespace, f.ids[0]!, 2)
+      expect(applied).toMatchObject({ level: 2, surfaceLevel: 2, surfaceSync: { status: 'applied' } })
+      expect(f.level()).toBe(2)
+
+      // Now simulate an unloaded session: selection saves as pending, then applies as soon as session/created fires.
+      liveSession = undefined
+      await restarted.onSessionDisposed(f.session)
+      const pending = await restarted.adminExpandBlock(f.namespace, f.ids[0]!, 0)
+      expect(pending).toMatchObject({ level: 0, surfaceLevel: 2, surfaceSync: { status: 'pending', reason: 'session-unloaded' } })
+      expect(f.level()).toBe(2)
+
+      liveSession = f.session
+      restarted.onSessionCreated(f.session)
+      await vi.waitFor(() => expect(f.level()).toBe(0))
+      expect(restarted.adminBlockSurfaceSync(f.namespace, f.ids[0]!)).toBeUndefined()
+    } finally { await restarted?.close(); await f.dispose() }
+  })
 })
