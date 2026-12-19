@@ -986,63 +986,87 @@ export class StrataGateRuntime {
     const existing = this.backgroundNamespaceRuns.get(namespace)
     if (existing) return existing
     const run = (async () => {
-      const active = this.spaces.get(namespace)
-      const memory = active
-        ? await active
-        : (await this.openAdminMemory(namespace, { derivation: true })).memory
-      const owned = !active
+      const hasActiveSessionWork = () => [
+        ...this.derivationTimers.keys(),
+        ...this.derivationRuns.keys(),
+        ...this.migrationTimers.keys(),
+        ...this.migrationRuns.keys(),
+      ].some((key) => key.startsWith(`${namespace}\u0000`) || key === namespace)
+      if (hasActiveSessionWork()) return
+      let memory: StrataGate | undefined
+      let owned = false
+      let initialRevision: number | undefined
+      let readyBefore = new Set<string>()
+      let syncReadyBlocks = false
+      const shouldYield = () => this.closed || (owned && this.spaces.has(namespace))
       try {
-        await this.refreshExternalImportMemory(namespace, memory)
+        const opened = await this.openAdminMemory(namespace, { derivation: true })
+        const currentMemory = opened.memory
+        memory = currentMemory
+        owned = opened.owned
+        if (shouldYield() || hasActiveSessionWork()) return
+        await this.refreshExternalImportMemory(namespace, currentMemory)
+        initialRevision = currentMemory.storageRevision
+        if (shouldYield() || hasActiveSessionWork()) return
         const canProjectTopics = typeof this.models.topicProjector === 'function'
         const graphPolicy = this.graphPolicyFor(namespace)
-        const runnable = memory.hasSealableTail() || [
-          ...memory.listSummaryJobs(),
-          ...memory.listExtractionJobs(),
+        const runnable = currentMemory.hasSealableTail() || [
+          ...currentMemory.listSummaryJobs(),
+          ...currentMemory.listExtractionJobs(),
         ].some((job) => job.status === 'running' && (!job.leaseUntil || Date.parse(job.leaseUntil) <= Date.now())
           || job.status === 'pending'
           || (job.status === 'failed' && job.nextRetryAt !== null
             && Date.parse(job.nextRetryAt) <= Date.now()))
-          || (graphPolicy.enabled && !graphPolicy.paused && (memory.listGraphProjectionJobs().some((job) => graphProjectionCanRun(job)
+          || (graphPolicy.enabled && !graphPolicy.paused && (currentMemory.listGraphProjectionJobs().some((job) => graphProjectionCanRun(job)
             || (job.claimEpoch !== undefined && job.claimEpoch !== graphPolicy.epoch && job.status !== 'completed' && job.lastError !== 'Graph claim revoked' && job.attempts < DERIVATION_MAX_ATTEMPTS))
-          || memory.graphBackfillEventIds().some(id => graphPolicy.backfillEventIds?.includes(id))
-          || memory.listGraphProjectionJobs().some((job) => job.status === 'running'
+          || currentMemory.graphBackfillEventIds().some(id => graphPolicy.backfillEventIds?.includes(id))
+          || currentMemory.listGraphProjectionJobs().some((job) => job.status === 'running'
             && (!job.leaseUntil || Date.parse(job.leaseUntil) <= Date.now()))))
-          || memory.listBlocks().some((block) => block.processingStatus === 'pending'
-            && memory.listSummaryJobs().some((job) => job.blockId === block.id && (job.status === 'succeeded' || job.status === 'skipped'))
-            && !memory.listExtractionJobs().some((job) => job.blockId === block.id))
-          || (canProjectTopics && memory.hasPendingTopicWork())
+          || currentMemory.listBlocks().some((block) => block.processingStatus === 'pending'
+            && currentMemory.listSummaryJobs().some((job) => job.blockId === block.id && (job.status === 'succeeded' || job.status === 'skipped'))
+            && !currentMemory.listExtractionJobs().some((job) => job.blockId === block.id))
+          || (canProjectTopics && currentMemory.hasPendingTopicWork())
         if (!runnable) return
-        const hasActiveSessionWork = [
-          ...this.derivationTimers.keys(),
-          ...this.derivationRuns.keys(),
-          ...this.migrationTimers.keys(),
-          ...this.migrationRuns.keys(),
-        ]
-          .some((key) => key.startsWith(`${namespace}\u0000`) || key === namespace)
-        if (hasActiveSessionWork) return
-        if (!this.models.isReady()) return
-        const resumed = await this.models.runDetached(
+        if (!this.models.isReady() || shouldYield() || hasActiveSessionWork()) return
+        readyBefore = new Set(currentMemory.listBlocks()
+          .filter((block) => block.processingStatus === 'ready')
+          .map((block) => block.id))
+        syncReadyBlocks = true
+        await this.models.runDetached(
           `stratagate-worker:${namespace}`,
           async () => {
-            const resumed = await memory.resumePendingWork()
-            if (canProjectTopics) {
-              let job = memory.hasPendingTopicWork('incremental')
-                ? await this.retryTopicWrite(namespace, memory, () => memory.claimNextTopicProjection('incremental'))
+            const resumed = await currentMemory.resumePendingWork({ shouldYield })
+            if (canProjectTopics && !shouldYield()) {
+              let job = currentMemory.hasPendingTopicWork('incremental') && !shouldYield()
+                ? await this.retryTopicWrite(
+                  namespace,
+                  currentMemory,
+                  () => shouldYield() ? Promise.resolve(null) : currentMemory.claimNextTopicProjection('incremental'),
+                  shouldYield,
+                )
                 : null
-              if (!job && memory.hasPendingTopicWork('bootstrap')) {
+              if (!job && !shouldYield() && currentMemory.hasPendingTopicWork('bootstrap')) {
                 const metadata = new DshMetadataStore(this.config.database)
                 let permitted: boolean
                 try { permitted = metadata.reserveTopicBootstrapCall() } finally { metadata.close() }
-                if (permitted) job = await this.retryTopicWrite(namespace, memory, () => memory.claimNextTopicProjection('bootstrap'))
+                if (permitted && !shouldYield()) {
+                  job = await this.retryTopicWrite(
+                    namespace,
+                    currentMemory,
+                    () => shouldYield() ? Promise.resolve(null) : currentMemory.claimNextTopicProjection('bootstrap'),
+                    shouldYield,
+                  )
+                }
               }
               if (job) {
                 try {
-                  const result = await memory.runTopicProjectionModel(job.jobId, () => this.models.topicProjector(job!))
+                  const result = await currentMemory.runTopicProjectionModel(job.jobId, () => this.models.topicProjector(job!))
                   // Another connection may have changed or forgotten sources while
                   // the model was running. Validate against the durable head.
-                  await this.retryTopicWrite(namespace, memory, () => memory.completeTopicProjection(job.jobId, result))
+                  await this.retryTopicWrite(namespace, currentMemory, () => currentMemory.completeTopicProjection(job.jobId, result))
                 } catch (error) {
-                  await this.retryTopicWrite(namespace, memory, () => memory.failTopicProjection(job.jobId, error))
+                  if (error instanceof StorageConflictError) throw error
+                  await this.retryTopicWrite(namespace, currentMemory, () => currentMemory.failTopicProjection(job.jobId, error))
                   this.onIngestError(error)
                 }
               }
@@ -1050,25 +1074,52 @@ export class StrataGateRuntime {
             return resumed
           }, undefined, namespace,
         )
-        await this.persistSuccessfulResponses(memory)
-        const sessionsToSync = new Set<Session>()
-        const skippedSummaries = new Set(memory.listSummaryJobs().filter((job) => job.status === 'skipped').map((job) => job.blockId))
-        if (this.sessionMemoryEnabled) {
-          for (const block of resumed.readyBlocks) {
-            if (!block.threadId || skippedSummaries.has(block.id)) continue
-            this.queueSurfaceSync(namespace, block.id)
-            const session = this.knownSessions.get(block.threadId)?.deref()
-            if (session && this.namespaceFor(session) === namespace) sessionsToSync.add(session)
+        if (!shouldYield()) await this.persistSuccessfulResponses(currentMemory)
+      } catch (error) {
+        if (error instanceof StorageConflictError) {
+          // Another connection (or a live session opened while an owned worker
+          // handle was in flight) advanced the durable head. Shared handles
+          // reload immediately; owned handles close in finally and yield.
+          if (!memory || owned) return
+          try {
+            await memory.reloadFromStorage()
+            return
+          } catch (reloadError) {
+            error = reloadError
           }
         }
-        for (const session of sessionsToSync) {
-          // Admin-only workers close their owned connection below. A live session
-          // must reconcile through its cached connection, or wait until it loads.
-          const opening = this.spaces.get(namespace)
-          if (opening) this.markSurfaceDirty(session, await opening)
-        }
+        throw error
       } finally {
-        if (owned) await memory.close()
+        const committed = memory !== undefined && initialRevision !== undefined && memory.storageRevision !== initialRevision
+        const newlyReady = syncReadyBlocks && memory && this.sessionMemoryEnabled
+          ? (() => {
+            const skippedSummaries = new Set(memory.listSummaryJobs().filter((job) => job.status === 'skipped').map((job) => job.blockId))
+            return memory.listBlocks().filter((block) => block.processingStatus === 'ready'
+              && !readyBefore.has(block.id) && Boolean(block.threadId) && !skippedSummaries.has(block.id))
+          })()
+          : []
+        if (owned && memory) await memory.close()
+        if (owned && committed && !this.closed) {
+          const opening = this.spaces.get(namespace)
+          if (opening) await opening.then((live) => live.reloadFromStorage()).catch(() => {})
+        }
+        if (newlyReady.length > 0 && !this.closed) {
+          const sessionsToSync = new Set<Session>()
+          for (const block of newlyReady) {
+            this.queueSurfaceSync(namespace, block.id)
+            const session = this.knownSessions.get(block.threadId!)?.deref()
+            if (session && this.namespaceFor(session) === namespace) sessionsToSync.add(session)
+          }
+          for (const session of sessionsToSync) {
+            // Admin-only workers close their owned connection above. A live session
+            // must reconcile through its cached connection, or wait until it loads.
+            const opening = this.spaces.get(namespace)
+            if (opening) {
+              const live = await opening.catch(() => undefined)
+              if (live && !this.closed) this.markSurfaceDirty(session, live)
+            }
+          }
+        }
       }
     })()
     this.backgroundNamespaceRuns.set(namespace, run)
@@ -1079,13 +1130,18 @@ export class StrataGateRuntime {
     }
   }
 
-  private async retryTopicWrite<T>(namespace: string, memory: StrataGate, operation: () => Promise<T>): Promise<T> {
+  private async retryTopicWrite<T>(
+    namespace: string,
+    memory: StrataGate,
+    operation: () => Promise<T>,
+    shouldYield?: () => boolean,
+  ): Promise<T> {
     for (let attempt = 0; attempt < 3; attempt += 1) {
       await this.refreshExternalImportMemory(namespace, memory)
       try {
         return await operation()
       } catch (error) {
-        if (!(error instanceof StorageConflictError) || attempt === 2) throw error
+        if (!(error instanceof StorageConflictError) || attempt === 2 || shouldYield?.() === true) throw error
         await memory.reloadFromStorage()
       }
     }
@@ -5024,9 +5080,22 @@ export class StrataGateRuntime {
       }).then(async (memory) => {
         try {
           try {
-            await memory.resumePendingWork({ deferDerivation: true, threadId: String(session.id) })
+            for (let attempt = 0; attempt < 3; attempt += 1) {
+              try {
+                await memory.resumePendingWork({ deferDerivation: true, threadId: String(session.id) })
+                break
+              } catch (error) {
+                if (!(error instanceof StorageConflictError) || attempt === 2) throw error
+                await memory.reloadFromStorage()
+              }
+            }
           } finally {
-            await this.persistSuccessfulResponses(memory)
+            try {
+              await this.persistSuccessfulResponses(memory)
+            } catch (error) {
+              if (!(error instanceof StorageConflictError)) throw error
+              await memory.reloadFromStorage().catch(() => {})
+            }
           }
           this.scheduleGraphMigration(session, memory)
           this.scheduleBlockDerivation(session, memory)
@@ -5128,43 +5197,60 @@ export class StrataGateRuntime {
     const summaryJobs = memory.listSummaryJobs()
     const extractionJobs = memory.listExtractionJobs()
     const extractionBlockIds = new Set(extractionJobs.map((job) => job.blockId))
+    const now = Date.now()
     const retryTimes = [
       ...summaryJobs,
       ...extractionJobs,
     ].filter((job) => pendingBlockIds.has(job.blockId) && job.attempts < DERIVATION_MAX_ATTEMPTS
-      && (job.status === 'pending' || (job.status === 'failed' && job.nextRetryAt !== null)))
-      .map((job) => job.nextRetryAt ? Date.parse(job.nextRetryAt) : Date.now())
+      && (job.status === 'pending'
+        || (job.status === 'failed' && job.nextRetryAt !== null)
+        || (job.status === 'running' && (!job.leaseUntil || Date.parse(job.leaseUntil) <= now))))
+      .map((job) => job.status === 'failed' && job.nextRetryAt ? Date.parse(job.nextRetryAt) : now)
       .filter(Number.isFinite)
     if (summaryJobs.some((job) => pendingBlockIds.has(job.blockId) && (job.status === 'succeeded' || job.status === 'skipped') && !extractionBlockIds.has(job.blockId))) {
-      retryTimes.push(Date.now())
+      retryTimes.push(now)
     }
     if (retryTimes.length === 0) return
-    const delay = Math.max(minimumDelayMs, Math.min(...retryTimes) - Date.now())
+    const delay = Math.max(minimumDelayMs, Math.min(...retryTimes) - now)
     const timer = setTimeout(() => {
       this.derivationTimers.delete(key)
       if (this.closed || !this.models.isReady(session)) return
       const failedBefore = this.failedCoreJobs(memory)
+      const readyBefore = new Set(memory.listBlocks()
+        .filter((block) => block.threadId === threadId && block.processingStatus === 'ready')
+        .map((block) => block.id))
       let retryDelay = 0
-      const run = this.models.run(session, () => memory.resumePendingWork({ threadId }))
-        .then(async (resumed) => {
+      const syncReady = () => {
+        if (this.closed || !this.sessionMemoryEnabled) return
+        const skippedSummaries = new Set(memory.listSummaryJobs().filter((job) => job.status === 'skipped').map((job) => job.blockId))
+        const surfaceReadyBlocks = memory.listBlocks()
+          .filter((block) => block.threadId === threadId && block.processingStatus === 'ready'
+            && !readyBefore.has(block.id) && !skippedSummaries.has(block.id))
+        for (const block of surfaceReadyBlocks) {
+          this.queueSurfaceSync(this.namespaceFor(session), block.id)
+        }
+        if (surfaceReadyBlocks.length > 0) this.markSurfaceDirty(session, memory)
+      }
+      const run = this.models.run(session, () => memory.resumePendingWork({ threadId, shouldYield: () => this.closed }))
+        .then(async () => {
           await this.persistSuccessfulResponses(memory)
           this.noteNewCoreJobFailures(session, failedBefore, memory)
-          const skippedSummaries = new Set(memory.listSummaryJobs().filter((job) => job.status === 'skipped').map((job) => job.blockId))
-          const surfaceReadyBlocks = this.sessionMemoryEnabled
-            ? resumed.readyBlocks.filter((block) => block.threadId === threadId && !skippedSummaries.has(block.id))
-            : []
-          for (const block of surfaceReadyBlocks) {
-            this.queueSurfaceSync(this.namespaceFor(session), block.id)
-          }
-          if (surfaceReadyBlocks.length > 0) this.markSurfaceDirty(session, memory)
+          syncReady()
         })
         .catch(async (error: unknown) => {
           // A heartbeat can race the expiry preflight. Refresh its claim even
           // at the same revision, and never spin on a still-due pending Block.
           retryDelay = BACKGROUND_WORKER_INTERVAL_MS
           if (error instanceof StorageConflictError) {
-            try { await memory.reloadFromStorage(); return } catch (refreshError) { error = refreshError }
+            try {
+              await memory.reloadFromStorage()
+              syncReady()
+              return
+            } catch (refreshError) {
+              error = refreshError
+            }
           }
+          syncReady()
           this.notePluginError(session, error)
           this.onIngestError(error)
         })
@@ -5191,12 +5277,15 @@ export class StrataGateRuntime {
       const failedBefore = this.failedCoreJobs(memory)
       const completedBefore = memory.listGraphProjectionJobs().filter(({ status }) => status === 'completed').length
       let madeProgress = false
-      const run = this.models.run(session, () => memory.resumePendingWork()).then(async () => {
+      const run = this.models.run(session, () => memory.resumePendingWork({ shouldYield: () => this.closed })).then(async () => {
         await this.persistSuccessfulResponses(memory)
         this.noteNewCoreJobFailures(session, failedBefore, memory)
         const completedAfter = memory.listGraphProjectionJobs().filter(({ status }) => status === 'completed').length
         madeProgress = completedAfter > completedBefore
-      }).catch((error: unknown) => {
+      }).catch(async (error: unknown) => {
+        if (error instanceof StorageConflictError) {
+          try { await memory.reloadFromStorage(); return } catch (refreshError) { error = refreshError }
+        }
         this.notePluginError(session, error)
         this.onIngestError(error)
       }).finally(() => {
