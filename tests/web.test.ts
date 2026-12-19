@@ -1949,4 +1949,81 @@ describe('read-only daily-note admin routes', () => {
       await rm(root, { recursive: true, force: true })
     }
   })
+
+  it('enforces method checks before namespace checks and keeps write scope consistent during live scope switches', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'stratagate-daily-race-api-'))
+    const runtime = new StrataGateRuntime(
+      resolveConfig({
+        database: join(root, 'memory.db'),
+        dailyNotesScope: 'namespace',
+        dailyNotesTimeZone: 'Asia/Shanghai',
+      }),
+      { isReady: () => false, onAdaptersUpdated: () => () => {} } as unknown as DshModelBridge,
+    )
+    try {
+      expect((await request('/api/stratagate/daily/open-directory', 'GET', runtime)).status).toBe(405)
+      expect((await request('/api/stratagate/daily', 'DELETE', runtime)).status).toBe(405)
+
+      let status = 0
+      let raw = ''
+      const response: WebResponse = {
+        get statusCode() { return status },
+        set statusCode(value) { status = value },
+        setHeader() {},
+        end(text) { raw = text },
+      }
+      const streamReq = {
+        method: 'POST',
+        url: '/api/stratagate/daily?namespace=ns-race',
+        async *[Symbol.asyncIterator]() {
+          yield JSON.stringify({ date: '2026-10-28', title: 'Race', content: 'captured scope' })
+          runtime.applyLiveDailyNotes(true, 'Asia/Shanghai', 3, 'global')
+        },
+      }
+      await handleAdminRequest(runtime, streamReq, response)
+      expect(status).toBe(200)
+      expect(JSON.parse(raw)).toMatchObject({ scope: 'namespace', date: '2026-10-28' })
+
+      // Verify the note was written into the namespace-isolated store, not global.
+      expect((await request('/api/stratagate/daily', 'GET', runtime)).body).toMatchObject({ scope: 'global', dates: [] })
+      runtime.applyLiveDailyNotes(true, 'Asia/Shanghai', 3, 'namespace')
+      expect((await request('/api/stratagate/daily/note?namespace=ns-race&date=2026-10-28', 'GET', runtime)).body)
+        .toMatchObject({ scope: 'namespace', markdown: expect.stringContaining('captured scope') })
+    } finally {
+      await runtime.close()
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('rejects prototype route names and enforces unified JSON body parsing limits and non-object checks', async () => {
+    const stubRuntime = {
+      adminSnapshot: async () => snapshot,
+    } as unknown as StrataGateRuntime
+    expect((await request('/api/stratagate/toString', 'GET', stubRuntime)).status).toBe(404)
+    expect((await request('/api/stratagate/constructor', 'POST', stubRuntime)).status).toBe(405)
+    expect(await request('/api/stratagate/feedback', 'PUT', stubRuntime, 'null')).toMatchObject({
+      status: 400,
+      body: { error: 'feedback request requires a JSON body' },
+    })
+    expect(await request('/api/stratagate/import', 'POST', stubRuntime, '[]')).toMatchObject({
+      status: 400,
+      body: { error: '导入请求缺少 JSON body' },
+    })
+    let status = 0
+    let raw = ''
+    await handleAdminRequest(stubRuntime, {
+      method: 'POST',
+      url: '/api/stratagate/jobs/dismiss',
+      async *[Symbol.asyncIterator]() {
+        yield Buffer.alloc(65537, 0x61)
+      },
+    }, {
+      get statusCode() { return status },
+      set statusCode(value) { status = value },
+      setHeader() {},
+      end(text) { raw = text },
+    })
+    expect(status).toBe(413)
+    expect(JSON.parse(raw)).toEqual({ error: 'Job dismissal exceeds 64 KB' })
+  })
 })
