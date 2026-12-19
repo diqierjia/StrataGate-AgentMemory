@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.28
+
+- 修复 `scripts/worktree-slots.mjs` 的 `release` 命令在 Windows 上未先拆除工作树 `node_modules` 等外部 NTFS junction 导致紧接着运行 `git worktree remove --force` 误清空主目录 `node_modules` 的问题，新增 `--remove` 一步安全拆联接并移除工作树选项，更新 `AGENTS.md` 与跨平台回归单测（并在 GitHub Actions Windows Runner 中运行校验）。
+
 ## 0.4.26
 
 - 新增可选配置 `dailyNotesScope`（默认 `global` 跨工作区共享，可切 `namespace` 按工作区独立保存与注入）和 `defaultSearchScope`（默认 `all` 跨工作区检索，可切 `current` 仅检索当前工作区），支持配置文件与设置界面自由切换，工具描述、提示词与网页端同步生效（PR #266，感谢 @yanjingzhaisun）。
