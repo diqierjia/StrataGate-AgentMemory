@@ -568,6 +568,11 @@ export class StrataGateRuntime {
   private readonly vectorBackfillInFlight = new Set<string>()
   /** Timestamp of the last successful vector write; see backfillEventVectors. */
   private vectorBackfillLastRunAt = 0
+  /** Consecutive failed backfill sweeps and escalating backoff deadline. */
+  private vectorBackfillConsecutiveFailures = 0
+  private vectorBackfillRetryAfter = 0
+  /** Throttle repeated embedding error warnings per (model, error signature). */
+  private readonly vectorBackfillWarnedAt = new Map<string, number>()
   private graphMetadata: DshMetadataStore | undefined
   private readonly graphPreviews = new Map<string, { epoch: number; approved: Record<string, string[]>; count: number }>()
 
@@ -1919,8 +1924,9 @@ export class StrataGateRuntime {
     if (activeEvents.length === 0) return undefined
     const queryVector = await this.embedding.embedQuery(query)
     if (!queryVector) return undefined
+    const queryNorm = EmbeddingBridge.vectorNorm(queryVector)
 
-    const records = memory.listEventVectorRecords(model)
+    const records = memory.listEventFloat32Vectors(model)
     const scored: Array<{ id: string; score: number }> = []
     const missingVectorIds: string[] = []
     for (const event of activeEvents) {
@@ -1930,7 +1936,10 @@ export class StrataGateRuntime {
       // keep answering with the old wording and never surface merged-in facts,
       // so it counts as missing and is re-embedded instead.
       if (record && record.contentHash === eventContentHash(event)) {
-        scored.push({ id: event.id, score: EmbeddingBridge.cosineSimilarity(queryVector, record.vector) })
+        scored.push({
+          id: event.id,
+          score: EmbeddingBridge.cosineSimilarityWithNorm(queryVector, queryNorm, record.vector, record.norm),
+        })
       } else {
         missingVectorIds.push(event.id)
       }
@@ -1953,6 +1962,9 @@ export class StrataGateRuntime {
 
   private static readonly VECTOR_BACKFILL_COOLDOWN_MS = 30_000
   private static readonly VECTOR_BACKFILL_BATCH_LIMIT = 20
+  private static readonly VECTOR_BACKFILL_FAILURE_BASE_MS = 15_000
+  private static readonly VECTOR_BACKFILL_FAILURE_MAX_MS = 300_000
+  private static readonly VECTOR_BACKFILL_WARN_THROTTLE_MS = 300_000
 
   /** Vectorize freshly written Events (fire-and-forget; never blocks a write). */
   private async vectorizeNewEvents(memory: StrataGate, eventIds: string[]): Promise<void> {
@@ -1960,6 +1972,7 @@ export class StrataGateRuntime {
     // A new Event must not be held back by the backfill cooldown of an older
     // sweep: reset it so this batch goes out immediately.
     this.vectorBackfillLastRunAt = 0
+    this.vectorBackfillRetryAfter = 0
     await this.backfillEventVectors(memory, eventIds)
   }
 
@@ -1968,11 +1981,9 @@ export class StrataGateRuntime {
    * the caller never awaits retrieval latency on it, and every failure keeps
    * the old state so the next retrieval retries.
    *
-   * In-flight tracking keeps one Event from being embedded twice concurrently;
-   * a batch cap bounds the cost of one sweep. The cooldown is armed ONLY after
-   * a successful write — arming it on entry meant a failed or hung API call
-   * still renewed the window, and since retrieval fires every few seconds the
-   * window was always fresh, so nothing was ever written again.
+   * Uses adaptive batching (auto-bisecting HTTP 400/413 batch limit errors and
+   * remembering the working size per model), keeps partial successes, applies
+   * escalating backoff after repeated failures, and records diagnostics.
    */
   private async backfillEventVectors(memory: StrataGate, eventIds: string[]): Promise<void> {
     try {
@@ -1980,14 +1991,17 @@ export class StrataGateRuntime {
       // these vectors, so the requests must not be issued at all.
       if ((this.config.vectorWeight ?? 1) <= 0) return
       if (!this.embedding.embeddingReady) return
-      if (Date.now() - this.vectorBackfillLastRunAt < StrataGateRuntime.VECTOR_BACKFILL_COOLDOWN_MS) return
+      const now = Date.now()
+      if (now - this.vectorBackfillLastRunAt < StrataGateRuntime.VECTOR_BACKFILL_COOLDOWN_MS) return
+      if (this.vectorBackfillConsecutiveFailures >= 2 && now < this.vectorBackfillRetryAfter) return
       const model = this.config.embeddingModel!.trim()
+      const sweepLimit = Math.max(StrataGateRuntime.VECTOR_BACKFILL_BATCH_LIMIT, this.embedding.effectiveBatchLimit)
       const eventMap = new Map(memory.listAllEvents().map((event) => [event.id, event]))
       const toEmbed = eventIds
         .filter((id) => !this.vectorBackfillInFlight.has(id))
         .map((id) => eventMap.get(id))
         .filter((event): event is EventCard => event !== undefined)
-        .slice(0, StrataGateRuntime.VECTOR_BACKFILL_BATCH_LIMIT)
+        .slice(0, sweepLimit)
       if (toEmbed.length === 0) return
       for (const event of toEmbed) this.vectorBackfillInFlight.add(event.id)
       try {
@@ -1999,18 +2013,54 @@ export class StrataGateRuntime {
           text: eventTextForEmbedding(event),
           contentHash: eventContentHash(event),
         }))
-        const vectors = await this.embedding.embedEvents(work.map(({ text }) => text))
-        if (!vectors) return
+        const result = await this.embedding.embedEventsAdaptive(work.map(({ text }) => text))
         let written = 0
-        for (let index = 0; index < work.length && index < vectors.length; index++) {
+        for (let index = 0; index < work.length && index < result.vectors.length; index++) {
           const { event, contentHash } = work[index]!
-          const vector = vectors[index]!
+          const vector = result.vectors[index]
           if (!vector || vector.length === 0) continue
           if (eventContentHash(event) !== contentHash) continue
           memory.setEventVector(event.id, model, vector.length, vector, contentHash)
           written += 1
         }
-        if (written > 0) this.vectorBackfillLastRunAt = Date.now()
+        const namespace = (memory as { storageNamespace?: string }).storageNamespace ?? '@shared'
+        if (result.reducedBatchLimit) {
+          this.diagnostics.record(
+            { namespace, stage: 'embedding' },
+            { calls: 1, batchLimit: result.reducedBatchLimit.to },
+            { model },
+          )
+        }
+        if (written > 0) {
+          this.vectorBackfillLastRunAt = Date.now()
+          this.vectorBackfillConsecutiveFailures = 0
+          this.vectorBackfillRetryAfter = 0
+        }
+        if (result.error) {
+          if (written === 0) {
+            this.vectorBackfillConsecutiveFailures += 1
+            if (this.vectorBackfillConsecutiveFailures >= 2) {
+              const backoff = Math.min(
+                StrataGateRuntime.VECTOR_BACKFILL_FAILURE_MAX_MS,
+                StrataGateRuntime.VECTOR_BACKFILL_FAILURE_BASE_MS * (2 ** (this.vectorBackfillConsecutiveFailures - 2)),
+              )
+              this.vectorBackfillRetryAfter = Date.now() + backoff
+            }
+          }
+          this.diagnostics.record(
+            { namespace, stage: 'embedding' },
+            { errors: 1, attempted: work.length, written },
+            { model, error: result.error.message },
+          )
+          if (written === 0 && (this.vectorBackfillConsecutiveFailures >= 2 || result.error.kind === 'http')) {
+            const warnKey = `${model}\u0000${result.error.kind}\u0000${result.error.status ?? ''}`
+            const lastWarn = this.vectorBackfillWarnedAt.get(warnKey) ?? 0
+            if (Date.now() - lastWarn >= StrataGateRuntime.VECTOR_BACKFILL_WARN_THROTTLE_MS) {
+              this.vectorBackfillWarnedAt.set(warnKey, Date.now())
+              this.onIngestError(new Error(`Embedding backfill failed for model "${model}" (${result.error.message})`))
+            }
+          }
+        }
       } finally {
         for (const event of toEmbed) this.vectorBackfillInFlight.delete(event.id)
       }
@@ -4498,6 +4548,10 @@ export class StrataGateRuntime {
     // different spaces, so a changed identity drops the whole cache.
     if (next.embeddingUrl !== undefined || next.embeddingKey !== undefined || next.embeddingModel !== undefined) {
       this.embedding.invalidateQueryCache()
+      this.vectorBackfillLastRunAt = 0
+      this.vectorBackfillConsecutiveFailures = 0
+      this.vectorBackfillRetryAfter = 0
+      this.vectorBackfillWarnedAt.clear()
     }
     return this.adminVectorSettings()
   }

@@ -79,10 +79,10 @@ describe('Dreaming agent-driven failed job handling', () => {
       expect(memory.exportSnapshot().memoryTopicState!.jobs.find(item => item.id === job.jobId)?.lastError).toBe('worker-failed')
       await memory.close()
       const db = new DatabaseSync(database)
-      const row = db.prepare('SELECT state_json FROM memory_topic_state WHERE namespace = ?').get(namespace) as { state_json: string }
-      const state = JSON.parse(row.state_json); const failed = state.jobs.find((item: any) => item.id === job.jobId)
+      const row = db.prepare('SELECT payload_json FROM memory_topic_jobs WHERE namespace = ? AND id = ?').get(namespace, job.jobId) as { payload_json: string }
+      const failed = JSON.parse(row.payload_json)
       failed.attempts = 3; failed.nextRetryAt = null
-      db.prepare('UPDATE memory_topic_state SET state_json = ? WHERE namespace = ?').run(JSON.stringify(state), namespace)
+      db.prepare('UPDATE memory_topic_jobs SET attempts = 3, payload_json = ? WHERE namespace = ? AND id = ?').run(JSON.stringify(failed), namespace, job.jobId)
       db.close()
       const projector = vi.fn(async (input: any) => {
         if (!success) throw new Error('topic model failed')

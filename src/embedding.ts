@@ -1,5 +1,24 @@
 import type { ResolvedConfig } from './config.js'
 
+export type EmbeddingFailureKind = 'unconfigured' | 'http' | 'invalid-payload' | 'timeout' | 'network'
+
+export interface EmbeddingFailure {
+  kind: EmbeddingFailureKind
+  status?: number
+  message: string
+}
+
+export type EmbeddingApiResult =
+  | { ok: true; vectors: number[][] }
+  | { ok: false; error: EmbeddingFailure }
+
+export interface AdaptiveEmbeddingResult {
+  vectors: Array<number[] | null>
+  writtenCount: number
+  error?: EmbeddingFailure
+  reducedBatchLimit?: { from: number; to: number }
+}
+
 /**
  * Host-side bridge for the optional embedding API (semantic Event recall).
  *
@@ -14,7 +33,10 @@ import type { ResolvedConfig } from './config.js'
 export class EmbeddingBridge {
   private readonly queryVectorCache = new Map<string, number[]>()
   private readonly queryVectorCacheOrder: string[] = []
+  private readonly learnedBatchLimits = new Map<string, number>()
   private static readonly QUERY_CACHE_LIMIT = 32
+  static readonly DEFAULT_BATCH_LIMIT = 20
+  static readonly MAX_BATCH_LIMIT = 256
 
   constructor(private readonly config: ResolvedConfig) {}
 
@@ -39,10 +61,20 @@ export class EmbeddingBridge {
     return `${this.config.embeddingUrl?.trim() ?? ''}|${this.config.embeddingModel?.trim() ?? ''}`
   }
 
-  /** Drop every cached query vector (called when embedding settings change). */
+  /** Drop every cached query vector and learned batch limit (called when embedding settings change). */
   invalidateQueryCache(): void {
     this.queryVectorCache.clear()
     this.queryVectorCacheOrder.length = 0
+    this.learnedBatchLimits.clear()
+  }
+
+  /** Effective per-request batch limit for the active endpoint/model. */
+  get effectiveBatchLimit(): number {
+    const configured = this.config.embeddingBatchSize !== undefined && Number.isSafeInteger(this.config.embeddingBatchSize)
+      ? Math.min(EmbeddingBridge.MAX_BATCH_LIMIT, Math.max(1, this.config.embeddingBatchSize))
+      : EmbeddingBridge.DEFAULT_BATCH_LIMIT
+    const learned = this.learnedBatchLimits.get(this.cacheIdentity())
+    return learned !== undefined ? Math.min(configured, learned) : configured
   }
 
   async embedQuery(query: string): Promise<number[] | null> {
@@ -85,9 +117,92 @@ export class EmbeddingBridge {
   async embedEvents(texts: string[]): Promise<number[][] | null> {
     if (!this.embeddingReady || texts.length === 0) return null
     try {
-      return await this.callEmbeddingApi(texts)
+      const result = await this.callEmbeddingApiDetailed(texts)
+      return result.ok ? result.vectors : null
     } catch {
       return null
+    }
+  }
+
+  /**
+   * Compute embedding vectors with automatic bisection on HTTP 400/413 batch
+   * limit rejections. Remembers the discovered working batch limit per
+   * (endpoint, model) so subsequent sweeps never repeat rejected sizes, and
+   * preserves partial successes instead of discarding already-computed vectors.
+   */
+  async embedEventsAdaptive(texts: readonly string[]): Promise<AdaptiveEmbeddingResult> {
+    if (!this.embeddingReady || texts.length === 0) {
+      return { vectors: [], writtenCount: 0 }
+    }
+    const identity = this.cacheIdentity()
+    const initialLimit = this.effectiveBatchLimit
+    const vectors: Array<number[] | null> = new Array(texts.length).fill(null)
+    let writtenCount = 0
+    let currentLimit = initialLimit
+    let sawBatchRejection = false
+    let maxSucceededSize = 0
+    let firstError: EmbeddingFailure | undefined
+    let aborted = false
+
+    const embedRange = async (start: number, end: number): Promise<void> => {
+      let cursor = start
+      while (cursor < end && !aborted) {
+        const size = Math.min(currentLimit, end - cursor)
+        const slice = texts.slice(cursor, cursor + size)
+        const result = await this.callEmbeddingApiDetailed(slice)
+        if (result.ok) {
+          for (let index = 0; index < result.vectors.length && cursor + index < end; index++) {
+            const vector = result.vectors[index]
+            if (vector && vector.length > 0) {
+              vectors[cursor + index] = vector
+              writtenCount += 1
+            }
+          }
+          if (size > maxSucceededSize) maxSucceededSize = size
+          cursor += size
+          continue
+        }
+        const retryableBatchError = result.error.kind === 'http'
+          && (result.error.status === 400 || result.error.status === 413)
+        if (retryableBatchError && size > 1) {
+          sawBatchRejection = true
+          const nextLimit = Math.max(1, Math.floor(size / 2))
+          if (nextLimit < currentLimit) currentLimit = nextLimit
+          await embedRange(cursor, cursor + size)
+          cursor += size
+          continue
+        }
+        if (!firstError) firstError = result.error
+        if (retryableBatchError && size === 1) {
+          // If even a single item fails before anything succeeded, the endpoint
+          // or model configuration itself is rejecting requests — stop probing.
+          if (writtenCount === 0) {
+            aborted = true
+            return
+          }
+          // Otherwise only this specific item failed; skip it and keep going.
+          cursor += 1
+          continue
+        }
+        // Auth, rate-limit, 5xx, timeout, or network failure: stop immediately.
+        aborted = true
+        return
+      }
+    }
+
+    await embedRange(0, texts.length)
+
+    let reducedBatchLimit: { from: number; to: number } | undefined
+    if (sawBatchRejection && maxSucceededSize > 0 && maxSucceededSize < initialLimit && this.cacheIdentity() === identity) {
+      this.learnedBatchLimits.set(identity, maxSucceededSize)
+      reducedBatchLimit = { from: initialLimit, to: maxSucceededSize }
+    }
+
+    return {
+      vectors,
+      writtenCount,
+      ...(firstError ? { error: firstError } : {}),
+      ...(reducedBatchLimit ? { reducedBatchLimit } : {}),
     }
   }
 
@@ -155,8 +270,33 @@ export class EmbeddingBridge {
       (override?.key ?? this.config.embeddingKey ?? '').trim())
   }
 
+  /** L2 norm of a numeric or typed vector. */
+  static vectorNorm(vector: ArrayLike<number>): number {
+    let sum = 0
+    for (let i = 0; i < vector.length; i++) {
+      const value = vector[i]!
+      sum += value * value
+    }
+    return Math.sqrt(sum)
+  }
+
+  /** Cosine similarity using precomputed L2 norms (zero allocations on hot scan). */
+  static cosineSimilarityWithNorm(
+    a: ArrayLike<number>,
+    normA: number,
+    b: ArrayLike<number>,
+    normB: number,
+  ): number {
+    if (a.length !== b.length || a.length === 0 || normA === 0 || normB === 0) return 0
+    let dot = 0
+    for (let i = 0; i < a.length; i++) {
+      dot += a[i]! * b[i]!
+    }
+    return dot / (normA * normB)
+  }
+
   /** Cosine similarity between two vectors; 0 for mismatched or empty input. */
-  static cosineSimilarity(a: readonly number[], b: readonly number[]): number {
+  static cosineSimilarity(a: ArrayLike<number>, b: ArrayLike<number>): number {
     if (a.length !== b.length || a.length === 0) return 0
     let dot = 0
     let normA = 0
@@ -173,6 +313,11 @@ export class EmbeddingBridge {
   }
 
   private async callEmbeddingApi(texts: string[]): Promise<number[][] | null> {
+    const result = await this.callEmbeddingApiDetailed(texts)
+    return result.ok ? result.vectors : null
+  }
+
+  private async callEmbeddingApiDetailed(texts: readonly string[]): Promise<EmbeddingApiResult> {
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), 10_000)
     try {
@@ -188,13 +333,42 @@ export class EmbeddingBridge {
         }),
         signal: controller.signal,
       })
-      if (!response.ok) return null
+      if (!response.ok) {
+        const status = typeof response.status === 'number' ? response.status : undefined
+        const bodySnippet = typeof response.text === 'function'
+          ? (await response.text().catch(() => '')).replace(/\s+/g, ' ').trim().slice(0, 300)
+          : ''
+        const statusLabel = status !== undefined ? `HTTP ${status}` : 'HTTP error'
+        return {
+          ok: false,
+          error: {
+            kind: 'http',
+            ...(status !== undefined ? { status } : {}),
+            message: bodySnippet ? `${statusLabel}: ${bodySnippet}` : statusLabel,
+          },
+        }
+      }
       const data = await response.json() as { data?: Array<{ embedding: number[] }> }
-      if (!data.data || data.data.length !== texts.length) return null
-      return data.data.map(({ embedding }) => embedding)
-    } catch {
-      // Abort (timeout) or network error: behave exactly like "unavailable".
-      return null
+      if (!data.data || data.data.length !== texts.length) {
+        return {
+          ok: false,
+          error: {
+            kind: 'invalid-payload',
+            message: `Embedding payload count mismatch (expected ${texts.length}, got ${data.data?.length ?? 0})`,
+          },
+        }
+      }
+      return { ok: true, vectors: data.data.map(({ embedding }) => embedding) }
+    } catch (error) {
+      const aborted = typeof error === 'object' && error !== null
+        && ((error as { name?: unknown }).name === 'AbortError' || (error as { code?: unknown }).code === 'ABORT_ERR')
+      return {
+        ok: false,
+        error: {
+          kind: aborted ? 'timeout' : 'network',
+          message: error instanceof Error ? error.message : String(error),
+        },
+      }
     } finally {
       clearTimeout(timer)
     }
