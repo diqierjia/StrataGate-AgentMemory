@@ -246,12 +246,19 @@ export interface LoadedDerivationLeases {
   jobs: Array<DerivationLeaseGuard & { updatedAt: string }>;
 }
 
+export interface EventVectorEntry {
+  vector: Float32Array;
+  norm: number;
+  contentHash: string | null;
+}
+
 /** Small business transactions; prepared values are published in memory only after COMMIT. */
 export type RecordMutation =
   | { kind: 'append'; messages: RawMessage[]; receipt?: IngestionReceipt; updatedAt: string }
   | { kind: 'block-pointers'; blocks: Array<Pick<MemoryBlock, 'id'> & Partial<Pick<MemoryBlock,
       'surfaceCurrentLevel' | 'pointerCurrentLevel' | 'pointerAnchorLevel' | 'pointerAnchorBlockPosition' | 'lastLiftedAt' | 'lastLiftedBy'>>>; updatedAt: string }
   | { kind: 'pin-event'; id: string; agent: boolean; pinned: boolean; updatedAt: string }
+  | { kind: 'event-retrieved'; eventIds: string[]; agentEventIds: string[]; lastRetrievedAt: string; updatedAt: string }
   | { kind: 'memory-use'; eventIds: string[]; agentEventIds: string[]; elementIds: string[];
       receipt?: UsageReceipt; updatedAt: string };
 export interface RecordMutationResult { revision: number; changed: boolean }
