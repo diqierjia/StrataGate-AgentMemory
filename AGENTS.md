@@ -37,7 +37,9 @@
   1. **开发阶段独立并行**：各工位在各自独立工作树同时改代码、运行各自的单测和隔离测试；涉及安装到桌面版 DeepSeek Harness 或直连同一个真实 `memory.db` 的端到端验收时，按先后顺序串行排队。
   2. **一个 PR 一个独立版本（不设免发版特例）**：无论业务改动还是脚本、规则、文档、CI 改动，合入 `main` 的每个 PR 都必须落一个全新的独立递增版本号（同步更新 `package.json`、`package-lock.json`、`CHANGELOG.md`）。合并前与开发过程中可用 `node scripts/worktree-slots.mjs queue`（离线加 `--offline`）查看已发版基线、待发版队列及各活跃工位占用的版本号，确认下一个可用版本号并避免与队列中已有版本或同僚工位撞号（脚本仅输出 `⚠️` 非阻塞提醒，不硬拦截）。
   3. **最后合入 `main` 必须顺序合并**：严禁多工位并发同时合入 `main`。谁先修完并通过验收（用户 `pass`），谁就先单独合入 `origin/main` 并落好独立递增版本号（如 `0.3.61`）；前序单合完后，后一个工位再执行 `git fetch origin && git rebase origin/main` 接入最新主干、顺延递增下一个版本号（如 `0.3.62`）再合入 `main`（自然叠加为 A + B，依此类推）。
-- **随合随删工作树并释放工位号**：任一 PR 合并进 `origin/main` 后，立即执行 `node scripts/worktree-slots.mjs release`、`git worktree remove` 和分支清理，删除对应的临时工作树并把工位号腾出来给后续新任务复用。
+- **随合随删工作树并释放工位号**：任一 PR 合并进 `origin/main` 后，先拆除工作树内的外部依赖联接（如 `node_modules` 等 Windows NTFS junction / symlink），再移除对应工作树并清理分支，把工位号腾出来给后续新任务复用：
+  - 优先在主目录或其它安全目录执行 `node scripts/worktree-slots.mjs release <工位号> --remove`（必要时加 `--force`），一步完成“安全拆除外部依赖联接 + 移除工作树 + 释放工位号”；
+  - 若分步执行，必须先运行 `node scripts/worktree-slots.mjs release <工位号>`（会自动安全拆除工作树内的外部依赖联接）后再运行 `git worktree remove`；**严禁对仍含 `node_modules` junction 的工作树直接运行 `git worktree remove --force`**（Git for Windows 递归删目录会钻穿 NTFS junction 清空主目录真实 `node_modules`）。
 - **会话标题状态与任务标识约定**：会话标题去掉“工位”二字以节省侧边栏空间；涉及前端/界面改动时加 `🎨`（`--frontend`），不涉及改业务代码（如脚本、规则、文档、CI 等）时加 `🔧`（`--chore` / `--non-business`）：
   - 进行中：`【1号】<简述>`（前端任务为 `【1号🎨】<简述>`，非业务代码任务为 `【1号🔧】<简述>`）
   - 完成并合入 `main` 后（释放工位号时）：不再保留工位号（避免与后续补位的新工位混淆），必须先确认该 PR 在 `main` 上落了**独立递增的新版本号**（如已有 `0.3.60` 待发，本单必须升至 `0.3.61` 并写 `61`，**严禁两单共用同一个待发版本号**），再通过 `set_thread_title` 改为 `【待发版61】<简述>`（前端为 `【待发版61🎨】<简述>`，非业务代码为 `【待发版61🔧】<简述>`）

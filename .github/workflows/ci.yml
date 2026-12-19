@@ -75,6 +75,23 @@ jobs:
       - run: npm test
       - run: npm run build
 
+  worktree-slots-windows:
+    needs: [reuse-pr-ci]
+    if: needs.reuse-pr-ci.outputs.reuse != 'true'
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [22.19.0, 24.x]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - run: node --test tests/worktree-slots.test.mjs
+
   dsh-compatibility:
     needs: [reuse-pr-ci, classify]
     if: needs.reuse-pr-ci.outputs.reuse != 'true'
