@@ -11,7 +11,7 @@ export function formatLocalDay(ms: number): string {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
 }
 const VERSION = (() => { try { return String(createRequire(import.meta.url)('../package.json').version) } catch { return 'unknown' } })()
-export const DIAGNOSTIC_STAGES = ['summarizer', 'extractor', 'projector', 'graphProjector', 'topicProjector', 'externalMemoryExtractor', 'externalMemoryDecider', 'profileMaintenance', 'dreamingStep', 'dailyLetter', 'eventDuplicateDecider', 'chat', 'ingestion', 'autoContext', 'directory', 'tools', 'frontend', 'retrieval'] as const
+export const DIAGNOSTIC_STAGES = ['summarizer', 'extractor', 'projector', 'graphProjector', 'topicProjector', 'externalMemoryExtractor', 'externalMemoryDecider', 'profileMaintenance', 'dreamingStep', 'dailyLetter', 'eventDuplicateDecider', 'chat', 'ingestion', 'autoContext', 'directory', 'tools', 'frontend', 'retrieval', 'embedding'] as const
 export type DiagnosticStage = typeof DIAGNOSTIC_STAGES[number]
 type Counters = Record<string, number>
 const legacyWeighted = (counters: Counters): number => {

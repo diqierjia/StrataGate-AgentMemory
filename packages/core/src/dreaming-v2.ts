@@ -1,4 +1,4 @@
-import { dreamingTopicVersion, type DreamingChangeItem, type DreamingCommand, type DreamingPhase, type DreamingRun, type DreamingUnit } from './dreaming.js';
+import { dreamingTopicVersion, pruneSettledDreamingRun, type DreamingChangeItem, type DreamingCommand, type DreamingPhase, type DreamingRun, type DreamingUnit } from './dreaming.js';
 import { legacyMemoryTopicEventFingerprints, memoryTopicEventFingerprint, type MemoryTopicState } from './topics.js';
 import type { EventCard, EventTemporal, MemoryBlock, MemoryScope, RawMessage } from './types.js';
 
@@ -183,6 +183,7 @@ export function updateDreamingMemory(state: MemoryTopicState, run: DreamingRun, 
       run.phase = 'prune';
       run.status = 'completed'; delete run.pauseReason; run.leaseUntil = null; run.activity = '本轮整理完成';
       state.dreamingWatermark = { ...run.discoveryVersions };
+      pruneSettledDreamingRun(run);
       if (run.trigger === 'automatic' && command.letterTimeZone) {
         const finishedAt = Date.parse(run.updatedAt);
         const parts = new Intl.DateTimeFormat('en-CA', {

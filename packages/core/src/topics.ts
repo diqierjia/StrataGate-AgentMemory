@@ -5,7 +5,7 @@ import { previewMemoryTitle } from './events.js';
 import type { EventCard } from './types.js';
 import { LEGACY_TOPIC_OVERVIEW_SECTION_ERROR, TopicProjectionError, safeTopicDiagnostics, validateTopicOverviewText, type TopicProjectionDiagnostics } from './topic-diagnostics.js';
 import { uniqueTopicOverviewEntries, type TopicOverviewRepairRequirement } from './topic-overview-repair.js';
-import { updateDreaming, type DreamingCommand, type DreamingEventRollbackRecord, type DreamingRun } from './dreaming.js';
+import { pruneSettledDreamingRun, updateDreaming, type DreamingCommand, type DreamingEventRollbackRecord, type DreamingRun } from './dreaming.js';
 
 export const MEMORY_TOPIC_PROJECTOR_VERSION = 3;
 export const TOPIC_BATCH_LIMIT = 12;
@@ -162,15 +162,55 @@ export interface MemoryTopicState {
   sectionBackfill?: Record<string, Record<string, string>>;
 }
 
-function canonical(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(canonical);
-  if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value)
-    .sort(([a], [b]) => a.localeCompare(b)).map(([key, item]) => [key, canonical(item)]));
-  return value;
+const DIGEST_CACHE = new Map<string, string>();
+const DIGEST_CACHE_LIMIT = 20_000;
+
+/**
+ * Allocation-light canonical JSON serializer matching JSON.stringify(canonical(value))
+ * byte-for-byte, without allocating intermediate sorted object copies.
+ */
+function canonicalJson(value: unknown): string | undefined {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value);
+  if (Array.isArray(value)) {
+    let out = '[';
+    for (let i = 0; i < value.length; i++) {
+      if (i > 0) out += ',';
+      const item = canonicalJson(value[i]);
+      out += item === undefined ? 'null' : item;
+    }
+    return `${out}]`;
+  }
+  const obj = value as Record<string, unknown>;
+  const keys = Object.keys(obj);
+  if (keys.length > 1) keys.sort((a, b) => a.localeCompare(b));
+  let out = '{';
+  let written = false;
+  for (let i = 0; i < keys.length; i++) {
+    const key = keys[i]!;
+    const serialized = canonicalJson(obj[key]);
+    if (serialized === undefined) continue;
+    if (written) out += ',';
+    out += `${JSON.stringify(key)}:${serialized}`;
+    written = true;
+  }
+  return `${out}}`;
 }
 
 function digest(value: unknown): string {
-  return createHash('sha256').update(JSON.stringify(canonical(value))).digest('hex');
+  const encoded = canonicalJson(value) ?? 'undefined';
+  const cached = DIGEST_CACHE.get(encoded);
+  if (cached !== undefined) return cached;
+  const hash = createHash('sha256').update(encoded).digest('hex');
+  if (DIGEST_CACHE.size >= DIGEST_CACHE_LIMIT) {
+    // Evict oldest 25% in one sweep so steady-state scans stay warm.
+    let drop = Math.floor(DIGEST_CACHE_LIMIT / 4);
+    for (const key of DIGEST_CACHE.keys()) {
+      DIGEST_CACHE.delete(key);
+      if (--drop <= 0) break;
+    }
+  }
+  DIGEST_CACHE.set(encoded, hash);
+  return hash;
 }
 
 /** Adoption and retrieval bookkeeping never change semantic identity. */
@@ -363,13 +403,28 @@ function compactEvent(event: EventCard): EventCard {
 /** A rebuildable directory: all writes are invoked inside the owner's transaction. */
 export class MemoryTopicDirectory {
   private state: MemoryTopicState = { topics: [], jobs: [], projectedVersions: {} };
+  private stateRevision = 0;
+
+  /** Monotonic revision incremented only when internal topic state actually changes. */
+  get revision(): number {
+    return this.stateRevision;
+  }
+
+  /** Internal read-only view for Store internals without cloning multi-MB state. */
+  peekState(): MemoryTopicState {
+    return this.state;
+  }
 
   dreaming(command: DreamingCommand, events: readonly EventCard[], now: string): DreamingRun {
-    return updateDreaming(this.state, events, command, now);
+    const result = updateDreaming(this.state, events, command, now);
+    this.stateRevision++;
+    return result;
   }
 
   saveMemoryDreamingRun(run: DreamingRun): void {
     this.state.dreaming = run;
+    pruneSettledDreamingRun(this.state.dreaming);
+    this.stateRevision++;
   }
 
   recordDreamingSnapshot(record: DreamingEventRollbackRecord): void {
@@ -385,6 +440,7 @@ export class MemoryTopicDirectory {
     const keepRuns = new Set(runOrder.slice(0, maxRuns));
     const filtered = list.filter(item => keepRuns.has(item.runId));
     this.state.dreamingSnapshots = filtered.length > maxRecords ? filtered.slice(-maxRecords) : filtered;
+    this.stateRevision++;
   }
 
   listDreamingSnapshots(runId?: string): DreamingEventRollbackRecord[] {
@@ -407,6 +463,7 @@ export class MemoryTopicDirectory {
         }
       }
     }
+    this.stateRevision++;
   }
 
   reconcileDreamingEvents(events: readonly EventCard[], affected: ReadonlySet<string>, redirects: ReadonlyMap<string, string>, now: string): void {
@@ -438,10 +495,12 @@ export class MemoryTopicDirectory {
     for (const id of needsOverview) delete this.state.projectedVersions[id];
     pruneGhostTopicMemberships(this.state);
     this.state.topics = this.state.topics.filter(topic => topic.sourceEventIds.length > 0);
+    this.stateRevision++;
   }
 
   restore(state?: MemoryTopicState): void {
     this.state = state ? structuredClone(state) : { topics: [], jobs: [], projectedVersions: {} };
+    if (this.state.dreaming) pruneSettledDreamingRun(this.state.dreaming);
     for (const topic of this.state.topics) if (topic.sections === undefined) {
       topic.sections = memoryTopicMembershipSections(topic);
     }
@@ -454,6 +513,7 @@ export class MemoryTopicDirectory {
           .filter(([id, version]) => state.projectedVersions[id] !== version)));
     }
     pruneGhostTopicMemberships(this.state);
+    this.stateRevision++;
   }
 
   snapshot(events?: readonly EventCard[]): MemoryTopicState {
@@ -486,7 +546,10 @@ export class MemoryTopicDirectory {
   renewLease(id: string, attempts: number, claimedAt: string, until: string | null): boolean {
     const job = this.state.jobs.find((job) => job.id === id);
     if (!job || job.status !== 'running' || job.attempts !== attempts || job.updatedAt !== claimedAt) return false;
-    job.leaseUntil = until;
+    if (job.leaseUntil !== until) {
+      job.leaseUntil = until;
+      this.stateRevision++;
+    }
     return true;
   }
 
@@ -515,12 +578,14 @@ export class MemoryTopicDirectory {
       }
       this.state.sectionBackfill = missing;
       this.state.sectionMembershipVersion = 1;
+      this.stateRevision++;
     }
     this.recoverFailures(events, now);
     if (this.state.bootstrap?.projectorVersion === MEMORY_TOPIC_PROJECTOR_VERSION) return;
     this.state.bootstrap = { projectorVersion: MEMORY_TOPIC_PROJECTOR_VERSION,
       sourceVersions: Object.fromEntries(sourceVersions(new Map(events.filter(visible).map((event) => [event.id, event])))),
       status: 'pending', startedAt: now, completedAt: null, failedEvents: 0 };
+    this.stateRevision++;
     this.synchronize(events, now);
   }
 
@@ -531,6 +596,7 @@ export class MemoryTopicDirectory {
     // Persist even when no failures exist: failures created by this version
     // never acquire an extra cycle merely because the process restarts.
     this.state.recoveryVersion = TOPIC_RECOVERY_VERSION;
+    this.stateRevision++;
     const versions = sourceVersions(new Map(events.filter(visible).map((event) => [event.id, event])));
     for (const previous of [...this.state.jobs]) {
       if (previous.superseded || previous.status !== 'failed' || previous.attempts < TOPIC_MAX_ATTEMPTS
@@ -568,18 +634,29 @@ export class MemoryTopicDirectory {
   }
 
   synchronize(events: readonly EventCard[], now: string): void {
+    let changed = false;
     const sources = new Map(events.filter(visible).map((event) => [event.id, event]));
     const versions = sourceVersions(sources);
+    // Compute legacy fingerprints lazily only when a stored hash actually differs
+    // from the current fingerprint — avoiding 2x extra SHA-256 passes over every
+    // unchanged Event on every mutation.
     const legacyLookup = new Map<string, Set<string>>();
-    for (const [id, event] of sources) {
-      legacyLookup.set(id, new Set(legacyMemoryTopicEventFingerprints(event)));
-    }
+    const matchesLegacy = (id: string, stored: string): boolean => {
+      let candidates = legacyLookup.get(id);
+      if (candidates === undefined) {
+        const event = sources.get(id);
+        candidates = event ? new Set(legacyMemoryTopicEventFingerprints(event)) : new Set();
+        legacyLookup.set(id, candidates);
+      }
+      return candidates.has(stored);
+    };
     const migrateVersionMap = (map: Record<string, string> | undefined): void => {
       if (!map) return;
       for (const [id, stored] of Object.entries(map)) {
         const current = versions.get(id);
-        if (current && stored !== current && legacyLookup.get(id)?.has(stored)) {
+        if (current && stored !== current && matchesLegacy(id, stored)) {
           map[id] = current;
+          changed = true;
         }
       }
     };
@@ -591,8 +668,9 @@ export class MemoryTopicDirectory {
       for (const [id, current] of versions) {
         const key = `event:${id}`;
         const stored = this.state.dreamingWatermark[key];
-        if (stored && stored !== current && legacyLookup.get(id)?.has(stored)) {
+        if (stored && stored !== current && matchesLegacy(id, stored)) {
           this.state.dreamingWatermark[key] = current;
+          changed = true;
         }
       }
     }
@@ -622,6 +700,7 @@ export class MemoryTopicDirectory {
       // Writer-open Bootstrap freezes visible inputs again. No old projected
       // success or retry context can bypass its durable database-wide budget.
       this.state = { topics: chapters, jobs: [], projectedVersions: {} };
+      changed = true;
     }
     for (const topic of this.state.topics) {
       if (topic.projectorVersion !== MEMORY_TOPIC_PROJECTOR_VERSION
@@ -649,9 +728,10 @@ export class MemoryTopicDirectory {
         topic.dependencyVersions = Object.fromEntries(unique([...Object.keys(topic.dependencyVersions ?? {}),
           ...topic.sourceEventIds]).filter((id) => sources.has(id)).map((id) => [id, versions.get(id)!]));
         topic.projectorVersion = MEMORY_TOPIC_PROJECTOR_VERSION;
+        changed = true;
       }
     }
-    pruneGhostTopicMemberships(this.state);
+    if (pruneGhostTopicMemberships(this.state)) changed = true;
     for (const job of this.state.jobs) if (job.status !== 'completed' && !job.superseded
       && !jobInputsCurrent(job, versions)) {
       job.status = 'failed'; job.context = null; job.nextRetryAt = null; job.leaseUntil = null;
@@ -659,6 +739,7 @@ export class MemoryTopicDirectory {
       job.lastError = 'source-changed'; job.updatedAt = now;
       job.diagnostics = safeTopicDiagnostics({ ...job.diagnostics, category: 'source-changed',
         reason: 'source version changed; stale result rejected', eventCount: job.sourceEventIds.length, attempt: job.attempts });
+      changed = true;
     }
     const finished = this.state.jobs.filter((job) => job.status === 'completed'
       || (job.status === 'failed' && job.nextRetryAt === null));
@@ -668,41 +749,71 @@ export class MemoryTopicDirectory {
     const retain = new Set([...finished.slice(-64), ...finished.filter((job) =>
       job.status === 'failed' && !job.superseded && job.attempts >= TOPIC_MAX_ATTEMPTS)]
       .map((job) => job.id));
-    this.state.jobs = this.state.jobs.filter((job) => !finished.includes(job) || retain.has(job.id));
+    const filteredJobs = this.state.jobs.filter((job) => !finished.includes(job) || retain.has(job.id));
+    if (filteredJobs.length !== this.state.jobs.length) {
+      this.state.jobs = filteredJobs;
+      changed = true;
+    }
     for (const [id, version] of Object.entries(this.state.rebuildVersions ?? {})) {
-      if (versions.get(id) !== version || this.state.projectedVersions[id] === version) delete this.state.rebuildVersions![id];
+      if (versions.get(id) !== version || this.state.projectedVersions[id] === version) {
+        delete this.state.rebuildVersions![id];
+        changed = true;
+      }
     }
     for (const [topicId, pending] of Object.entries(this.state.sectionBackfill ?? {})) {
       const topic = this.state.topics.find((topic) => topic.id === topicId && !topic.invalidated);
       const assigned = new Set(topic ? memoryTopicMembershipSections(topic).flatMap((section) => section.sourceEventIds) : []);
       for (const [id, version] of Object.entries(pending)) if (!topic || !topic.sourceEventIds.includes(id)
-        || versions.get(id) !== version || assigned.has(id)) delete pending[id];
-      if (!Object.keys(pending).length) delete this.state.sectionBackfill![topicId];
+        || versions.get(id) !== version || assigned.has(id)) {
+        delete pending[id];
+        changed = true;
+      }
+      if (!Object.keys(pending).length) {
+        delete this.state.sectionBackfill![topicId];
+        changed = true;
+      }
     }
     for (const job of this.state.jobs) if (job.status === 'failed' && !job.superseded
       && jobInputsCurrent(job, versions) && !memoryTopicUnfinishedJobEventIds(job, this.state, versions).length) {
       // Keep the original failure as history; never pretend it succeeded.
       job.superseded = true; job.context = null; job.nextRetryAt = null; job.leaseUntil = null; job.updatedAt = now;
+      changed = true;
     }
     const bootstrap = this.state.bootstrap;
     if (bootstrap && bootstrap.projectorVersion === MEMORY_TOPIC_PROJECTOR_VERSION) {
       const outstanding = Object.entries(bootstrap.sourceVersions).filter(([id, version]) =>
         versions.get(id) === version && this.state.projectedVersions[id] !== version);
-      bootstrap.failedEvents = outstanding.filter(([id, version]) => this.state.jobs.some((job) =>
+      const nextFailed = outstanding.filter(([id, version]) => this.state.jobs.some((job) =>
         !job.superseded && job.sectionBackfillTopicId === undefined && job.status === 'failed' && job.attempts >= TOPIC_MAX_ATTEMPTS
         && job.sourceVersions[id] === version && jobInputsCurrent(job, versions))).length;
+      if (bootstrap.failedEvents !== nextFailed) {
+        bootstrap.failedEvents = nextFailed;
+        changed = true;
+      }
       if (outstanding.length === 0) {
-        if (bootstrap.status !== 'completed') bootstrap.completedAt = now;
-        bootstrap.status = 'completed';
+        if (bootstrap.status !== 'completed') {
+          bootstrap.completedAt = now;
+          bootstrap.status = 'completed';
+          changed = true;
+        }
       } else {
-        bootstrap.completedAt = null;
-        if (outstanding.length === bootstrap.failedEvents) bootstrap.status = 'failed';
-        else if (bootstrap.status === 'completed' || bootstrap.status === 'failed') bootstrap.status = 'running';
+        if (bootstrap.completedAt !== null) {
+          bootstrap.completedAt = null;
+          changed = true;
+        }
+        const nextStatus = outstanding.length === bootstrap.failedEvents ? 'failed'
+          : (bootstrap.status === 'completed' || bootstrap.status === 'failed') ? 'running' : bootstrap.status;
+        if (bootstrap.status !== nextStatus) {
+          bootstrap.status = nextStatus;
+          changed = true;
+        }
       }
     }
+    if (changed) this.stateRevision++;
   }
 
   recover(now: string): void {
+    let changed = false;
     for (const job of this.state.jobs) if (job.status === 'running'
       && Date.parse(job.leaseUntil ?? job.updatedAt) <= Date.parse(now)) {
       job.diagnostics = safeTopicDiagnostics({ category: 'timeout', reason: 'topic projection lease expired',
@@ -712,7 +823,9 @@ export class MemoryTopicDirectory {
       job.nextRetryAt = job.attempts < TOPIC_MAX_ATTEMPTS ? now : null;
       job.leaseUntil = null;
       job.updatedAt = now;
+      changed = true;
     }
+    if (changed) this.stateRevision++;
   }
 
   private pendingWork(events: readonly EventCard[], versions = sourceVersions(new Map(events.filter(visible).map((event) => [event.id, event])))): Array<{ event: EventCard; sectionBackfillTopicId?: string }> {
@@ -962,6 +1075,7 @@ export class MemoryTopicDirectory {
       this.state.bootstrap.status = 'running';
     }
     job.leaseUntil = new Date(Date.parse(now) + TOPIC_LEASE_MS).toISOString();
+    this.stateRevision++;
     return structuredClone(job.context);
   }
 
@@ -1126,6 +1240,7 @@ export class MemoryTopicDirectory {
     job.status = 'completed'; job.topicIds = proposals.map((topic) => topic.id); job.context = null;
     job.leaseUntil = null; job.dependencyVersions = {}; job.candidateVersions = {};
     job.lastError = null; job.nextRetryAt = null; job.updatedAt = now;
+    this.stateRevision++;
     return { topicIds: [...job.topicIds] };
   }
 
@@ -1168,6 +1283,7 @@ export class MemoryTopicDirectory {
       }
       job.superseded = true; job.nextRetryAt = null;
     }
+    this.stateRevision++;
   }
 
   private requireJob(id: string): TopicProjectionJob {
@@ -1210,6 +1326,7 @@ export class MemoryTopicDirectory {
     if (singleAttempt) job.attempts = TOPIC_MAX_ATTEMPTS - 1;
     delete job.dismissedAt;
     job.manualAttemptPending = true;
+    this.stateRevision++;
     this.synchronize(events, now);
     return { jobId: job.id, status: 'pending' };
   }
