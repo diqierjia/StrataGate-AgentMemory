@@ -1,4 +1,5 @@
-import { copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -156,7 +157,10 @@ describe('P0/P1 fault isolation and decoupling', () => {
     await mkdir(validDir, { recursive: true })
     // Truncated / broken JSONL file
     await writeFile(join(corruptDir, 'session.jsonl'), '{"type":"header","version":0\n{broken', 'utf8')
-    await copyFile(new URL('fixtures/legacy-session-v0/session.jsonl', import.meta.url), join(validDir, 'session.jsonl'))
+    const validCwd = process.platform === 'win32' ? 'C:\\redacted\\workspace' : '/redacted/workspace'
+    const validSource = (await readFile(new URL('fixtures/legacy-session-v0/session.jsonl', import.meta.url), 'utf8'))
+      .replace(/("cwd":)"[^"]*"/, `$1${JSON.stringify(validCwd)}`)
+    await writeFile(join(validDir, 'session.jsonl'), validSource, 'utf8')
 
     const ctx = new Context()
     const warn = vi.spyOn(ctx.logger, 'warn')
@@ -168,6 +172,7 @@ describe('P0/P1 fault isolation and decoupling', () => {
       // Must NOT throw on startup despite corrupt v0 file!
       await expect(ctx.plugin(plugin, { database: join(dir, 'memory.db'), sessionRoot })).resolves.toBeDefined()
       expect(ctx.tools.get('memory_search')).toBeDefined()
+      expect(existsSync(join(validDir, 'session.v1.jsonl'))).toBe(true)
       expect(warn.mock.calls.some(([msg]) => String(msg).includes('skipped 1 legacy Session file'))).toBe(true)
     } finally {
       await ctx.fiber.dispose()
