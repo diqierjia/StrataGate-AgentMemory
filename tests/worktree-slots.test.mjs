@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { test } from 'node:test'
@@ -8,10 +8,12 @@ import { fileURLToPath } from 'node:url'
 import {
   buildWorkerPrompt,
   collectVersionQueue,
+  detachWorktreeDepLinks,
   formatThreadTitle,
   formatVersionQueueLines,
   parseArgs,
   resolveChoreFlag,
+  safeRemoveWorktree,
 } from '../scripts/worktree-slots.mjs'
 
 const SCRIPT_PATH = fileURLToPath(new URL('../scripts/worktree-slots.mjs', import.meta.url))
@@ -238,6 +240,171 @@ test('CLI create, claim, bind, queue, status, and release persist chore and exit
       { cwd: repoRoot, encoding: 'utf8' },
     )
     assert.match(releaseOut, /剩余并行工位 0 个/)
+  } finally {
+    rmSync(repoRoot, { recursive: true, force: true })
+  }
+})
+
+test('buildWorkerPrompt includes safe junction release guidance', () => {
+  const prompt = buildWorkerPrompt({
+    slot: 3,
+    title: '安全清理工作树',
+    frontend: false,
+    chore: true,
+    branch: 'codex/safe-clean',
+    path: 'C:/repo/.worktrees/slot-3-safe-clean',
+  })
+  assert.match(prompt, /release 3 --remove/)
+  assert.match(prompt, /junction/)
+})
+
+test('release detaches external node_modules junctions so git worktree remove --force preserves main node_modules', () => {
+  const repoRoot = setupMockRepo()
+  try {
+    const mainNm = join(repoRoot, 'node_modules')
+    const mainSentinel = join(mainNm, 'sentinel-pkg', 'index.js')
+    mkdirSync(join(mainNm, 'sentinel-pkg'), { recursive: true })
+    writeFileSync(mainSentinel, 'export const ok = "main-sentinel";\n', 'utf8')
+
+    const fixtureNm = join(repoRoot, 'release-candidates', 'first-login-browser-fixture', 'node_modules')
+    const fixtureSentinel = join(fixtureNm, 'fixture-pkg', 'index.js')
+    mkdirSync(join(fixtureNm, 'fixture-pkg'), { recursive: true })
+    writeFileSync(fixtureSentinel, 'export const ok = "fixture-sentinel";\n', 'utf8')
+
+    const createdRaw = execFileSync(
+      process.execPath,
+      [
+        SCRIPT_PATH,
+        'create',
+        '--slug',
+        'junction-safety',
+        '--title',
+        'junction safety',
+        '--base',
+        'main',
+        '--chore',
+        '--offline',
+        '--json',
+      ],
+      { cwd: repoRoot, encoding: 'utf8' },
+    )
+    const created = JSON.parse(createdRaw)
+    const wtRootNm = join(created.path, 'node_modules')
+    const wtFixtureNm = join(created.path, 'release-candidates', 'first-login-browser-fixture', 'node_modules')
+    assert.equal(lstatSync(wtRootNm).isSymbolicLink(), true)
+    assert.equal(lstatSync(wtFixtureNm).isSymbolicLink(), true)
+
+    const pkgNm = join(created.path, 'packages', 'core', 'node_modules')
+    mkdirSync(join(created.path, 'packages', 'core'), { recursive: true })
+    symlinkSync(mainNm, pkgNm, process.platform === 'win32' ? 'junction' : 'dir')
+    assert.equal(lstatSync(pkgNm).isSymbolicLink(), true)
+
+    const releaseOut = execFileSync(
+      process.execPath,
+      [SCRIPT_PATH, 'release', String(created.slot), '--offline'],
+      { cwd: repoRoot, encoding: 'utf8' },
+    )
+    assert.match(releaseOut, /已安全拆除 3 个外部依赖联接/)
+    assert.equal(existsSync(wtRootNm), false)
+    assert.equal(existsSync(wtFixtureNm), false)
+    assert.equal(existsSync(pkgNm), false)
+    assert.equal(readFileSync(mainSentinel, 'utf8'), 'export const ok = "main-sentinel";\n')
+    assert.equal(readFileSync(fixtureSentinel, 'utf8'), 'export const ok = "fixture-sentinel";\n')
+
+    runGit(['worktree', 'remove', '--force', created.path], repoRoot)
+    assert.equal(existsSync(created.path), false)
+    assert.equal(readFileSync(mainSentinel, 'utf8'), 'export const ok = "main-sentinel";\n')
+    assert.equal(readFileSync(fixtureSentinel, 'utf8'), 'export const ok = "fixture-sentinel";\n')
+  } finally {
+    rmSync(repoRoot, { recursive: true, force: true })
+  }
+})
+
+test('detachWorktreeDepLinks preserves real dirs and internal symlinks while detaching dangling external junctions', () => {
+  const root = mkdtempSync(join(tmpdir(), 'worktree-detach-edge-'))
+  try {
+    const repoRoot = join(root, 'repo')
+    const worktreePath = join(repoRoot, '.worktrees', 'slot-1-edge')
+    mkdirSync(join(repoRoot, 'node_modules', 'main-pkg'), { recursive: true })
+    writeFileSync(join(repoRoot, 'node_modules', 'main-pkg', 'file.txt'), 'main-intact', 'utf8')
+
+    // Worktree with a real (non-symlink) node_modules directory
+    mkdirSync(join(worktreePath, 'node_modules', 'local-pkg'), { recursive: true })
+    writeFileSync(join(worktreePath, 'node_modules', 'local-pkg', 'index.js'), 'local-real-dir', 'utf8')
+
+    // Internal symlink pointing inside worktree
+    mkdirSync(join(worktreePath, '.local-deps', 'inner'), { recursive: true })
+    mkdirSync(join(worktreePath, 'packages', 'inner'), { recursive: true })
+    const internalLink = join(worktreePath, 'packages', 'inner', 'node_modules')
+    symlinkSync(join(worktreePath, '.local-deps'), internalLink, process.platform === 'win32' ? 'junction' : 'dir')
+
+    // Dangling external junction pointing outside worktree
+    const goneTarget = join(root, 'gone-outside-deps')
+    mkdirSync(goneTarget, { recursive: true })
+    mkdirSync(join(worktreePath, 'packages', 'dangling'), { recursive: true })
+    const danglingLink = join(worktreePath, 'packages', 'dangling', 'node_modules')
+    symlinkSync(goneTarget, danglingLink, process.platform === 'win32' ? 'junction' : 'dir')
+    rmSync(goneTarget, { recursive: true, force: true })
+
+    // Never detach repoRoot itself
+    assert.deepEqual(detachWorktreeDepLinks(repoRoot, { repoRoot }), [])
+    assert.equal(readFileSync(join(repoRoot, 'node_modules', 'main-pkg', 'file.txt'), 'utf8'), 'main-intact')
+    assert.throws(() => safeRemoveWorktree(repoRoot, repoRoot), /拒绝删除主仓库目录/)
+
+    const detached = detachWorktreeDepLinks(worktreePath, { repoRoot })
+    assert.deepEqual(detached, [danglingLink])
+    let danglingExists = false
+    try {
+      lstatSync(danglingLink)
+      danglingExists = true
+    } catch {
+      danglingExists = false
+    }
+    assert.equal(danglingExists, false)
+    assert.equal(lstatSync(internalLink).isSymbolicLink(), true)
+    assert.equal(readFileSync(join(worktreePath, 'node_modules', 'local-pkg', 'index.js'), 'utf8'), 'local-real-dir')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('CLI release --remove safely removes worktree in one step while keeping main node_modules intact', () => {
+  const repoRoot = setupMockRepo()
+  try {
+    const mainNm = join(repoRoot, 'node_modules')
+    const mainSentinel = join(mainNm, 'core-dep', 'data.txt')
+    mkdirSync(join(mainNm, 'core-dep'), { recursive: true })
+    writeFileSync(mainSentinel, 'must-survive', 'utf8')
+
+    const createdRaw = execFileSync(
+      process.execPath,
+      [
+        SCRIPT_PATH,
+        'create',
+        '--slug',
+        'one-step-remove',
+        '--title',
+        'one step remove',
+        '--base',
+        'main',
+        '--chore',
+        '--offline',
+        '--json',
+      ],
+      { cwd: repoRoot, encoding: 'utf8' },
+    )
+    const created = JSON.parse(createdRaw)
+    assert.equal(lstatSync(join(created.path, 'node_modules')).isSymbolicLink(), true)
+
+    const releaseOut = execFileSync(
+      process.execPath,
+      [SCRIPT_PATH, 'release', String(created.slot), '--remove', '--force', '--offline'],
+      { cwd: repoRoot, encoding: 'utf8' },
+    )
+    assert.match(releaseOut, /已安全拆除 1 个外部依赖联接，已移除 1 个工作树/)
+    assert.match(releaseOut, /剩余并行工位 0 个/)
+    assert.equal(existsSync(created.path), false)
+    assert.equal(readFileSync(mainSentinel, 'utf8'), 'must-survive')
   } finally {
     rmSync(repoRoot, { recursive: true, force: true })
   }
