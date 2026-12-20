@@ -617,6 +617,45 @@ describe('rebuildable Event-backed topic directory', () => {
     expect(memory.listTopicProjectionJobs().some((job) => job.status === 'pending')).toBe(false);
   });
 
+  it('treats an early terminal model error (attempts < 3, nextRetryAt = null) as failed without looping and allows manual retry', async () => {
+    const memory = StrataGate.inMemory(options);
+    const [ev] = await seed(memory, 1);
+    expect(ev).toBeDefined();
+    const first = (await memory.claimNextTopicProjection())!;
+    const terminalError = Object.assign(new Error('401 invalid API key'), { retryable: false });
+    await memory.failTopicProjection(first.jobId, terminalError);
+
+    const failed = memory.listTopicProjectionJobs().find((job) => job.id === first.jobId)!;
+    expect(failed).toMatchObject({ status: 'failed', attempts: 1, nextRetryAt: null });
+    expect(failed.superseded).toBeFalsy();
+    // Must not spawn a duplicate paid job automatically, and manual retry must succeed even though attempts < TOPIC_MAX_ATTEMPTS.
+    expect(memory.hasPendingTopicWork()).toBe(false);
+    expect(await memory.claimNextTopicProjection()).toBeNull();
+    const retried = await memory.retryTopicProjection(first.jobId);
+    expect(retried.status).toBe('pending');
+    expect(memory.hasPendingTopicWork()).toBe(true);
+    const second = (await memory.claimNextTopicProjection())!;
+    expect(second.jobId).toBe(retried.jobId);
+    await memory.completeTopicProjection(second.jobId, projection(second));
+    expect(memory.hasPendingTopicWork()).toBe(false);
+
+    // Also verify frozen bootstrap settles as failed (not stuck running) on an early terminal error and recovers on retry.
+    const now = new Date().toISOString();
+    const directory = new MemoryTopicDirectory();
+    directory.initializeBootstrap([ev!], now);
+    const bootClaim = directory.claim([ev!], now, 'bootstrap')!;
+    directory.fail(bootClaim.jobId, terminalError, now);
+    directory.synchronize([ev!], now);
+    expect(directory.bootstrap()).toMatchObject({ status: 'failed', failedEvents: 1 });
+    expect(directory.hasPending([ev!], Date.parse(now))).toBe(false);
+    const bootRetried = directory.retry(bootClaim.jobId, [ev!], now);
+    expect(bootRetried.status).toBe('pending');
+    const bootClaim2 = directory.claim([ev!], now, 'incremental')!;
+    directory.complete(bootClaim2.jobId, projection(bootClaim2), [ev!], now);
+    directory.synchronize([ev!], now);
+    expect(directory.bootstrap()).toMatchObject({ status: 'completed', failedEvents: 0 });
+  });
+
   it('covers graphless passive and agent memories immediately, without read reinforcement', async () => {
     const memory = StrataGate.inMemory(options);
     const [passive] = await seed(memory);

@@ -363,6 +363,25 @@ describe('read-only Topic Directory admin data', () => {
     expect((await request(runtime, 'jobs/retry&kind=topic-projection&jobId=failure', 'POST')).status).toBe(409);
     expect((await request(runtime, 'jobs/retry&kind=topic-projection&jobId=unknown', 'POST')).status).toBe(404);
   });
+
+  it('surfaces early terminal model failures (attempts < 3, nextRetryAt = null) in Topic Directory and accepts manual retry', async () => {
+    const snapshot = emptySnapshot();
+    snapshot.events = [event('history')];
+    snapshot.memoryTopicState = freeze(snapshot.events);
+    snapshot.memoryTopicState.jobs = [failedJob('early-terminal', snapshot.events, { attempts: 1, nextRetryAt: null })];
+    const runtime = fakeRuntime(snapshot);
+    const retry = vi.fn(async () => ({ jobId: 'retried-early', status: 'pending' as const }));
+    runtime.adminRetryTopicProjection = retry;
+    const directory = await request(runtime);
+    expect(directory.status).toBe(200);
+    expect(directory.body.bootstrap).toMatchObject({ status: 'failed', failedEvents: 1 });
+    expect(directory.body.bootstrap.failures).toHaveLength(1);
+    expect(directory.body.bootstrap.failures[0]).toMatchObject({ jobId: 'early-terminal', attempts: 1 });
+    const retried = await request(runtime, 'topics/retry&jobId=early-terminal&expectedRevision=' + directory.body.revision, 'POST');
+    expect(retried.status).toBe(200);
+    expect(retried.body).toMatchObject({ namespace, jobId: 'retried-early', status: 'pending' });
+    expect(retry).toHaveBeenCalledExactlyOnceWith(namespace, 'early-terminal');
+  });
   it('exposes safe Topic diagnostics in directory and general task APIs, including incremental failures', async () => {
     const snapshot = emptySnapshot(); snapshot.events = [event('history')]; snapshot.memoryTopicState = freeze(snapshot.events);
     const diagnostics = new TopicProjectionError('validation-failed', 'every supplied batch Event must be assigned to a topic',

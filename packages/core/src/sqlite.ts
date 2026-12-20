@@ -911,34 +911,42 @@ export class SqliteStorage implements StorageAdapter {
       const entries: AdminReadEntry[] = [];
       const namespaces = this.listNamespaces();
       const selected = namespaces.includes(options.namespace ?? '') ? options.namespace : namespaces[0];
+      let firstError: unknown;
       for (const namespace of namespaces) {
-        const legacy = this.database.prepare(`SELECT 1 FROM blocks WHERE namespace = ? AND (thread_id IS NULL OR trim(thread_id) = '')
-          UNION ALL SELECT 1 FROM messages m LEFT JOIN blocks b ON b.namespace = m.namespace AND b.id = m.block_id
-          WHERE m.namespace = ? AND (m.thread_id IS NULL OR trim(m.thread_id) = '' OR (m.block_id IS NOT NULL AND m.thread_id IS NOT b.thread_id)) LIMIT 1`).get(namespace, namespace);
-        const head = this.database.prepare('SELECT schema_version FROM memory_spaces WHERE namespace = ?').get(namespace) as { schema_version: number };
-        const projected = !legacy && head.schema_version === STRATAGATE_STORAGE_SCHEMA_VERSION;
-        const state = this.readState(namespace, projected ? 'navigation' : 'full');
-        if (!state) continue;
-        const { schemaVersion: storedSchemaVersion, ...data } = state.snapshot;
-        const model = { ...data, storedSchemaVersion };
-        if (namespace === selected && projected) {
-          const threadId = options.threadId?.trim() || chooseThread(model);
-          const ids = threadId ? (this.database.prepare(`SELECT id FROM blocks WHERE namespace = ? AND thread_id = ?
-            AND NOT EXISTS (SELECT 1 FROM block_summary_jobs j WHERE j.namespace = blocks.namespace AND j.block_id = blocks.id AND j.status = 'skipped')
-            AND (EXISTS (SELECT 1 FROM messages WHERE namespace = blocks.namespace AND block_id = blocks.id)
-              OR EXISTS (SELECT 1 FROM block_summary_jobs j WHERE j.namespace = blocks.namespace AND j.block_id = blocks.id
-                AND j.status = 'failed' AND (j.attempts >= 3 OR j.next_retry_at IS NULL)))
-            ORDER BY sequence LIMIT ? OFFSET ?`).all(namespace, threadId, options.limit, options.offset ?? 0) as Array<{ id: string }>).map(row => row.id) : [];
-          this.hydrateReadBlocks(namespace, model, ids);
-          const receipts = [...model.usageReceipts].reverse().slice(options.offset ?? 0, (options.offset ?? 0) + 100);
-          const elementIds = new Set(receipts.flatMap(receipt => receipt.elementIds));
-          const eventIds = new Set([...receipts.flatMap(receipt => receipt.eventIds),
-            ...model.elements.filter(element => elementIds.has(element.id)).flatMap(element => element.sourceEventIds)]);
-          const messageIds = model.events.filter(event => eventIds.has(event.id)).flatMap(event => event.sourceMessageIds);
-          this.hydrateReadMessages(namespace, model, messageIds);
+        try {
+          const legacy = this.database.prepare(`SELECT 1 FROM blocks WHERE namespace = ? AND (thread_id IS NULL OR trim(thread_id) = '')
+            UNION ALL SELECT 1 FROM messages m LEFT JOIN blocks b ON b.namespace = m.namespace AND b.id = m.block_id
+            WHERE m.namespace = ? AND (m.thread_id IS NULL OR trim(m.thread_id) = '' OR (m.block_id IS NOT NULL AND m.thread_id IS NOT b.thread_id)) LIMIT 1`).get(namespace, namespace);
+          const head = this.database.prepare('SELECT schema_version FROM memory_spaces WHERE namespace = ?').get(namespace) as { schema_version: number } | undefined;
+          if (!head) continue;
+          const projected = !legacy && head.schema_version === STRATAGATE_STORAGE_SCHEMA_VERSION;
+          const state = this.readState(namespace, projected ? 'navigation' : 'full');
+          if (!state) continue;
+          const { schemaVersion: storedSchemaVersion, ...data } = state.snapshot;
+          const model = { ...data, storedSchemaVersion };
+          if (namespace === selected && projected) {
+            const threadId = options.threadId?.trim() || chooseThread(model);
+            const ids = threadId ? (this.database.prepare(`SELECT id FROM blocks WHERE namespace = ? AND thread_id = ?
+              AND NOT EXISTS (SELECT 1 FROM block_summary_jobs j WHERE j.namespace = blocks.namespace AND j.block_id = blocks.id AND j.status = 'skipped')
+              AND (EXISTS (SELECT 1 FROM messages WHERE namespace = blocks.namespace AND block_id = blocks.id)
+                OR EXISTS (SELECT 1 FROM block_summary_jobs j WHERE j.namespace = blocks.namespace AND j.block_id = blocks.id
+                  AND j.status = 'failed' AND (j.attempts >= 3 OR j.next_retry_at IS NULL)))
+              ORDER BY sequence LIMIT ? OFFSET ?`).all(namespace, threadId, options.limit, options.offset ?? 0) as Array<{ id: string }>).map(row => row.id) : [];
+            this.hydrateReadBlocks(namespace, model, ids);
+            const receipts = [...model.usageReceipts].reverse().slice(options.offset ?? 0, (options.offset ?? 0) + 100);
+            const elementIds = new Set(receipts.flatMap(receipt => receipt.elementIds));
+            const eventIds = new Set([...receipts.flatMap(receipt => receipt.eventIds),
+              ...model.elements.filter(element => elementIds.has(element.id)).flatMap(element => element.sourceEventIds)]);
+            const messageIds = model.events.filter(event => eventIds.has(event.id)).flatMap(event => event.sourceMessageIds);
+            this.hydrateReadMessages(namespace, model, messageIds);
+          }
+          entries.push({ namespace, revision: state.revision, snapshot: model });
+        } catch (error) {
+          firstError ??= error;
+          // Isolate one unreadable workspace so healthy namespaces remain visible in the dashboard.
         }
-        entries.push({ namespace, revision: state.revision, snapshot: model });
       }
+      if (!entries.length && namespaces.length > 0 && firstError !== undefined) throw firstError;
       this.database.exec('COMMIT');
       return entries;
     } catch (error) {

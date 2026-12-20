@@ -16,7 +16,7 @@ import { DshModelBridge } from './llm.js'
 import { dropLegacyAgentMemoriesTable } from './metadata.js'
 import { StrataGateRuntime, estimateTokens } from './runtime.js'
 import { MemoryPromptUpdates } from './memory-prompt-updates.js'
-import { renderPersistentProfile, type PersistentProfile } from '@diqier/stratagate'
+import { emptyProfile, renderPersistentProfile, type PersistentProfile } from '@diqier/stratagate'
 import { DshDreamingSessions } from './dreaming-session.js'
 import { registerMemoryTools } from './tools.js'
 import { observeModelStream } from './diagnostics.js'
@@ -112,13 +112,17 @@ export async function apply(ctx: Context, config: StrataGateConfig): Promise<() 
   const compatibility = assertCompatibleDshRuntime()
   assertDshHostContract(ctx)
   const resolved = resolveConfig(config)
-  const legacyMigration = await migrateLegacyCitationSessions(resolved.sessionRoot)
-  if (legacyMigration.failures.length > 0) {
-    const detail = legacyMigration.failures.map(({ path, error }) => `${path}: ${error}`).join('; ')
-    throw new Error(`StrataGate could not safely migrate legacy citation events: ${detail}`)
-  }
-  if (legacyMigration.migrated > 0) {
-    ctx.logger.info(`stratagate-memory prepared ${legacyMigration.migrated} legacy Session generation(s) for DSH ${compatibility.cliVersion}`)
+  try {
+    const legacyMigration = await migrateLegacyCitationSessions(resolved.sessionRoot)
+    if (legacyMigration.failures.length > 0) {
+      const detail = legacyMigration.failures.map(({ path, error }) => `${path}: ${error}`).join('; ')
+      ctx.logger.warn(`stratagate-memory skipped ${legacyMigration.failures.length} legacy Session file(s) during migration: ${detail}`)
+    }
+    if (legacyMigration.migrated > 0) {
+      ctx.logger.info(`stratagate-memory prepared ${legacyMigration.migrated} legacy Session generation(s) for DSH ${compatibility.cliVersion}`)
+    }
+  } catch (error) {
+    ctx.logger.warn(`stratagate-memory legacy Session migration scan failed (continuing startup): ${renderError(error)}`)
   }
   await mkdir(dirname(resolved.database), { recursive: true })
 
@@ -259,14 +263,14 @@ export async function apply(ctx: Context, config: StrataGateConfig): Promise<() 
       const contexts = addedContexts.length > 0 ? [...assembled.contexts, ...protectedContexts.entries] : assembled.contexts
       return variables ? { ...assembled, sections, contexts, variables } : { ...assembled, sections, contexts }
     }
-    let profile: PersistentProfile
-    let profileText: string
+    let profile: PersistentProfile = emptyProfile()
+    let profileText = ''
     try {
       profile = runtime.getPersistentProfile()
       profileText = renderPersistentProfile(profile) ?? ''
     } catch (error) {
       ctx.logger.warn(`stratagate-memory profile context failed: ${renderError(error)}`)
-      throw error
+      if (context.agent?.session) runtime.notePluginError(context.agent.session, error, 'autoContext')
     }
     const session = context.agent?.session
     if (!session) {

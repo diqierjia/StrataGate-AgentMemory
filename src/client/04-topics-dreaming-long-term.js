@@ -713,10 +713,12 @@
         if (usage.cacheReadTokens > 0) usageNotes.push('缓存命中 ' + formatWan(usage.cacheReadTokens) + '已按 ' + usage.cacheReadWeight + ' 倍折算')
         if (usage.estimatedTokens > 0) usageNotes.push('含估算用量约 ' + formatWan(usage.estimatedTokens))
         const workspaceAutoDesc = !workspaceAvailable
-          ? '当前工作区目录不存在，已自动跳过整理。'
+          ? (workspaceUnavailableReason || '当前工作区暂不支持自动整理。')
           : !prefs.autoEnabled
             ? '全局自动整理已关闭，需先开启上方全局开关。'
-            : '关闭后仅跳过当前工作区，不影响其他项目。'
+            : workspaceUnavailableReason
+              ? '本地项目目录暂不可用，自动整理将仅基于记忆库内容运行（不读取本地代码）。'
+              : '关闭后仅跳过当前工作区，不影响其他项目。'
         return h('div', { className: 'sg-dreaming-prefs', 'data-testid': 'stratagate-dreaming-settings' },
           h('div', { className: 'sg-dreaming-pref-row' },
             h('div', { className: 'sg-dreaming-pref-copy' },
@@ -741,7 +743,7 @@
               role: 'switch',
               'aria-label': '本工作区自动整理',
               'aria-checked': prefs.workspaceAutoEnabled,
-              disabled: !statusReady || Boolean(prefBusy) || !workspaceAvailable,
+              disabled: !statusReady || Boolean(prefBusy),
               onClick: () => void savePrefs('workspaceAuto', { workspaceAutoEnabled: !prefs.workspaceAutoEnabled }, !prefs.workspaceAutoEnabled ? '已开启本工作区自动整理' : '已关闭本工作区自动整理'),
             })),
           h('div', { className: 'sg-dreaming-pref-row' },
@@ -855,7 +857,7 @@
           stopConfirmation)
       }
       if (!outstanding) return renderSettings(h(React.Fragment, null, styles,
-        !workspaceAvailable ? h('p', { className: 'sg-dreaming-workspace-warn', role: 'status' }, workspaceUnavailableReason || '工作区目录不存在，无法整理。请先重新打开对应目录。') : null,
+        !workspaceAvailable || workspaceUnavailableReason ? h('p', { className: 'sg-dreaming-workspace-warn', role: 'status' }, workspaceUnavailableReason || '工作区目录不存在，无法整理。请先重新打开对应目录。') : null,
         run?.sessionId || hasSnapshots ? h('div', { className: 'sg-dreaming-done-actions' },
           run?.sessionId ? h('button', { type: 'button', className: 'sg-dreaming-open-letter', disabled: Boolean(busy), onClick: openSession }, '上次记录') : null,
           hasSnapshots ? h('button', { type: 'button', className: 'sg-dreaming-open-letter', 'data-testid': 'stratagate-dreaming-changes-btn', disabled: Boolean(busy), onClick: () => setChangesOpen(true) }, changesLabel) : null) : null,

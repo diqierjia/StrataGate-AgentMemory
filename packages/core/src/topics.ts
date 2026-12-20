@@ -313,6 +313,10 @@ function jobInputsCurrent(job: TopicProjectionJob, versions: ReadonlyMap<string,
     versions.get(id) === version);
 }
 
+function isTerminalTopicFailure(job: TopicProjectionJob): boolean {
+  return job.status === 'failed' && (job.attempts >= TOPIC_MAX_ATTEMPTS || job.nextRetryAt === null);
+}
+
 /** Current fault/work classification, independent of frozen Bootstrap history. */
 export function memoryTopicUnfinishedJobEventIds(job: TopicProjectionJob, state: MemoryTopicState,
   versions: ReadonlyMap<string, string>): string[] {
@@ -533,7 +537,7 @@ export class MemoryTopicDirectory {
     this.state.recoveryVersion = TOPIC_RECOVERY_VERSION;
     const versions = sourceVersions(new Map(events.filter(visible).map((event) => [event.id, event])));
     for (const previous of [...this.state.jobs]) {
-      if (previous.superseded || previous.status !== 'failed' || previous.attempts < TOPIC_MAX_ATTEMPTS
+      if (previous.superseded || !isTerminalTopicFailure(previous)
         || previous.nextRetryAt !== null || !jobInputsCurrent(previous, versions)) continue;
       // Recover only the changed overview/budget paths and the original
       // pre-diagnostics Issue #119 signature, preserving unrelated budgets.
@@ -666,7 +670,7 @@ export class MemoryTopicDirectory {
     // must outlive the bounded display history, or old failures become new
     // payable work again. Changed dependencies are superseded above.
     const retain = new Set([...finished.slice(-64), ...finished.filter((job) =>
-      job.status === 'failed' && !job.superseded && job.attempts >= TOPIC_MAX_ATTEMPTS)]
+      !job.superseded && isTerminalTopicFailure(job))]
       .map((job) => job.id));
     this.state.jobs = this.state.jobs.filter((job) => !finished.includes(job) || retain.has(job.id));
     for (const [id, version] of Object.entries(this.state.rebuildVersions ?? {})) {
@@ -689,7 +693,7 @@ export class MemoryTopicDirectory {
       const outstanding = Object.entries(bootstrap.sourceVersions).filter(([id, version]) =>
         versions.get(id) === version && this.state.projectedVersions[id] !== version);
       bootstrap.failedEvents = outstanding.filter(([id, version]) => this.state.jobs.some((job) =>
-        !job.superseded && job.sectionBackfillTopicId === undefined && job.status === 'failed' && job.attempts >= TOPIC_MAX_ATTEMPTS
+        !job.superseded && job.sectionBackfillTopicId === undefined && isTerminalTopicFailure(job)
         && job.sourceVersions[id] === version && jobInputsCurrent(job, versions))).length;
       if (outstanding.length === 0) {
         if (bootstrap.status !== 'completed') bootstrap.completedAt = now;
@@ -727,8 +731,7 @@ export class MemoryTopicDirectory {
       !job.superseded && job.projectorVersion === MEMORY_TOPIC_PROJECTOR_VERSION
       && job.sectionBackfillTopicId === topicId && job.sourceVersions[id] === version
       && jobInputsCurrent(job, versions)
-      && (job.status === 'running' || job.status === 'pending'
-        || (job.status === 'failed' && (job.attempts >= TOPIC_MAX_ATTEMPTS || job.nextRetryAt !== null))));
+      && (job.status === 'running' || job.status === 'pending' || job.status === 'failed'));
     return events.filter(visible).sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id)).flatMap((event) => {
       const version = versions.get(event.id)!;
       const work: Array<{ event: EventCard; sectionBackfillTopicId?: string }> = [];
@@ -1202,8 +1205,8 @@ export class MemoryTopicDirectory {
     const sources = new Map(events.filter(visible).map((event) => [event.id, event]));
     const versions = sourceVersions(sources);
     const ids = memoryTopicUnfinishedJobEventIds(previous, this.state, versions);
-    if (previous.superseded || previous.status !== 'failed' || (!singleAttempt && previous.attempts < TOPIC_MAX_ATTEMPTS)
-      || previous.nextRetryAt !== null || !jobInputsCurrent(previous, versions) || !ids.length) {
+    if (previous.superseded || previous.status !== 'failed'
+      || !jobInputsCurrent(previous, versions) || !ids.length) {
       throw new Error('Topic retry conflict: failure is no longer current or retryable.');
     }
     const job = this.requeue(previous, ids, versions, now);

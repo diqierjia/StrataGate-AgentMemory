@@ -381,7 +381,7 @@ describe('Dreaming directory controls', () => {
     expect(overviewResume.props.disabled).toBe(true)
   })
 
-  it('disables start and shows an inline workspace notice when the workspace directory is missing', async () => {
+  it('keeps the per-workspace auto-Dreaming switch interactive and supports memory-only Dreaming notice when local directory is missing', async () => {
     const client = clientRenderer(true, async () => ({
       ok: true,
       status: 200,
@@ -400,7 +400,28 @@ describe('Dreaming directory controls', () => {
     const tree = client.render(client.DreamingPanel, props)
     expect(tree.text).toContain('工作区目录不存在，无法整理')
     expect(find(tree, node => node.type === 'button' && node.props.className?.includes('sg-dreaming-setting-start'))[0]!.props.disabled).toBe(true)
-    expect(find(tree, node => node.props['aria-label'] === '本工作区自动整理')[0]!.props.disabled).toBe(true)
+    expect(find(tree, node => node.props['aria-label'] === '本工作区自动整理')[0]!.props.disabled).toBe(false)
+
+    // When the host falls back to memory-only Dreaming (workspaceAvailable=true with informational reason),
+    // the notice renders while both start and auto-Dreaming switch remain enabled.
+    const memoryOnlyClient = clientRenderer(true, async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        run: null,
+        workspaceAvailable: true,
+        workspaceUnavailableReason: '未找到本地项目目录，本次整理将仅基于记忆库内容（不读取本地代码）。',
+        settings: { autoEnabled: true, workspaceAutoEnabled: true, dailyTokenBudget: 5_000_000, dailyLettersEnabled: true },
+        usage: { day: '2026-12-08', effectiveTokens: 0, calls: 0, budget: 5_000_000, budgetExceeded: false },
+      }),
+    }))
+    memoryOnlyClient.render(memoryOnlyClient.DreamingPanel, props)
+    memoryOnlyClient.flushTimers(0)
+    await memoryOnlyClient.flush()
+    const memoryOnlyTree = memoryOnlyClient.render(memoryOnlyClient.DreamingPanel, props)
+    expect(memoryOnlyTree.text).toContain('仅基于记忆库内容')
+    expect(find(memoryOnlyTree, node => node.type === 'button' && node.props.className?.includes('sg-dreaming-setting-start'))[0]!.props.disabled).toBe(false)
+    expect(find(memoryOnlyTree, node => node.props['aria-label'] === '本工作区自动整理')[0]!.props.disabled).toBe(false)
   })
 
   it('opens archived letters on request during an independent Dreaming run', async () => {

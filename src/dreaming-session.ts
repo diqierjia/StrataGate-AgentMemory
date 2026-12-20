@@ -191,8 +191,13 @@ export class DshDreamingSessions implements DreamingHost {
   }
   async checkWorkspace(namespace: string): Promise<{ available: boolean; cwd?: string; reason?: string }> {
     if (!this.runtime.isWorkspaceNamespace(namespace)) return { available: true }
-    try { return { available: true, cwd: await this.workspaceCwd(namespace) } }
-    catch { return { available: false, reason: '工作区目录不存在，无法整理。请先重新打开对应目录。' } }
+    const directories = await this.validWorkspaceDirs(namespace)
+    if (directories.length) return { available: true, cwd: directories[0]!.cwd }
+    return {
+      available: true,
+      cwd: resolve(process.cwd()),
+      reason: '未找到本地项目目录，本次整理将仅基于记忆库内容（不读取本地代码）。',
+    }
   }
   private sessions(): Context['sessions'] {
     const sessions = this.ctx.get('sessions') as Context['sessions'] | undefined
@@ -288,7 +293,7 @@ export class DshDreamingSessions implements DreamingHost {
     return operation
   }
 
-  private async workspaceCwd(namespace: string, allowViewFallback = true): Promise<string> {
+  private async validWorkspaceDirs(namespace: string): Promise<Array<{ cwd: string; canonical: string }>> {
     const matches = (header: SessionHeader) => !!header.cwd && !String(header.id).startsWith('stratagate-dreaming:')
       && this.runtime.namespaceFor({ id: header.id, header }) === namespace
     const sources = this.sessions().list().map(session => session.header).filter(matches)
@@ -296,9 +301,13 @@ export class DshDreamingSessions implements DreamingHost {
     const stored = persistence?.list ? await persistence.list() : []
     sources.push(...stored.map(item => item.header).filter(matches))
     const candidates = [...new Set(sources.map(source => source.cwd!))]
-    const valid = (await Promise.all(candidates.map(async cwd => {
+    return (await Promise.all(candidates.map(async cwd => {
       try { const canonical = await realpath(resolve(cwd)); return (await stat(canonical)).isDirectory() ? { cwd, canonical } : null } catch { return null }
     }))).filter((entry): entry is { cwd: string; canonical: string } => entry !== null)
+  }
+
+  private async workspaceCwd(namespace: string, allowViewFallback = true): Promise<string> {
+    const valid = await this.validWorkspaceDirs(namespace)
     if (allowViewFallback && valid.length) return valid[0]!.cwd
     if (!allowViewFallback) {
       const roots = new Set(valid.map(entry => entry.canonical))
@@ -308,9 +317,9 @@ export class DshDreamingSessions implements DreamingHost {
       }
       throw new Error('未找到唯一可确认的所属工作区。')
     }
-    // Global and imported spaces use a host address for viewing only.
-    if (!this.runtime.isWorkspaceNamespace(namespace)) return resolve(process.cwd())
-    throw new Error('工作区目录不存在，无法整理。请先重新打开对应目录。')
+    // Global, imported, and workspace spaces whose local directory is missing
+    // fall back to a neutral host address; allowWorkspaceRead stays false.
+    return resolve(process.cwd())
   }
 
   private install(scoped: Context, binding: Binding): void {
@@ -402,7 +411,11 @@ export class DshDreamingSessions implements DreamingHost {
       assembledModel = selected
       const variables = { ...assembled.variables, provider: selected.provider, model: selected.model }
       const section = protectPromptLiterals([{ name: 'stratagate:dreaming', order: 0, text: this.systemPrompt(binding.scope,
-        useFallback ? '可用 dreaming_workspace 的 list、search、read 只读核对工作区；目录搜索 path 可用 .。' : allowWorkspaceRead ? '可用 glob / grep / read 只读核对当前工作区代码和配置。' : '') }], variables, hostSupportsSectionInterpolateFalse())
+        useFallback ? '可用 dreaming_workspace 的 list、search、read 只读核对工作区；目录搜索 path 可用 .。'
+          : allowWorkspaceRead ? '可用 glob / grep / read 只读核对当前工作区代码和配置。'
+            : binding.scope === 'memory' && this.runtime.isWorkspaceNamespace(binding.namespace)
+              ? '当前工作区的本地目录暂不可用，本轮仅基于已保存的记忆与笔记整理，不可读取本地代码文件。'
+              : '') }], variables, hostSupportsSectionInterpolateFalse())
       return { ...assembled,
         sections: section.entries,
         contexts: [],
