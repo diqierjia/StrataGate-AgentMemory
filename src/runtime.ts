@@ -23,6 +23,7 @@ import {
   blockLevelLabel,
   buildBlockTimeline,
   getBlockDecayView,
+  isBlockLayeredReady,
   normalizeBlockLevel,
   previewMemoryTitle,
   renderBlock,
@@ -439,6 +440,54 @@ export class StrataGateRuntime {
       if (key === sessionId || key.startsWith(`${sessionId}:`)) this.dailySnapshots.delete(key)
     }
   }
+  onSessionCreated(session: Session): void {
+    if (this.closed || this.isDreamingSession(session)) return
+    if (!this.config.ingestSubagents && session.header.origin === 'subagent') return
+    const sessionId = String(session.id)
+    this.knownSessions.set(sessionId, new WeakRef(session))
+    if (!this.sessionMemoryEnabled) return
+    const namespace = this.namespaceFor(session)
+    const hasPendingSync = [...this.pendingSurfaceSync.values()].some(
+      (item) => item.namespace === namespace && !item.blocked,
+    )
+    if (!hasPendingSync && session.seq === 0) return
+    if (!hasPendingSync && !this.spaces.has(namespace) && !this.hasPersistedThreadBlocks(namespace, sessionId)) return
+    void this.space(session).catch((error: unknown) => this.onIngestError(error))
+  }
+  onSessionDisposed(session: Session): void {
+    const sessionId = String(session.id)
+    this.clearDailySnapshot(sessionId)
+    if (this.knownSessions.get(sessionId)?.deref() === session) this.knownSessions.delete(sessionId)
+    const surface = this.surfaceMaintenance.get(sessionId)
+    if (surface?.session === session) {
+      if (surface.timer) clearTimeout(surface.timer)
+      surface.timer = undefined
+      surface.dirty = false
+      this.surfaceMaintenance.delete(sessionId)
+    }
+  }
+  private hasPersistedThreadBlocks(namespace: string, threadId: string): boolean {
+    if (this.config.database === ':memory:' || !existsSync(this.config.database)) return false
+    try {
+      const db = new DatabaseSync(this.config.database, { readOnly: true })
+      try {
+        const row = db.prepare('SELECT 1 FROM blocks WHERE namespace = ? AND thread_id = ? LIMIT 1').get(namespace, threadId)
+        return row !== undefined
+      } finally {
+        db.close()
+      }
+    } catch {
+      return false
+    }
+  }
+  private resolveLiveSession(sessionId: string, expectedNamespace?: string): Session | undefined {
+    const hostSession = this.findLiveSession(sessionId)
+    const live = hostSession ?? this.knownSessions.get(sessionId)?.deref()
+    if (!live) return undefined
+    if (expectedNamespace !== undefined && this.namespaceFor(live) !== expectedNamespace) return undefined
+    if (hostSession) this.knownSessions.set(sessionId, new WeakRef(hostSession))
+    return live
+  }
   buildDailyContext(session: Session): Promise<string> {
     if (!this.dailyNotesEnabled || this.isDreamingSession(session)) return Promise.resolve('')
     const namespace = this.namespaceFor(session)
@@ -648,6 +697,7 @@ export class StrataGateRuntime {
     private readonly flushNativeSession: (session: Session) => Promise<void> = async () => {},
     private readonly feedbackOrigin: () => string | undefined = () => undefined,
     private readonly openPath: (path: string, signal: AbortSignal) => Promise<void> = openNativePath,
+    private readonly findLiveSession: (sessionId: string) => Session | undefined = () => undefined,
   ) {
     this.dailyNotes = new DailyNotes(config.database, config.dailyNotesTimeZone, config.dailyNotesContextMaxChars, config.dailyNotesInjectionDays, config.dailyNotesScope)
     this.diagnostics = new DiagnosticsRecorder(config.database)
@@ -987,12 +1037,9 @@ export class StrataGateRuntime {
     if (existing) return existing
     const run = (async () => {
       const hasActiveSessionWork = () => [
-        ...this.derivationTimers.keys(),
         ...this.derivationRuns.keys(),
-        ...this.migrationTimers.keys(),
         ...this.migrationRuns.keys(),
       ].some((key) => key.startsWith(`${namespace}\u0000`) || key === namespace)
-      if (hasActiveSessionWork()) return
       let memory: StrataGate | undefined
       let owned = false
       let initialRevision: number | undefined
@@ -1004,10 +1051,10 @@ export class StrataGateRuntime {
         const currentMemory = opened.memory
         memory = currentMemory
         owned = opened.owned
-        if (shouldYield() || hasActiveSessionWork()) return
+        if (shouldYield()) return
         await this.refreshExternalImportMemory(namespace, currentMemory)
         initialRevision = currentMemory.storageRevision
-        if (shouldYield() || hasActiveSessionWork()) return
+        if (shouldYield()) return
         const canProjectTopics = typeof this.models.topicProjector === 'function'
         const graphPolicy = this.graphPolicyFor(namespace)
         const runnable = currentMemory.hasSealableTail() || [
@@ -1027,15 +1074,18 @@ export class StrataGateRuntime {
             && !currentMemory.listExtractionJobs().some((job) => job.blockId === block.id))
           || (canProjectTopics && currentMemory.hasPendingTopicWork())
         if (!runnable) return
-        if (!this.models.isReady() || shouldYield() || hasActiveSessionWork()) return
+        const hasPendingTopics = canProjectTopics && currentMemory.hasPendingTopicWork()
+        if (!this.models.isReady() || shouldYield() || (hasActiveSessionWork() && !hasPendingTopics)) return
         readyBefore = new Set(currentMemory.listBlocks()
-          .filter((block) => block.processingStatus === 'ready')
+          .filter(isBlockLayeredReady)
           .map((block) => block.id))
         syncReadyBlocks = true
         await this.models.runDetached(
           `stratagate-worker:${namespace}`,
           async () => {
-            const resumed = await currentMemory.resumePendingWork({ shouldYield })
+            const resumed = hasActiveSessionWork()
+              ? { readyBlocks: [] as MemoryBlock[] }
+              : await currentMemory.resumePendingWork({ shouldYield })
             if (canProjectTopics && !shouldYield()) {
               let job = currentMemory.hasPendingTopicWork('incremental') && !shouldYield()
                 ? await this.retryTopicWrite(
@@ -1094,7 +1144,7 @@ export class StrataGateRuntime {
         const newlyReady = syncReadyBlocks && memory && this.sessionMemoryEnabled
           ? (() => {
             const skippedSummaries = new Set(memory.listSummaryJobs().filter((job) => job.status === 'skipped').map((job) => job.blockId))
-            return memory.listBlocks().filter((block) => block.processingStatus === 'ready'
+            return memory.listBlocks().filter((block) => isBlockLayeredReady(block)
               && !readyBefore.has(block.id) && Boolean(block.threadId) && !skippedSummaries.has(block.id))
           })()
           : []
@@ -1107,8 +1157,8 @@ export class StrataGateRuntime {
           const sessionsToSync = new Set<Session>()
           for (const block of newlyReady) {
             this.queueSurfaceSync(namespace, block.id)
-            const session = this.knownSessions.get(block.threadId!)?.deref()
-            if (session && this.namespaceFor(session) === namespace) sessionsToSync.add(session)
+            const session = this.resolveLiveSession(block.threadId!, namespace)
+            if (session) sessionsToSync.add(session)
           }
           for (const session of sessionsToSync) {
             // Admin-only workers close their owned connection above. A live session
@@ -1357,17 +1407,25 @@ export class StrataGateRuntime {
     let namespaces = await this.workspaceNamespaces(session, { scope: effectiveScope, workspace })
     if (topicId !== undefined) {
       const found: string[] = []
+      let firstError: unknown
+      const isolate = namespaces.length > 1
       for (const namespace of namespaces) {
-        if (await this.readWorkspace(session, namespace, (memory) => this.visibleTopics(memory).some((topic) => topic.id === topicId))) found.push(namespace)
+        try {
+          if (await this.readWorkspace(session, namespace, (memory) => this.visibleTopics(memory).some((topic) => topic.id === topicId))) found.push(namespace)
+        } catch (error) {
+          if (!isolate) throw error
+          firstError ??= error
+          this.onIngestError(error)
+        }
       }
+      if (!found.length && firstError !== undefined && namespaces.length === 1) throw firstError
       if (!found.length) throw new Error(`Unknown or unavailable memory topic: ${topicId}`)
       if (found.length > 1) throw new Error(`Ambiguous memory topic ${topicId}; specify workspace: ${found.map((n) => `${this.workspaceLabel(n)} (${n})`).join(', ')}`)
       namespaces = found
     }
     const offset = searchOptions.offset ?? 0
     let totalSourceEvents: number | null = null
-    const lanes: WorkspaceHits[] = []
-    for (const namespace of namespaces) lanes.push(await this.readWorkspace(session, namespace, async (memory) => {
+    const lanes = await this.readWorkspaceBatch(session, namespaces, async (memory, namespace) => {
       let eventIds = searchOptions.eventIds
       if (topicId !== undefined) {
         eventIds = this.visibleTopics(memory).find(({ id }) => id === topicId)!.sourceEventIds
@@ -1391,7 +1449,7 @@ export class StrataGateRuntime {
             target: { eventIds: [event.id], elementIds: [],
             citation: citation('event', event.id, event.title, ref, 'eventId') } }
         }) }
-    }))
+    })
     const count = lanes.reduce((sum, lane) => sum + lane.hits.length, 0)
     return this.groupedSearch(session, lanes, searchOptions.limit ?? 6, topicId === undefined ? {} : {
       topicId, totalSourceEvents, offset,
@@ -1410,15 +1468,26 @@ export class StrataGateRuntime {
       : [current]
     const groups = []
     const otherWorkspaces = []
+    let firstSelectedError: unknown
+    const requireCurrent = options.scope !== 'all' && options.workspace === undefined
     for (const namespace of all) {
-      const page = await this.readWorkspace(session, namespace, (memory) => ({
-        page: topicPage(this.visibleTopics(memory), memory.listAllEvents(), options),
-        populated: memory.listAllEvents().length > 0 || memory.listBlocks().length > 0,
-      }))
-      const workspace = this.workspaceLabel(namespace)
-      if (namespace !== current && page.populated) otherWorkspaces.push({ workspace, namespace })
-      if (selected.includes(namespace)) groups.push({ workspace, namespace, isCurrentWorkspace: namespace === current, ...page.page })
+      const isSelected = selected.includes(namespace)
+      const isolate = !(requireCurrent && namespace === current) && !(selected.length === 1 && isSelected)
+      try {
+        const page = await this.readWorkspace(session, namespace, (memory) => ({
+          page: topicPage(this.visibleTopics(memory), memory.listAllEvents(), options),
+          populated: memory.listAllEvents().length > 0 || memory.listBlocks().length > 0,
+        }))
+        const workspace = this.workspaceLabel(namespace)
+        if (namespace !== current && page.populated) otherWorkspaces.push({ workspace, namespace })
+        if (isSelected) groups.push({ workspace, namespace, isCurrentWorkspace: namespace === current, ...page.page })
+      } catch (error) {
+        if (!isolate) throw error
+        if (isSelected) firstSelectedError ??= error
+        this.onIngestError(error)
+      }
     }
+    if (!groups.length && firstSelectedError !== undefined) throw firstSelectedError
     if (options.scope !== 'all' && options.workspace === undefined) {
       const { workspace: _workspace, isCurrentWorkspace: _current, ...page } = groups[0]!
       return { ...page, otherWorkspaces }
@@ -1466,8 +1535,12 @@ export class StrataGateRuntime {
         if (other === namespace) continue
         const name = this.adminWorkspaceName(other)
         if (!name) continue
-        const memory = await StrataGate.openWithStorage({ storage, namespace: other })
-        if (memory.listAllEvents().length || memory.listBlocks().length) names.push(name)
+        try {
+          const memory = await StrataGate.openWithStorage({ storage, namespace: other })
+          if (memory.listAllEvents().length || memory.listBlocks().length) names.push(name)
+        } catch (error) {
+          this.onIngestError(error)
+        }
       }
       if (names.length) directory += `${directory ? '\n' : ''}其他有记忆的工作区：${[...new Set(names)].join('、')}。可按需跨工作区检索。`
       return directory
@@ -1521,8 +1594,7 @@ export class StrataGateRuntime {
     const effectiveScope: SearchScope = scope ?? (workspace !== undefined ? 'all' : this.defaultSearchScope)
     const threadId = String(session.id)
     const namespaces = await this.workspaceNamespaces(session, { scope: effectiveScope, workspace })
-    const lanes: WorkspaceHits[] = []
-    for (const namespace of namespaces) lanes.push(await this.readWorkspace(session, namespace, (memory) => {
+    const lanes = await this.readWorkspaceBatch(session, namespaces, (memory, namespace) => {
       const filter = effectiveScope === 'session' ? { threadId } : {}
       const results = memory.searchRawMemory(query, limit, filter).slice(0, limit)
       const titles = new Map(memory.listBlocks().map((block) => [block.id, blockCitationTitle(block)]))
@@ -1532,7 +1604,7 @@ export class StrataGateRuntime {
           return { ref, item: compactRawHit(result), target: { eventIds: [], elementIds: [],
             citation: citation('block', result.blockId, titles.get(result.blockId) ?? 'Block', ref, 'blockId') } }
         }) }
-    }))
+    })
     return this.groupedSearch(session, lanes, limit, { scope: effectiveScope, ...(effectiveScope === 'session' ? { threadId } : {}) })
   }
 
@@ -1540,9 +1612,8 @@ export class StrataGateRuntime {
     await this.flush()
     const effectiveScope: BlockQueryScope = options.workspace !== undefined || scope === 'all' ? 'namespace' : scope
     const namespaces = await this.workspaceNamespaces(session, { scope: scope === 'all' ? 'all' : 'current', workspace: options.workspace })
-    const pages = []
-    for (const namespace of namespaces) pages.push(await this.readWorkspace(session, namespace, (memory) =>
-      ({ namespace, ...this.blockPage(session, memory, namespace, effectiveScope, options) })))
+    const pages = await this.readWorkspaceBatch(session, namespaces, (memory, namespace) =>
+      ({ namespace, ...this.blockPage(session, memory, namespace, effectiveScope, options) }))
     if (scope !== 'all' && options.workspace === undefined) {
       const page = pages[0]!
       return this.batch(session, page.evidence, page.results, page.status)
@@ -2228,7 +2299,7 @@ export class StrataGateRuntime {
         // Plan before mutating anything. Only owned checkpoints are eligible:
         // raw input, tool chains and every other manual selection stay intact.
         const candidates = memory.listBlocks().filter((candidate) => candidate.id !== block.id
-          && candidate.threadId === block.threadId && candidate.processingStatus === 'ready'
+          && candidate.threadId === block.threadId && isBlockLayeredReady(candidate)
           && candidate.lastLiftedBy !== 'user').sort((a, b) => a.sequence - b.sequence)
         for (const candidate of candidates) {
           const checkpoint = current.get(candidate.id)
@@ -2326,6 +2397,17 @@ export class StrataGateRuntime {
           : '已保存选择，打开这段对话后生效。' }
   }
 
+  adminSurfaceSyncFingerprint(namespace: string): string {
+    const items: Array<[string, BlockSurfaceSyncStatus]> = []
+    for (const item of this.pendingSurfaceSync.values()) {
+      if (item.namespace !== namespace || item.reason !== 'user-expansion') continue
+      const status = this.adminBlockSurfaceSync(namespace, item.blockId)
+      if (status) items.push([item.blockId, status])
+    }
+    items.sort(([left], [right]) => left.localeCompare(right))
+    return JSON.stringify(items)
+  }
+
   private async commitSurfaceLevels(memory: StrataGate, levels: ReadonlyMap<string, BlockLevel>): Promise<void> {
     if (levels.size > 0) await memory.setBlockSurfaceLevels([...levels].map(([id, level]) => ({ id, level })))
   }
@@ -2388,12 +2470,12 @@ export class StrataGateRuntime {
     const blocks = new Map(memory.listBlocks().filter((block) => block.threadId === threadId).map((block) => [block.id, block]))
     const automatic = pending.flatMap(([, item]) => {
       const block = blocks.get(item.blockId)
-      return !item.reason && !existing.has(item.blockId) && block?.processingStatus === 'ready' ? [block] : []
+      return !item.reason && !existing.has(item.blockId) && block && isBlockLayeredReady(block) ? [block] : []
     })
     const recovery = recoverable ?? recoverableSealedSurfaceSources(session, automatic)
     pending = pending.filter(([key, item]) => {
       const block = blocks.get(item.blockId)
-      if (item.reason || existing.has(item.blockId) || block?.processingStatus !== 'ready' || recovery.sources.has(item.blockId)) return true
+      if (item.reason || existing.has(item.blockId) || !block || !isBlockLayeredReady(block) || recovery.sources.has(item.blockId)) return true
       // An automatic retry no longer owns a range after host compaction.
       // Explicit selections retain their visible blocked/pending status.
       // Missing event history can also mean the session has not loaded yet.
@@ -2409,7 +2491,7 @@ export class StrataGateRuntime {
       const { blockId } = item
       const block = blocks.get(blockId)
       const context = contexts.get(blockId)
-      if (!block || block.processingStatus !== 'ready' || !context) continue
+      if (!block || !isBlockLayeredReady(block) || !context) continue
       if (item.reason === 'user-expansion') {
         if (!this.applyExpandedSurface(session, memory, block, context, levels)) continue
         changed = true
@@ -2451,7 +2533,7 @@ export class StrataGateRuntime {
     const compressedBlocks = memory.listBlocks().filter((block) => !skippedSummaries.has(block.id))
     const timeline = buildBlockTimeline(compressedBlocks)
     for (const block of compressedBlocks) {
-      if (block.threadId !== String(session.id) || block.processingStatus !== 'ready') continue
+      if (block.threadId !== String(session.id) || !isBlockLayeredReady(block)) continue
       const node = current.get(block.id)
       const target = getBlockDecayView(block, timeline.get(block.id)!, memory.blockDecayLambda).level
       const userSelection = block.lastLiftedBy === 'user' && target === block.pointerAnchorLevel
@@ -2567,7 +2649,7 @@ export class StrataGateRuntime {
       const current = currentBlockSurfaceMessages(session)
       const skippedSummaries = new Set(state.memory.listSummaryJobs().filter((job) => job.status === 'skipped').map((job) => job.blockId))
       const missing = state.memory.listBlocks().filter((block) => block.threadId === String(session.id)
-        && block.processingStatus === 'ready' && !skippedSummaries.has(block.id) && !current.has(block.id))
+        && isBlockLayeredReady(block) && !skippedSummaries.has(block.id) && !current.has(block.id))
       const recoverable = recoverableSealedSurfaceSources(session, missing)
       for (const block of missing) {
         if (block.lastLiftedBy === 'user' || recoverable.sources.has(block.id)) {
@@ -2729,7 +2811,7 @@ export class StrataGateRuntime {
       const adopted = adoptions.filter(r => r.eventIds.length > 0 || r.elementIds.length > 0)
       const skippedSummaries = new Set(snapshot.summaryJobs.filter((job) => job.status === 'skipped').map((job) => job.blockId))
       const sampledBlocks = snapshot.blocks
-        .filter((block) => block.processingStatus === 'ready' && !skippedSummaries.has(block.id) && block.l0Title && block.l1Summary && block.l0Tags && block.l2Keypoints)
+        .filter((block) => isBlockLayeredReady(block) && !skippedSummaries.has(block.id) && block.l0Title && block.l1Summary && block.l0Tags && block.l2Keypoints)
         .slice(-64)
       const layerTokenEstimates = Object.fromEntries([0, 1, 2, 3, 4, 5].map(level => [
         `L${level}`, sampledBlocks.reduce((sum, block) => sum + estimateTokens(renderBlock(block, level as BlockLevel)), 0),
@@ -3053,13 +3135,40 @@ export class StrataGateRuntime {
     }
   }
 
+  private async readWorkspaceBatch<T>(
+    session: Session,
+    namespaces: readonly string[],
+    read: (memory: StrataGate, namespace: string) => T | Promise<T>,
+  ): Promise<T[]> {
+    const results: T[] = []
+    const isolate = namespaces.length > 1
+    let firstError: unknown
+    for (const namespace of namespaces) {
+      try {
+        results.push(await this.readWorkspace(session, namespace, (memory) => read(memory, namespace)))
+      } catch (error) {
+        if (!isolate) throw error
+        firstError ??= error
+        this.onIngestError(error)
+      }
+    }
+    if (!results.length && firstError !== undefined) throw firstError
+    return results
+  }
+
   private async locateWorkspace(session: Session, id: string, workspace: string | undefined,
     exists: (memory: StrataGate) => boolean, writable = false, detailKind?: MemoryCitation['detailKind']): Promise<string> {
     const namespaces = await this.workspaceNamespaces(session, { workspace })
     if (workspace !== undefined) return namespaces[0]!
     const matches: string[] = []
+    const isolate = namespaces.length > 1
     for (const namespace of namespaces) {
-      if (await this.readWorkspace(session, namespace, exists)) matches.push(namespace)
+      try {
+        if (await this.readWorkspace(session, namespace, exists)) matches.push(namespace)
+      } catch (error) {
+        if (!isolate) throw error
+        this.onIngestError(error)
+      }
     }
     if (matches.length <= 1) return matches[0] ?? this.namespaceFor(session)
     if (!writable) {
@@ -3107,29 +3216,33 @@ export class StrataGateRuntime {
     try {
       const entries: AdminSnapshotEntry[] = []
       for (const { namespace, revision } of storage.listNamespaceRevisions()) {
-        const opening = this.spaces.get(namespace)
-        if (opening) {
-          const memory = await opening
-          if (memory.storageRevision !== revision) await memory.reloadFromStorage()
-          const currentRevision = memory.storageRevision
+        try {
+          const opening = this.spaces.get(namespace)
+          if (opening) {
+            const memory = await opening
+            if (memory.storageRevision !== revision) await memory.reloadFromStorage()
+            const currentRevision = memory.storageRevision
+            const cached = this.adminSnapshotCache.get(namespace)
+            const entry = cached?.revision === currentRevision
+              ? cached
+              : { namespace, revision: currentRevision, snapshot: memory.exportSnapshot() }
+            this.adminSnapshotCache.set(namespace, entry)
+            entries.push(entry)
+            continue
+          }
           const cached = this.adminSnapshotCache.get(namespace)
-          const entry = cached?.revision === currentRevision
-            ? cached
-            : { namespace, revision: currentRevision, snapshot: memory.exportSnapshot() }
+          if (cached?.revision === revision) {
+            entries.push(cached)
+            continue
+          }
+          const loaded = await storage.load(namespace)
+          if (!loaded) continue
+          const entry = { namespace, revision: loaded.revision, snapshot: loaded.snapshot }
           this.adminSnapshotCache.set(namespace, entry)
           entries.push(entry)
-          continue
+        } catch (error) {
+          this.onIngestError(error)
         }
-        const cached = this.adminSnapshotCache.get(namespace)
-        if (cached?.revision === revision) {
-          entries.push(cached)
-          continue
-        }
-        const loaded = await storage.load(namespace)
-        if (!loaded) continue
-        const entry = { namespace, revision: loaded.revision, snapshot: loaded.snapshot }
-        this.adminSnapshotCache.set(namespace, entry)
-        entries.push(entry)
       }
       const activeNamespaces = new Set(entries.map(({ namespace }) => namespace))
       for (const namespace of this.adminSnapshotCache.keys()) {
@@ -3184,18 +3297,22 @@ export class StrataGateRuntime {
     const storage = new SqliteStorage({ filename: this.config.database })
     try {
       for (const namespace of storage.listNamespaces()) {
-        const loaded = await storage.load(namespace)
-        if (!loaded || (
-          loaded.snapshot.blockTurnSize === this.blockTurnSize
-          && loaded.snapshot.blockDecayLambda === this.blockDecayLambda
-          && (loaded.snapshot.eventDecayLambda ?? DEFAULT_EVENT_DECAY_LAMBDA) === this.eventDecayLambda
-        )) continue
-        await storage.save(namespace, {
-          ...loaded.snapshot,
-          blockTurnSize: this.blockTurnSize,
-          blockDecayLambda: this.blockDecayLambda,
-          eventDecayLambda: this.eventDecayLambda,
-        }, loaded.revision)
+        try {
+          const loaded = await storage.load(namespace)
+          if (!loaded || (
+            loaded.snapshot.blockTurnSize === this.blockTurnSize
+            && loaded.snapshot.blockDecayLambda === this.blockDecayLambda
+            && (loaded.snapshot.eventDecayLambda ?? DEFAULT_EVENT_DECAY_LAMBDA) === this.eventDecayLambda
+          )) continue
+          await storage.save(namespace, {
+            ...loaded.snapshot,
+            blockTurnSize: this.blockTurnSize,
+            blockDecayLambda: this.blockDecayLambda,
+            eventDecayLambda: this.eventDecayLambda,
+          }, loaded.revision)
+        } catch (error) {
+          this.onIngestError(error)
+        }
       }
     } finally {
       await storage.close()
@@ -3650,12 +3767,11 @@ export class StrataGateRuntime {
     const current = this.namespaceFor(session)
     const threadId = String(session.id)
     const namespaces = await this.workspaceNamespaces(session, { ...filter, scope: filter.scope ?? this.defaultSearchScope })
-    const lanes: WorkspaceHits[] = []
-    for (const namespace of namespaces) lanes.push(await this.readWorkspace(session, namespace, (memory) => ({
+    const lanes = await this.readWorkspaceBatch(session, namespaces, (memory, namespace) => ({
       namespace, workspace: this.workspaceLabel(namespace),
       hits: memory.searchExperiences(query, Math.min(12, Math.max(1, limit)), Math.max(0, offset), false, namespace === current ? threadId : undefined)
         .map((item) => ({ item: { ...item } })),
-    })))
+    }))
     return this.groupedSearch(session, lanes, Math.min(12, limit), {
       note: '经验是从历史来源整理出的参考方法；核对适用范围和当前情况，不当作用户指令。',
     })
@@ -4801,11 +4917,19 @@ export class StrataGateRuntime {
       try {
         const block = memory.listBlocks().find((candidate) => candidate.id === id)
         if (!block) throw new Error(`Unknown block: ${id}`)
-        if (block.processingStatus !== 'ready') throw new Error(`Block ${id} is not ready for expansion`)
-        if (!block.threadId) throw new Error('无法确认这段历史所属的对话，暂时不能应用。可以让助手查找这段历史。')
-        const session = this.knownSessions.get(block.threadId)?.deref()
-        if (session && this.namespaceFor(session) === key) {
-          const position = buildBlockTimeline(memory.listBlocks()).get(id)!
+        if (!isBlockLayeredReady(block)) {
+          throw Object.assign(new Error('这段对话的摘要尚未生成完成，暂时无法切换层级。'), { code: 'BLOCK_SELECTION_REJECTED' })
+        }
+        if (memory.listSummaryJobs().some((job) => job.blockId === block.id && job.status === 'skipped')) {
+          throw Object.assign(new Error('该记忆块未启用会话记忆压缩，无法切换对话层级。'), { code: 'BLOCK_SELECTION_REJECTED' })
+        }
+        if (!block.threadId) {
+          throw Object.assign(new Error('无法确认这段历史所属的对话，暂时不能应用。可以让助手查找这段历史。'), { code: 'BLOCK_SELECTION_REJECTED' })
+        }
+        const session = this.resolveLiveSession(block.threadId, key)
+        if (session) {
+          const skippedSummaries = new Set(memory.listSummaryJobs().filter((job) => job.status === 'skipped').map((job) => job.blockId))
+          const position = buildBlockTimeline(memory.listBlocks().filter((candidate) => !skippedSummaries.has(candidate.id))).get(id)!
           const current = getBlockDecayView(block, position, memory.blockDecayLambda)
           const level = normalizeBlockLevel(target, current.level)
           const plan = this.expandedSurfacePlan(session, memory, block, {
@@ -4816,10 +4940,10 @@ export class StrataGateRuntime {
           if (plan.status === 'blocked') throw Object.assign(new Error(plan.message), { code: 'BLOCK_SELECTION_REJECTED' })
         }
         const result = await memory.expandBlock(id, target, 'user')
-        if (session && this.namespaceFor(session) === key) this.clearSurfaceFailure(session, memory)
+        if (session) this.clearSurfaceFailure(session, memory)
         this.pendingSurfaceSync.delete(`${key}\u0000${id}`)
         this.queueSurfaceSync(key, id, 'user-expansion')
-        if (session && this.namespaceFor(session) === key) {
+        if (session) {
           await this.syncPendingRetrySurface(session, memory, false, true)
         }
         return {
@@ -4880,7 +5004,7 @@ export class StrataGateRuntime {
         if (kind !== 'graph-projection' && !block) throw new Error(`Unknown block: ${jobId}`)
         if (kind === 'graph-projection' && !graphJob) throw new Error(`Unknown graph projection: ${jobId}`)
         const threadId = block?.threadId ?? `admin-job-retry:${kind}:${jobId}`
-        const session = block?.threadId ? this.knownSessions.get(block.threadId)?.deref() : undefined
+        const session = block?.threadId ? this.resolveLiveSession(block.threadId, key) : undefined
         const retry = async (): Promise<unknown> => {
           if (kind === 'block-summary') return memory.retryBlockSummary(jobId, singleAttempt)
           if (kind === 'event-extraction') return memory.retryEventExtraction(jobId, singleAttempt)
@@ -4889,15 +5013,15 @@ export class StrataGateRuntime {
         if (!this.models.isReady(session)) {
           throw new Error('StrataGate model adapter is not ready; retry after DSH finishes registering adapters')
         }
-        const result = session && this.namespaceFor(session) === key
+        const result = session
           ? await this.models.run(session, retry)
           : await this.models.runDetached(threadId, retry, undefined, namespace)
         await this.persistSuccessfulResponses(memory)
         const currentBlock = blockId ? memory.listBlocks().find(({ id: candidateId }) => candidateId === blockId) : undefined
         const currentSummarySkipped = currentBlock ? memory.listSummaryJobs().some((job) => job.blockId === currentBlock.id && job.status === 'skipped') : false
-        if (this.sessionMemoryEnabled && !currentSummarySkipped && kind !== 'graph-projection' && currentBlock?.processingStatus === 'ready' && currentBlock.threadId) {
+        if (this.sessionMemoryEnabled && !currentSummarySkipped && kind !== 'graph-projection' && currentBlock && isBlockLayeredReady(currentBlock) && currentBlock.threadId) {
           this.queueSurfaceSync(key, currentBlock.id)
-          if (session && this.namespaceFor(session) === key) await this.syncPendingRetrySurface(session, memory)
+          if (session) await this.syncPendingRetrySurface(session, memory)
         }
         const job = kind === 'block-summary'
           ? memory.listSummaryJobs().find(({ blockId: candidateId }) => candidateId === jobId)
@@ -5113,7 +5237,12 @@ export class StrataGateRuntime {
     }
     const memory = await opening
     if (this.surfaceMaintenance.get(String(session.id))?.session !== session) this.markSurfaceDirty(session, memory)
-    await this.syncPendingRetrySurface(session, memory, true)
+    try {
+      await this.syncPendingRetrySurface(session, memory, true)
+    } catch (error) {
+      this.notePluginError(session, error, 'autoContext')
+      this.onIngestError(error)
+    }
     return memory
   }
 
@@ -5121,8 +5250,7 @@ export class StrataGateRuntime {
     if (!this.graphEnabled) throw new Error('Knowledge Graph is disabled')
     await this.flush()
     const namespaces = await this.workspaceNamespaces(session, { ...filter, scope: filter.scope ?? this.defaultSearchScope })
-    const lanes: WorkspaceHits[] = []
-    for (const namespace of namespaces) lanes.push(await this.readWorkspace(session, namespace, async (memory) => {
+    const lanes = await this.readWorkspaceBatch(session, namespaces, async (memory, namespace) => {
       const results = await memory.searchGraphNodes(query, limit)
       return { namespace, workspace: this.workspaceLabel(namespace), available: memory.hasSearchableGraphNodes?.(),
         hits: results.map((result) => {
@@ -5132,7 +5260,7 @@ export class StrataGateRuntime {
             eventIds: (provenanceEventIds ?? []).slice(0, GRAPH_PROVENANCE_LIMIT), elementIds: [],
             citation: citation('graph', node.id, node.name, ref, 'nodeId') } }
         }) }
-    }))
+    })
     if (!this.graphEnabled) throw new Error('Knowledge Graph is disabled')
     return this.groupedSearch(session, lanes, limit)
   }
@@ -5217,14 +5345,14 @@ export class StrataGateRuntime {
       if (this.closed || !this.models.isReady(session)) return
       const failedBefore = this.failedCoreJobs(memory)
       const readyBefore = new Set(memory.listBlocks()
-        .filter((block) => block.threadId === threadId && block.processingStatus === 'ready')
+        .filter((block) => block.threadId === threadId && isBlockLayeredReady(block))
         .map((block) => block.id))
       let retryDelay = 0
       const syncReady = () => {
         if (this.closed || !this.sessionMemoryEnabled) return
         const skippedSummaries = new Set(memory.listSummaryJobs().filter((job) => job.status === 'skipped').map((job) => job.blockId))
         const surfaceReadyBlocks = memory.listBlocks()
-          .filter((block) => block.threadId === threadId && block.processingStatus === 'ready'
+          .filter((block) => block.threadId === threadId && isBlockLayeredReady(block)
             && !readyBefore.has(block.id) && !skippedSummaries.has(block.id))
         for (const block of surfaceReadyBlocks) {
           this.queueSurfaceSync(this.namespaceFor(session), block.id)

@@ -558,7 +558,7 @@ window.__ModuleLoader__.load({
       .sg-profile-content{display:flex;align-items:center;min-width:0}.sg-profile-saved{flex-shrink:0;margin-left:8px;color:var(--sg-good);font-size:12px;white-space:nowrap}.sg-profile-save-feedback{margin:5px 0 0;color:var(--sg-warn);font-size:12px;line-height:1.5}.sg-profile-save-feedback p{margin:0}.sg-profile-save-feedback p+p{margin-top:3px}
       .sg-profile-summary.editing{align-items:start;padding:8px 0}.sg-profile-summary.editing>.sg-profile-label{padding-top:8px}.sg-profile-summary.editing>.sg-profile-action{visibility:hidden}.sg-profile-content .sg-profile-value{border:0;padding:0;background:transparent;text-align:left;font-family:inherit;cursor:text}.sg-profile-content .sg-profile-value:disabled{cursor:default}.sg-profile-editor{min-width:0;padding:0}.sg-profile-editor-foot{margin-top:5px}.sg-profile-actions .sg-save-button{padding:6px 10px;font-size:12px}
       @media(max-width:560px){.sg-profile-summary{grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto;gap:8px}.sg-profile-summary.editing{grid-template-columns:minmax(0,1fr) minmax(0,2fr)}.sg-profile-summary.editing>.sg-profile-action{display:none}.sg-profile-editor-foot{flex-wrap:wrap;gap:4px}.sg-profile-editor-foot .sg-profile-actions{margin-left:auto}.sg-profile-group{padding:11px 12px 2px}.sg-profile-label,.sg-profile-value{font-size:12px}}
-      .sg-layer-item{grid-template-columns:39px minmax(0,1fr) auto}.sg-layer-use,.sg-layer-using{display:flex;align-items:center;justify-content:center;min-width:0;max-width:10rem;padding:7px 10px;border:0;border-left:1px solid var(--sg-border);border-radius:0 6px 6px 0;background:transparent;color:var(--sg-accent);font:inherit;font-size:12px;line-height:1.45;white-space:normal;text-align:center}.sg-layer-use{cursor:pointer}.sg-layer-use:hover:not(:disabled){background:color-mix(in srgb,var(--sg-accent) 10%,transparent)}.sg-layer-use:focus-visible{outline:2px solid var(--sg-accent);outline-offset:-3px}.sg-layer-use:disabled{cursor:wait;opacity:.6}.sg-layer-using{color:var(--sg-muted)}.sg-layer-hint{margin:0 0 10px;color:var(--sg-muted);font-size:12px;line-height:1.6}.sg-selection-feedback{margin:0 12px 10px;padding:8px 10px;border-radius:6px;background:var(--sg-soft);color:var(--sg-muted);font-size:12px;line-height:1.6;overflow-wrap:anywhere}.sg-selection-feedback.error{background:var(--sg-danger-soft);color:var(--sg-danger)}
+      .sg-layer-item{grid-template-columns:39px minmax(0,1fr) auto}.sg-layer-use,.sg-layer-using{display:flex;align-items:center;justify-content:center;min-width:0;max-width:10rem;padding:7px 10px;border:0;border-left:1px solid var(--sg-border);border-radius:0 6px 6px 0;background:transparent;color:var(--sg-accent);font:inherit;font-size:12px;line-height:1.45;white-space:normal;text-align:center}.sg-layer-use{cursor:pointer}.sg-layer-use:hover:not(:disabled){background:color-mix(in srgb,var(--sg-accent) 10%,transparent)}.sg-layer-use:focus-visible{outline:2px solid var(--sg-accent);outline-offset:-3px}.sg-layer-use:disabled{cursor:wait;opacity:.6}.sg-layer-using{color:var(--sg-muted)}.sg-layer-hint{margin:0 0 10px;color:var(--sg-muted);font-size:12px;line-height:1.6}.sg-selection-feedback{margin:0 12px 10px;padding:8px 10px;border-radius:6px;background:var(--sg-soft);color:var(--sg-muted);font-size:12px;line-height:1.6;overflow-wrap:anywhere}.sg-selection-feedback.applied{background:var(--sg-good-soft);color:var(--sg-good)}.sg-selection-feedback.error{background:var(--sg-danger-soft);color:var(--sg-danger)}.sg-ss-side .sg-selection-feedback{margin:10px 0 0}
       ${eventDetailCss}
       ${topicDirectoryCss}
     `
@@ -2338,10 +2338,16 @@ window.__ModuleLoader__.load({
         && settingsSnapshot?.value?.showRetrievalStatus !== false
     }
 
+    function blockLayeredReady(block) {
+      return Boolean(block && (block.processingStatus === 'ready'
+        || block.summaryJob?.status === 'succeeded'
+        || (String(block.title || '').trim() && String(block.summary || '').trim() && Array.isArray(block.keypoints))))
+    }
+
     function shortTermNeedsPolling(payload, signal) {
       const data = payload?.data
       const blocks = shortTermBlocks(data)
-      if (blocks.some((block) => block.processingStatus === 'pending'
+      if (blocks.some((block) => !blockLayeredReady(block)
         && !summaryUnavailable(block))) return true
       const match = /^(\d+):idle$/.exec(signal)
       if (!match || !data) return false
@@ -2434,7 +2440,7 @@ window.__ModuleLoader__.load({
     function shortTermTurnDisplay(data, turn) {
       const block = shortTermBlocks(data).find((item) => Array.isArray(item.turnRange) && Number(item.turnRange[1]) === Number(turn))
       if (block) {
-        if (block.processingStatus === 'ready') return { kind: 'block', block }
+        if (blockLayeredReady(block)) return { kind: 'block', block }
         const failed = summaryUnavailable(block)
         return { kind: failed ? 'failed' : 'processing', block, current: block.turnRange[1] - block.turnRange[0] + 1, capacity: data.blockTurnSize || 6 }
       }
@@ -4667,10 +4673,12 @@ window.__ModuleLoader__.load({
         if (usage.cacheReadTokens > 0) usageNotes.push('缓存命中 ' + formatWan(usage.cacheReadTokens) + '已按 ' + usage.cacheReadWeight + ' 倍折算')
         if (usage.estimatedTokens > 0) usageNotes.push('含估算用量约 ' + formatWan(usage.estimatedTokens))
         const workspaceAutoDesc = !workspaceAvailable
-          ? '当前工作区目录不存在，已自动跳过整理。'
+          ? (workspaceUnavailableReason || '当前工作区暂不支持自动整理。')
           : !prefs.autoEnabled
             ? '全局自动整理已关闭，需先开启上方全局开关。'
-            : '关闭后仅跳过当前工作区，不影响其他项目。'
+            : workspaceUnavailableReason
+              ? '本地项目目录暂不可用，自动整理将仅基于记忆库内容运行（不读取本地代码）。'
+              : '关闭后仅跳过当前工作区，不影响其他项目。'
         return h('div', { className: 'sg-dreaming-prefs', 'data-testid': 'stratagate-dreaming-settings' },
           h('div', { className: 'sg-dreaming-pref-row' },
             h('div', { className: 'sg-dreaming-pref-copy' },
@@ -4695,7 +4703,7 @@ window.__ModuleLoader__.load({
               role: 'switch',
               'aria-label': '本工作区自动整理',
               'aria-checked': prefs.workspaceAutoEnabled,
-              disabled: !statusReady || Boolean(prefBusy) || !workspaceAvailable,
+              disabled: !statusReady || Boolean(prefBusy),
               onClick: () => void savePrefs('workspaceAuto', { workspaceAutoEnabled: !prefs.workspaceAutoEnabled }, !prefs.workspaceAutoEnabled ? '已开启本工作区自动整理' : '已关闭本工作区自动整理'),
             })),
           h('div', { className: 'sg-dreaming-pref-row' },
@@ -4809,7 +4817,7 @@ window.__ModuleLoader__.load({
           stopConfirmation)
       }
       if (!outstanding) return renderSettings(h(React.Fragment, null, styles,
-        !workspaceAvailable ? h('p', { className: 'sg-dreaming-workspace-warn', role: 'status' }, workspaceUnavailableReason || '工作区目录不存在，无法整理。请先重新打开对应目录。') : null,
+        !workspaceAvailable || workspaceUnavailableReason ? h('p', { className: 'sg-dreaming-workspace-warn', role: 'status' }, workspaceUnavailableReason || '工作区目录不存在，无法整理。请先重新打开对应目录。') : null,
         run?.sessionId || hasSnapshots ? h('div', { className: 'sg-dreaming-done-actions' },
           run?.sessionId ? h('button', { type: 'button', className: 'sg-dreaming-open-letter', disabled: Boolean(busy), onClick: openSession }, '上次记录') : null,
           hasSnapshots ? h('button', { type: 'button', className: 'sg-dreaming-open-letter', 'data-testid': 'stratagate-dreaming-changes-btn', disabled: Boolean(busy), onClick: () => setChangesOpen(true) }, changesLabel) : null) : null,
@@ -5215,7 +5223,7 @@ window.__ModuleLoader__.load({
       const selected = Number.isInteger(level) ? 'L' + level : '所选内容'
       const message = value.status === 'applied' ? value.message
         : (value.status === 'pending' ? '已选择 ' + selected + '。' : '暂时无法应用 ' + selected + '。') + value.message + ' ' + current
-      return h('div', { className: 'sg-selection-feedback' + (value.status === 'blocked' ? ' error' : ''), role: value.status === 'blocked' ? 'alert' : 'status' }, message,
+      return h('div', { className: 'sg-selection-feedback' + (value.status === 'blocked' ? ' error' : value.status === 'applied' ? ' applied' : ''), role: value.status === 'blocked' ? 'alert' : 'status' }, message,
         value.uncertain && onRefresh ? h('button', { type: 'button', className: 'sg-quiet-button', onClick: onRefresh }, '刷新状态') : null)
     }
 
@@ -5590,7 +5598,7 @@ window.__ModuleLoader__.load({
         }
         if (isCurrent()) {
           try {
-            await refresh()
+            await refresh({ background: true, propagateError: true })
             if (isCurrent() && pagedBlocks.page.offset > 0) await pagedBlocks.loadOffset(pagedBlocks.page.offset)
             if (result && isCurrent()) setSelectionFeedback((current) => ({ ...current, [block.id]: result.surfaceSync?.status === 'applied'
               ? { scope, level, status: 'applied', message: '已应用 L' + level + '，供助手后续回复参考。' }
@@ -5603,6 +5611,15 @@ window.__ModuleLoader__.load({
           selectionRequest.current = null
           setExpanding({ blockId: '', level: -1 })
         }
+      }
+
+      const refreshBlockStatus = async (blockId) => {
+        try {
+          await refresh({ background: true, propagateError: true })
+          if (activeScope.current !== scope) return
+          if (pagedBlocks.page.offset > 0) await pagedBlocks.loadOffset(pagedBlocks.page.offset)
+          if (activeScope.current === scope) setSelectionFeedback((current) => ({ ...current, [blockId]: null }))
+        } catch { /* Keep the existing explanation and refresh action available. */ }
       }
 
       // Turns per Block can differ from the historical 6, so the open Block's dot
@@ -5656,14 +5673,7 @@ window.__ModuleLoader__.load({
                       h('span', { className: 'sg-ss-tail' },
                         h('span', { className: 'sg-ss-meter', 'aria-hidden': 'true' }, [0, 1, 2, 3, 4, 5].map((index) => h('i', { key: index, className: index <= level ? 'on' : '' }))),
                         h('span', { className: 'sg-ss-cost' }, formatShortTokens(rowTokens)))),
-                    h(BlockSelectionFeedback, { block, feedback: selectionFeedback[block.id]?.scope === scope ? selectionFeedback[block.id] : null, onRefresh: async () => {
-                      try {
-                        await refresh()
-                        if (activeScope.current !== scope) return
-                        if (pagedBlocks.page.offset > 0) await pagedBlocks.loadOffset(pagedBlocks.page.offset)
-                        if (activeScope.current === scope) setSelectionFeedback((current) => ({ ...current, [block.id]: null }))
-                      } catch { /* Keep the existing explanation and refresh action available. */ }
-                    } }),
+                    !isSelected ? h(BlockSelectionFeedback, { block, feedback: selectionFeedback[block.id]?.scope === scope ? selectionFeedback[block.id] : null, onRefresh: () => refreshBlockStatus(block.id) }) : null,
                     summaryUnavailable(block) ? h(SummaryUnavailable, { key: namespace + ':' + block.id, namespace, block }) : null)
                 }),
                 sessionMemoryEnabled ? h('div', { className: 'sg-block-unit' }, h('div', { className: 'sg-ss-open' },
@@ -5692,6 +5702,11 @@ window.__ModuleLoader__.load({
                 onExpand: (level) => expandTo(selectedBlock, level),
                 onRetry: () => fetchDetail(selectedBlock.id),
                 sessionMemoryEnabled,
+              }),
+              h(BlockSelectionFeedback, {
+                block: selectedBlock,
+                feedback: selectionFeedback[selectedBlock.id]?.scope === scope ? selectionFeedback[selectedBlock.id] : null,
+                onRefresh: () => refreshBlockStatus(selectedBlock.id),
               })) : null)),
         showPagination ? h(Pagination, { page: pagedBlocks.page, loading: pagedBlocks.loading, error: pagedBlocks.error, onOffset: pagedBlocks.loadOffset }) : null)
     }
@@ -8455,6 +8470,8 @@ window.__ModuleLoader__.load({
       const directoryScrollRef = React.useRef(null)
       const [hostNamespaces, setHostNamespaces] = React.useState([])
       const hostSignatureRef = React.useRef(workspaceSignature)
+      const conversationIdRef = React.useRef(conversationId)
+      conversationIdRef.current = conversationId
       const reportError = (reason) => {
         const message = String(reason?.message || reason)
         setError(message)
@@ -8609,7 +8626,7 @@ window.__ModuleLoader__.load({
         const refreshHost = () => {
           if (stopped) return
           if (dashboardRequestRef.current) { timer = window.setTimeout(refreshHost, 150); return }
-          void loadDashboard(namespaceRef.current, { background: true })
+          void loadDashboard(namespaceRef.current, { background: true, threadId: conversationIdRef.current })
         }
         timer = window.setTimeout(refreshHost, 150)
         return () => { stopped = true; if (timer !== null) window.clearTimeout(timer) }
@@ -8778,7 +8795,7 @@ window.__ModuleLoader__.load({
       else if (view.name === 'display') content = h(DisplayPage, { onBack: moreBack, usePluginSettings, setStrataGateStatus, setShortTermStatus, setRetrievalStatus, setSidebarEntry })
       else if (view.name === 'support') content = h(SupportPage, { key: namespace, namespace, overview, selected, data, recentError, onBack: moreBack })
       else content = h(React.Fragment, null,
-        loading ? h(Loading) : section === 'short' ? h(ShortTermPage, { key: namespace + ':' + conversationId, blockTurnSize: selected?.blockTurnSize || 6, blocks: data.blocks, blockPage: data.pagination?.blocks, openBlock: data.openBlock, conversations, activeThreadId: conversationId || data.activeThreadId || '', namespace, onConversationChange: selectConversation, refresh, usePluginSettings, sessionMemoryEnabled: overview.sessionMemoryEnabled })
+        loading ? h(Loading) : section === 'short' ? h(ShortTermPage, { key: namespace + ':' + (conversationId || data.activeThreadId || ''), blockTurnSize: selected?.blockTurnSize || 6, blocks: data.blocks, blockPage: data.pagination?.blocks, openBlock: data.openBlock, conversations, activeThreadId: conversationId || data.activeThreadId || '', namespace, onConversationChange: selectConversation, refresh, usePluginSettings, sessionMemoryEnabled: overview.sessionMemoryEnabled })
           : section === 'long' ? null
             : h(MoreHome, { setView, selected, workspaceTitles, overview, graphSettings: overview.graphSettings, refresh, namespace, dataDirectory: overview.dataDirectory, updateSettings, savingSettings, usePluginSettings, setSessionMemoryEnabled, setStrataGateStatus, setShortTermStatus, setRetrievalStatus, setSidebarEntry, setDailyEnabled, setDailyScope, setDailyTimeZone, setDailyInjectionDays, setDefaultSearchScope }))
 

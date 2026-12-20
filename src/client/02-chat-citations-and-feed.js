@@ -436,10 +436,16 @@
         && settingsSnapshot?.value?.showRetrievalStatus !== false
     }
 
+    function blockLayeredReady(block) {
+      return Boolean(block && (block.processingStatus === 'ready'
+        || block.summaryJob?.status === 'succeeded'
+        || (String(block.title || '').trim() && String(block.summary || '').trim() && Array.isArray(block.keypoints))))
+    }
+
     function shortTermNeedsPolling(payload, signal) {
       const data = payload?.data
       const blocks = shortTermBlocks(data)
-      if (blocks.some((block) => block.processingStatus === 'pending'
+      if (blocks.some((block) => !blockLayeredReady(block)
         && !summaryUnavailable(block))) return true
       const match = /^(\d+):idle$/.exec(signal)
       if (!match || !data) return false
@@ -532,7 +538,7 @@
     function shortTermTurnDisplay(data, turn) {
       const block = shortTermBlocks(data).find((item) => Array.isArray(item.turnRange) && Number(item.turnRange[1]) === Number(turn))
       if (block) {
-        if (block.processingStatus === 'ready') return { kind: 'block', block }
+        if (blockLayeredReady(block)) return { kind: 'block', block }
         const failed = summaryUnavailable(block)
         return { kind: failed ? 'failed' : 'processing', block, current: block.turnRange[1] - block.turnRange[0] + 1, capacity: data.blockTurnSize || 6 }
       }

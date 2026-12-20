@@ -9,6 +9,8 @@ import {
   deterministicBlockLayers,
   formatRawTranscript,
   getBlockDecayView,
+  hasBlockSummaryLayers,
+  isBlockLayeredReady,
   normalizeBlockLevel,
   preserveAttachmentReferences,
 } from './blocks.js';
@@ -231,10 +233,10 @@ function defaultGraphIdFactory(prefix: 'node' | 'edge' | 'gfact' | 'gproj'): str
 }
 
 export function renderBlock(block: MemoryBlock, level: BlockLevel): string {
-  if (block.processingStatus !== 'ready') {
+  if (!isBlockLayeredReady(block)) {
     throw new Error(`Block ${block.id} is not ready for rendering`);
   }
-  const hasSummary = Boolean(block.l0Title && block.l0Tags && block.l1Summary && block.l2Keypoints);
+  const hasSummary = hasBlockSummaryLayers(block);
   if (level < 3 && !hasSummary) {
     throw new Error(`Block ${block.id} is not ready for rendering`);
   }
@@ -3657,8 +3659,8 @@ export class StrataGate {
     const compressed = this.blocks.filter((block) => this.isCompressedBlock(block));
     const timeline = buildBlockTimeline(compressed);
     const blocks = threadId === undefined
-      ? compressed.filter((block) => block.processingStatus === 'ready')
-      : compressed.filter((block) => block.threadId === threadId && block.processingStatus === 'ready');
+      ? compressed.filter((block) => isBlockLayeredReady(block))
+      : compressed.filter((block) => block.threadId === threadId && isBlockLayeredReady(block));
     const selected = blocks.filter((block) => !blockIds || blockIds.has(block.id));
     if ((this.deferredContentMessageIds.size > 0 || this.deferredToolCallMessageIds.size > 0) && selected.length > 0) {
       const messageIds = selected.flatMap((block) => block.l5Raw.map((message) => message.id));
@@ -3737,7 +3739,7 @@ export class StrataGate {
         if (!Number.isInteger(level) || level < 0 || level > 5) throw new TypeError(`Invalid block surface level: ${level}`);
         const block = byId.get(id);
         if (!block) throw new Error(`Unknown block: ${id}`);
-        if (block.processingStatus !== 'ready' && level !== 5) throw new Error(`Block ${id} is not ready for surface tracking`);
+        if (!isBlockLayeredReady(block) && level !== 5) throw new Error(`Block ${id} is not ready for surface tracking`);
         if (block.surfaceCurrentLevel !== level) changed.push({ block, level });
       }
       if (changed.length === 0) return 0;
@@ -3765,7 +3767,7 @@ export class StrataGate {
     return this.withMutationQueue(async () => {
       const block = this.blocks.find((candidate) => candidate.id === id);
       if (!block) throw new Error(`Unknown block: ${id}`);
-      if (block.processingStatus !== 'ready') throw new Error(`Block ${id} is not ready for decay or expansion`);
+      if (!isBlockLayeredReady(block)) throw new Error(`Block ${id} is not ready for decay or expansion`);
       if ((this.deferredContentMessageIds.size > 0 || this.deferredToolCallMessageIds.size > 0) && block.l5Raw.length > 0) {
         const messageIds = block.l5Raw.map((message) => message.id);
         this.hydrateMessageContents(messageIds);

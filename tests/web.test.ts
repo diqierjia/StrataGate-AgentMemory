@@ -1594,6 +1594,25 @@ describe('StrataGate admin routes', () => {
       adminBlockSurfaceSync: () => ({ status, message: '当前模型上下文尚未更新' }) } as unknown as StrataGateRuntime
     const result = await request('/api/stratagate/memories?namespace=dsh%3Aproject%3Atest&kind=blocks&threadId=s1', 'GET', target)
     expect(result.body.items[0]).toMatchObject({ currentLevel: 0, targetLevel: 4, surfaceSync: { status, message: '当前模型上下文尚未更新' } })
+
+    const dash = await request('/api/stratagate/dashboard?namespace=dsh%3Aproject%3Atest&threadId=s1', 'GET', {
+      ...target,
+      adminSnapshotEntries: async () => [{ namespace: 'dsh:project:test', revision: 1, snapshot: state }],
+      adminSurfaceSyncFingerprint: () => JSON.stringify([['blk_1', { status, message: '当前模型上下文尚未更新' }]]),
+    } as unknown as StrataGateRuntime)
+    expect(dash.body.data.blocks[0]).toMatchObject({ currentLevel: 0, targetLevel: 4, surfaceSync: { status, message: '当前模型上下文尚未更新' } })
+  })
+
+  it('exposes all six layer token counts once summaries exist even if long-term extraction failed', async () => {
+    const state = structuredClone(snapshot)
+    state.blocks[0]!.processingStatus = 'pending'
+    state.blocks[0]!.threadId = 's1'
+    state.blocks[0]!.l5Raw[0]!.threadId = 's1'
+    state.summaryJobs = [{ blockId: 'blk_1', status: 'succeeded', attempts: 1, lastError: null, nextRetryAt: null, updatedAt: '2026-08-18T00:03:00.000Z' }]
+    state.extractionJobs = [{ blockId: 'blk_1', status: 'failed', attempts: 3, lastError: 'failed', nextRetryAt: null, updatedAt: '2026-08-18T00:04:00.000Z' }]
+    const target = { ...runtime, adminSnapshot: async () => state } as unknown as StrataGateRuntime
+    const result = await request('/api/stratagate/memories?namespace=dsh%3Aproject%3Atest&kind=blocks&threadId=s1', 'GET', target)
+    expect(result.body.items[0].layerTokens.map((item: { level: number }) => item.level)).toEqual([0, 1, 2, 3, 4, 5])
   })
 
   it('keeps an unknown surface level pending after restart instead of claiming the selection is applied', async () => {

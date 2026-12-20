@@ -41,6 +41,31 @@ export function getBlockDecayView(
   };
 }
 
+/** Whether validated L0-L2 summary layers exist for this Block. */
+export function hasBlockSummaryLayers<
+  T extends Pick<MemoryBlock, 'l0Title' | 'l0Tags' | 'l1Summary' | 'l2Keypoints'>,
+>(
+  block: T,
+): block is T & { l0Title: string; l0Tags: string[]; l1Summary: string; l2Keypoints: string[] } {
+  return Boolean(
+    block.l0Title?.trim()
+    && block.l1Summary?.trim()
+    && Array.isArray(block.l0Tags)
+    && Array.isArray(block.l2Keypoints),
+  );
+}
+
+/**
+ * Whether a sealed Block is ready for layered L0-L5 rendering, decay, and manual
+ * level selection. Long-term Event extraction may still be pending or failed
+ * without locking out Session Memory layering once L0-L2 summaries exist.
+ */
+export function isBlockLayeredReady(
+  block: Pick<MemoryBlock, 'processingStatus' | 'l0Title' | 'l0Tags' | 'l1Summary' | 'l2Keypoints'>,
+): boolean {
+  return block.processingStatus === 'ready' || hasBlockSummaryLayers(block);
+}
+
 const FILLER_ONLY = new Set([
   'ok', 'okay', 'got it', 'thanks', 'thank you', 'yes', 'correct', 'sure',
   '好', '好的', '嗯', '嗯嗯', '明白', '收到', '谢谢', '感谢', '辛苦了',

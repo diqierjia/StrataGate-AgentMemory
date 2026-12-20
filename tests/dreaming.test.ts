@@ -1087,15 +1087,25 @@ describe('directory Dreaming persistence and source-only tools', () => {
     if (mode === 'live') await source.dispose()
   })
 
-  it('blocks a project run whose cwd cannot be resolved instead of creating an invisible Session', async () => {
+  it('allows memory-only Dreaming with a neutral host cwd and no local file tools when the project directory is missing', async () => {
     const f = await fixture(1, undefined, 'dsh:project:orphan-workspace')
     const runtime = runtimeFor(f.database, async () => { throw new Error('legacy') })
-    const stream = vi.fn(async function* () { yield* nativeCall('dreaming_finish', {}) })
+    let seenTools: string[] = []
+    let calls = 0
+    const stream = vi.fn(async function* (options: { tools?: Array<{ name: string }> }) {
+      seenTools = (options.tools ?? []).map(tool => tool.name)
+      if (++calls === 1) yield* nativeCall('dreaming_finish', {})
+      else { yield { type: 'text-delta', index: 0, text: '仅基于记忆库整理完成。' }; yield { type: 'finish', reason: { kind: 'stop' } } }
+    })
     const ctx = await nativeHost(runtime, f.directory, stream)
-    await expect(runtime.adminDreamingControl(f.namespace, 'start')).rejects.toThrow('工作区目录不存在')
-    expect((await runtime.adminDreamingStatus(f.namespace) as any).run).toBeNull()
-    expect(stream).not.toHaveBeenCalled()
-    expect(ctx.agents.list().filter(agent => String(agent.id).startsWith('stratagate-dreaming:'))).toHaveLength(0)
+    const started = await runtime.adminDreamingControl(f.namespace, 'start') as any
+    expect(started.workspaceAvailable).toBe(true)
+    expect(started.workspaceUnavailableReason).toContain('不读取本地代码')
+    await vi.waitFor(async () => expect((await runtime.adminDreamingStatus(f.namespace) as any).run?.status).toBe('completed'))
+    expect(stream).toHaveBeenCalled()
+    expect(seenTools.some(name => ['read', 'glob', 'grep', 'dreaming_workspace'].includes(name))).toBe(false)
+    const sessionId = (await runtime.adminDreamingStatus(f.namespace) as any).run.sessionId
+    expect((await ctx.sessionPersistence.stat(sessionId))?.header.cwd).toBeTruthy()
   })
 
   it('explains why an old cwd-less Dreaming cannot be opened without rewriting its immutable history', async () => {

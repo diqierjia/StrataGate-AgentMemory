@@ -14,6 +14,7 @@ import {
   EXTERNAL_MEMORY_EXPORT_PROMPT_ZH_CN,
   formatRawTranscript,
   getBlockDecayView,
+  hasBlockSummaryLayers,
   KNOWLEDGE_GRAPH_PROJECTOR_VERSION,
   MEMORY_TOPIC_PROJECTOR_VERSION,
   MemoryTopicDirectory,
@@ -233,7 +234,7 @@ function withLayerMetrics(layers: Array<{ level: number; content: string }>): Di
 
 function blockLayers(block: MemoryBlock): DisplayLayer[] {
   const deterministic = deterministicBlockLayers(block.l5Raw)
-  if (block.processingStatus !== 'ready' || !block.l0Title || !block.l0Tags || !block.l1Summary || !block.l2Keypoints) {
+  if (!hasBlockSummaryLayers(block)) {
     return withLayerMetrics([
       { level: 3, content: preserveAttachmentReferences(deterministic.l3Condensed, block.l5Raw) },
       { level: 4, content: preserveAttachmentReferences(deterministic.l4Readable, block.l5Raw) },
@@ -560,7 +561,7 @@ function topicDirectoryProjection(snapshot: AdminReadModel, agentMemoryWeight: n
   const failedWork = new Set<string>()
   const failures = state.jobs.flatMap((job) => {
     if (job.superseded || job.projectorVersion !== MEMORY_TOPIC_PROJECTOR_VERSION
-      || job.status !== 'failed' || job.attempts < TOPIC_MAX_ATTEMPTS
+      || job.status !== 'failed' || (job.attempts < TOPIC_MAX_ATTEMPTS && job.nextRetryAt !== null)
       || !Object.entries({ ...job.sourceVersions, ...job.dependencyVersions })
         .every(([id, version]) => versions.get(id) === version)) return []
     const diagnostics = safeTopicDiagnostics(job.diagnostics)
@@ -789,16 +790,23 @@ async function memoryOverviewRows(runtime: StrataGateRuntime, entries: readonly 
 }
 
 async function overview(runtime: StrataGateRuntime, cachedEntries?: readonly AdminReadEntry[]): Promise<unknown> {
-  const loaded = cachedEntries ?? await Promise.all((await runtime.adminNamespaces()).map(async (namespace) => ({
-    namespace,
-    revision: 0,
-    snapshot: await runtime.adminSnapshot(namespace),
-  })))
+  let firstLoadError: unknown
+  const loaded = cachedEntries ?? await Promise.all((await runtime.adminNamespaces()).map(async (namespace) => {
+    try {
+      return { namespace, revision: 0, snapshot: await runtime.adminSnapshot(namespace) }
+    } catch (error) {
+      firstLoadError ??= error
+      return { namespace, revision: 0, snapshot: null }
+    }
+  }))
   const entries = loaded.flatMap((entry): AdminReadEntry[] => entry.snapshot ? [entry as AdminReadEntry] : [])
+  if (!entries.length && firstLoadError !== undefined) throw firstLoadError
   const memoryOverviewByNamespace = await memoryOverviewRows(runtime, entries)
   const rows = []
+  let firstRowError: unknown
   for (const { namespace, snapshot } of entries) {
     if (!snapshot) continue
+    try {
     const recovered = recoverSnapshotView(snapshot)
     const blockDetails = (blockIds: string[]) => [...new Set(blockIds)].flatMap((blockId) => {
       const displayBlocks = recovered.blocks.filter(({ source, threadId }) => source.id === blockId && threadId !== LEGACY_THREAD_ID)
@@ -1010,7 +1018,12 @@ async function overview(runtime: StrataGateRuntime, cachedEntries?: readonly Adm
       successfulModelResponses: snapshot.successfulModelResponses ?? [],
       lastActivityAt: timestamps.at(-1) ?? null,
     })
+    } catch (error) {
+      firstRowError ??= error
+      // Isolate one broken workspace row so healthy workspaces still render in overview.
+    }
   }
+  if (!rows.length && entries.length > 0 && firstRowError !== undefined) throw firstRowError
   return {
     readonly: true,
     settingsWritable: true,
@@ -2051,7 +2064,11 @@ async function dashboard(runtime: StrataGateRuntime, url: URL, ifNoneMatch: stri
   const etagFor = (entries: readonly { namespace: string; revision: number }[]): string => {
     const selectedNamespace = requestedNamespace || entries[0]?.namespace || ''
     const revisionKey = entries.map(({ namespace, revision }) => `${namespace}:${revision}`).join('|')
-    const duplicateKey = JSON.stringify([entries.map(({ namespace }) => runtime.adminDuplicateRepairStatus?.(namespace) ?? null), runtime.adminGraphSettings?.(), sessionMemoryEnabled, dailyNotesScope, defaultSearchScope])
+    const duplicateKey = JSON.stringify([
+      entries.map(({ namespace }) => runtime.adminDuplicateRepairStatus?.(namespace) ?? null),
+      entries.map(({ namespace }) => runtime.adminSurfaceSyncFingerprint?.(namespace) ?? ''),
+      runtime.adminGraphSettings?.(), sessionMemoryEnabled, dailyNotesScope, defaultSearchScope,
+    ])
     return `"${createHash('sha256').update(`${STRATAGATE_DSH_VERSION}\0${TOPIC_DIRECTORY_VIEW_VERSION}\0${revisionKey}\0${selectedNamespace}\0${threadId}\0${agentMemoryWeight}\0${duplicateKey}\0${queryKey}`).digest('base64url').slice(0, 24)}"`
   }
   if (ifNoneMatch && typeof runtime.adminReadNamespaceRevisions === 'function') {
@@ -2075,6 +2092,9 @@ async function dashboard(runtime: StrataGateRuntime, url: URL, ifNoneMatch: stri
   const snapshotRuntime = {
     adminSnapshot: async (namespace: string) => namespace === selected.namespace ? selected.snapshot : null,
     adminAgentMemoryRetrievalWeight: () => agentMemoryWeight,
+    adminBlockSurfaceSync: runtime.adminBlockSurfaceSync
+      ? (namespace: string, blockId: string) => runtime.adminBlockSurfaceSync(namespace, blockId)
+      : undefined,
     sessionMemoryEnabled,
   } as unknown as StrataGateRuntime
   const memoryUrl = (kind: string, limit?: string): URL => {
@@ -2084,15 +2104,31 @@ async function dashboard(runtime: StrataGateRuntime, url: URL, ifNoneMatch: stri
     if (limit) target.searchParams.set('limit', limit)
     return target
   }
+  const safePanel = async <T,>(load: () => Promise<T>, fallback: T): Promise<T> => {
+    try { return await load() } catch { return fallback }
+  }
   const [eventResult, graphResult, blockResult, auditResult] = await Promise.all([
-    memories(snapshotRuntime, memoryUrl('events', '40')),
-    memories(snapshotRuntime, memoryUrl('graph')),
-    memories(snapshotRuntime, memoryUrl('blocks', '40')),
-    audit(snapshotRuntime, memoryUrl('audit', '100')),
+    safePanel(() => memories(snapshotRuntime, memoryUrl('events', '40')), { items: [], total: 0, offset: 0, limit: 40 }),
+    safePanel(() => memories(snapshotRuntime, memoryUrl('graph')), { nodes: [], edges: [], pending: 0, failed: 0 }),
+    safePanel(() => memories(snapshotRuntime, memoryUrl('blocks', '40')), { items: [], openBlock: null, conversations: [], activeThreadId: null, total: 0, offset: 0, limit: 40 }),
+    safePanel(() => audit(snapshotRuntime, memoryUrl('audit', '100')), { items: [], total: 0, offset: 0, limit: 100 }),
   ]) as [any, any, any, any]
   const selectedOverview = (overviewValue as { namespaces?: Array<{ namespace: string; processingJobs?: number; duplicateRepair?: { status: string } | null }> })
     .namespaces?.find(({ namespace }) => namespace === selected.namespace)
-  const topicDirectoryData = topicDirectoryProjection(selected.snapshot, agentMemoryWeight).data
+  let topicDirectoryData: ReturnType<typeof topicDirectoryProjection>['data']
+  try {
+    topicDirectoryData = topicDirectoryProjection(selected.snapshot, agentMemoryWeight).data
+  } catch {
+    topicDirectoryData = {
+      navigationOnly: true as const,
+      dreaming: dreamingStatus(selected.snapshot.memoryTopicState?.dreaming, selected.snapshot.memoryTopicState?.dreamingSnapshots ?? []),
+      revision: '',
+      context: '',
+      topics: [],
+      pending: { total: 0 },
+      bootstrap: null,
+    }
+  }
   return {
     etag,
     notModified: false,
