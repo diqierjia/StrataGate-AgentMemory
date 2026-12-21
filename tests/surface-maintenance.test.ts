@@ -86,7 +86,7 @@ describe('surface maintenance outside assembly', () => {
       f.internals.queueSurfaceSync(f.namespace, f.ids[0]!, 'user-expansion')
       compactSurface(f.session)
       await f.run()
-      expect(f.plugin.adminBlockSurfaceSync(f.namespace, f.ids[0]!)).toMatchObject({ status: 'blocked', reason: 'source-unavailable' })
+      expect(f.plugin.adminBlockSurfaceSync(f.namespace, f.ids[0]!)).toMatchObject({ status: 'blocked', reason: 'host-compacted' })
       const render = vi.spyOn(f.memory, 'getBlockContext')
       for (let pass = 0; pass < 3; pass++) { f.mark(); await f.run() }
       expect(f.internals.pendingSurfaceSync.size).toBe(1)

@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { spawn, spawnSync } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { attachIsolatedCli, buildPinnedOverrides, listLocalInternalNames, manifestFromNpmView, validateIsolateTree } from './dsh-cli-isolate.mjs'
 
@@ -59,7 +59,91 @@ function seedSessions(dshHome) {
   }
 }
 
-async function smokeWeb(cli, root, env, version, sidebarCheck) {
+function projectKey(cwd) {
+  const canonical = resolve(cwd).replaceAll('\\', '/').toLowerCase()
+  return createHash('sha256').update(canonical).digest('hex').slice(0, 20)
+}
+
+function isDsh03OrNewer(version) {
+  const match = String(version).match(/^(\d+)\.(\d+)\./)
+  if (!match) return false
+  const major = Number(match[1])
+  const minor = Number(match[2])
+  return major > 0 || minor >= 3
+}
+
+async function seedDsh03SurfaceFixtures(dshHome) {
+  const cwd = process.platform === 'win32' ? 'C:\\redacted\\workspace' : '/redacted/workspace'
+  const projectId = process.platform === 'win32' ? '--C-redacted-workspace--' : '--redacted-workspace--'
+  const project = join(dshHome, 'sessions', projectId)
+  const fixtures = [
+    ['dsh03-surface-v4', 'fixture-dsh03-surface'],
+    ['dsh03-compacted-v4', 'fixture-dsh03-compacted'],
+  ]
+  for (const [fixture, id] of fixtures) {
+    const directory = join(project, id)
+    mkdirSync(directory, { recursive: true })
+    const source = readFileSync(join(fixtureRoot, fixture, 'session.v4.jsonl'), 'utf8')
+    writeFileSync(join(directory, 'session.v4.jsonl'), platformFixture(source))
+  }
+  const coreEntry = join(packageRoot, 'packages', 'core', 'dist', 'index.js')
+  if (!existsSync(coreEntry)) run(npm, ['run', 'build:core'], packageRoot)
+  const { StrataGate } = await import('../packages/core/dist/index.js')
+  const namespace = `dsh:project:${projectKey(cwd)}`
+  const dbPath = join(dshHome, 'stratagate', 'memory.db')
+  mkdirSync(dirname(dbPath), { recursive: true })
+  const memory = await StrataGate.open({
+    database: dbPath,
+    namespace,
+    blockTurnSize: 2,
+    summarizer: async () => ({
+      l0Title: 'DSH 0.3 Fixture Block',
+      l0Tags: ['dsh03', 'surface'],
+      l1Summary: 'Fixture summary for DSH 0.3 surface switching verification.',
+      l2Keypoints: ['- Verified L5 to L3 to L0 switching under DSH 0.3 events'],
+      shouldExtract: false,
+    }),
+  })
+  try {
+    await memory.appendTurn({
+      user: 'Turn 1 user prompt: compare two export designs and keep constraints explicit.',
+      assistant: 'Turn 1 assistant reply: listed design A (single bundle) and design B (layered JSON) with schemaVersion=2 and SHA-256 manifest.',
+      threadId: 'fixture-dsh03-surface',
+      userMessageId: 'dsh:fixture-dsh03-surface:turn:1:user',
+      createdAt: new Date(1795400000020).toISOString(),
+    })
+    await memory.appendTurn({
+      user: 'Turn 2 user prompt: summarize open questions without deciding for me.',
+      assistant: 'Turn 2 assistant reply: kept checksum granularity and schema version precedence open for your decision.',
+      threadId: 'fixture-dsh03-surface',
+      userMessageId: 'dsh:fixture-dsh03-surface:turn:2:user',
+      createdAt: new Date(1795400001020).toISOString(),
+    })
+    await memory.appendTurn({
+      user: 'Compacted turn 1 user prompt.',
+      assistant: 'Compacted turn 1 assistant reply.',
+      threadId: 'fixture-dsh03-compacted',
+      userMessageId: 'dsh:fixture-dsh03-compacted:turn:1:user',
+      createdAt: new Date(1795400100020).toISOString(),
+    })
+    await memory.appendTurn({
+      user: 'Compacted turn 2 user prompt.',
+      assistant: 'Compacted turn 2 assistant reply.',
+      threadId: 'fixture-dsh03-compacted',
+      userMessageId: 'dsh:fixture-dsh03-compacted:turn:2:user',
+      createdAt: new Date(1795400101020).toISOString(),
+    })
+    const blocks = memory.listBlocks()
+    const surfaceBlockId = blocks.find(block => block.threadId === 'fixture-dsh03-surface')?.id
+    const compactedBlockId = blocks.find(block => block.threadId === 'fixture-dsh03-compacted')?.id
+    assert(surfaceBlockId && compactedBlockId, 'Failed to seed DSH 0.3 surface verification blocks')
+    return { namespace, surfaceBlockId, compactedBlockId }
+  } finally {
+    await memory.close()
+  }
+}
+
+async function smokeWeb(cli, root, env, version, sidebarCheck, surfaceCheck) {
   const output = []
   const child = spawn(process.execPath, [cli, '--profile', 'web', '--port', '0', '--no-open'], {
     cwd: root,
@@ -170,6 +254,37 @@ async function smokeWeb(cli, root, env, version, sidebarCheck) {
       assert(fixtureTitle.includes(`\"title\":\"${title}\"`), `${version}: ${sessionId} fixture title was not retained`)
       assert(records.includes(reply), `${version}: switching to ${sessionId} did not return its conversation body`)
     }
+
+    if (surfaceCheck) {
+      const { namespace, surfaceBlockId, compactedBlockId } = surfaceCheck
+      // Do NOT pre-open fixture-dsh03-surface: verify StrataGate resumes unloaded DSH 0.3 sessions on demand!
+      for (const level of ['L3', 'L0', 'L5', 'L3']) {
+        const res = await fetch(`${origin}/api/stratagate/blocks/expand?namespace=${encodeURIComponent(namespace)}&blockId=${encodeURIComponent(surfaceBlockId)}&level=${level}`, {
+          method: 'PATCH', headers: { cookie },
+        })
+        const body = await res.json()
+        assert(res.status === 200, `${version}: DSH 0.3 surface block switch to ${level} failed (${res.status}): ${JSON.stringify(body)}`)
+        assert(body.surfaceSync?.status === 'applied', `${version}: DSH 0.3 surface block switch to ${level} was not applied: ${JSON.stringify(body.surfaceSync)}`)
+      }
+      // Verify unloaded compacted block rejects immediately via on-demand resume, then exposes hostCompacted=true in list.
+      const rejectRes = await fetch(`${origin}/api/stratagate/blocks/expand?namespace=${encodeURIComponent(namespace)}&blockId=${encodeURIComponent(compactedBlockId)}&level=L3`, {
+        method: 'PATCH', headers: { cookie },
+      })
+      const rejectBody = await rejectRes.json()
+      assert(rejectRes.status === 409, `${version}: expected 409 for host-compacted block, got ${rejectRes.status}`)
+      assert(String(rejectBody.error || '').includes('DeepSeek Harness 自动压缩'), `${version}: unexpected compacted rejection message: ${JSON.stringify(rejectBody)}`)
+      const listRes = await fetch(`${origin}/api/stratagate/memories?namespace=${encodeURIComponent(namespace)}&kind=blocks&threadId=fixture-dsh03-compacted`, {
+        headers: { cookie },
+      })
+      assert(listRes.ok, `${version}: compacted block list returned HTTP ${listRes.status}`)
+      const listBody = await listRes.json()
+      const compactedRow = listBody.items?.find(item => item.id === compactedBlockId)
+      assert(compactedRow, `${version}: compacted fixture block omitted from /api/stratagate/memories`)
+      assert(compactedRow.hostCompacted === true, `${version}: expected hostCompacted=true, got ${JSON.stringify(compactedRow)}`)
+      assert(compactedRow.surfaceLevelKnown === false, `${version}: expected surfaceLevelKnown=false for compacted block`)
+      assert(compactedRow.surfaceSync?.reason === 'host-compacted', `${version}: expected host-compacted surfaceSync reason, got ${JSON.stringify(compactedRow.surfaceSync)}`)
+      console.log(`Verified DSH ${version} on-demand cold resume + surface switching (L5->L3->L0->L5 with DSH 0.3 events) and host-compacted detection.`)
+    }
   } finally {
     clearTimeout(timer)
     if (child.exitCode === null && child.signalCode === null) {
@@ -221,6 +336,7 @@ try {
     roots.push(root)
     const dshHome = join(root, 'dsh-home')
     seedSessions(dshHome)
+    const surfaceCheck = isDsh03OrNewer(version) ? await seedDsh03SurfaceFixtures(dshHome) : undefined
     run(npm, ['init', '--yes'], root)
     const isolate = process.env.DSH_ROOT ? validateIsolateTree(process.env.DSH_ROOT, version, packageRoot) : { ok: false, reason: 'DSH_ROOT unset' }
     let reused = false
@@ -312,7 +428,7 @@ try {
     const config = run(process.execPath, [cli, '--profile', 'web', '--dump-config'], root, dshEnv)
     assert(config.includes("sessionRoot: !!js dshHomePath('sessions')"), `${version}: sessionRoot was not wired to the host DSH_HOME`)
     const verifySidebar = process.env.STRATAGATE_VERIFY_SIDEBAR === '1'
-    await smokeWeb(cli, root, dshEnv, version, verifySidebar ? { expected: true, write: false } : undefined)
+    await smokeWeb(cli, root, dshEnv, version, verifySidebar ? { expected: true, write: false } : undefined, surfaceCheck)
     if (verifySidebar) {
       await smokeWeb(cli, root, dshEnv, version, { expected: false, write: true })
       await smokeWeb(cli, root, dshEnv, version, { expected: true })

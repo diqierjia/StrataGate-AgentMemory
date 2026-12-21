@@ -81,7 +81,7 @@ import { EmbeddingBridge } from './embedding.js'
 import { EvidenceBatches, type BatchEvidence, type EvidenceTarget } from './retrieval/evidence-batches.js'
 import { renderBlocks, TurnFolder, type FoldedTurn } from './fold.js'
 import { dshMessageSource, dshReplaceSurfaceOp, isStrataGateMessageSource } from './dsh-compatibility.js'
-import { isMemoryUpdate, memoryUpdateOrigin } from './memory-prompt-updates.js'
+import { isMemoryUpdate } from './memory-prompt-updates.js'
 import { DshModelBridge } from './llm.js'
 import {
   DshMetadataStore,
@@ -353,12 +353,14 @@ export function feedbackDraftUrl(namespace: string, origin?: string): string {
   return origin ? new URL(route, origin).href : route
 }
 
+type SurfaceBlockedReason = 'capacity' | 'host-compacted' | 'protected-content' | 'history-missing'
+
 interface SurfaceSyncRequest {
   namespace: string
   blockId: string
   reason?: 'user-expansion'
   waitingFor?: 'session-unloaded' | 'compaction' | 'saving'
-  blocked?: { reason: 'capacity' | 'source-unavailable'; message: string; sessionId: string; capacityKey: string }
+  blocked?: { reason: SurfaceBlockedReason; message: string; sessionId: string; capacityKey: string }
   appliedSessionId?: string
 }
 
@@ -371,12 +373,17 @@ interface SurfaceRelief {
 
 type ExpandedSurfacePlan = { status: 'ready'; text: string; seqs: SessionSeq[]; relief: SurfaceRelief[]; nativeUnchanged?: boolean }
   | { status: 'pending'; reason: 'compaction' | 'session-unloaded'; message: string }
-  | { status: 'blocked'; reason: 'capacity' | 'source-unavailable'; message: string }
+  | { status: 'blocked'; reason: SurfaceBlockedReason; message: string }
 
 export interface BlockSurfaceSyncStatus {
   status: 'applied' | 'pending' | 'blocked'
-  reason?: 'session-unloaded' | 'compaction' | 'saving' | 'capacity' | 'source-unavailable'
+  reason?: 'session-unloaded' | 'compaction' | 'saving' | SurfaceBlockedReason
   message: string
+}
+
+export interface LiveBlockSurfaceState {
+  surfaceLevel?: BlockLevel
+  hostCompacted?: boolean
 }
 
 interface SurfaceMaintenance {
@@ -487,6 +494,20 @@ export class StrataGateRuntime {
     if (expectedNamespace !== undefined && this.namespaceFor(live) !== expectedNamespace) return undefined
     if (hostSession) this.knownSessions.set(sessionId, new WeakRef(hostSession))
     return live
+  }
+  private async ensureLiveSession(sessionId: string, expectedNamespace?: string): Promise<Session | undefined> {
+    const existing = this.resolveLiveSession(sessionId, expectedNamespace)
+    if (existing) return existing
+    if (!this.resumeLiveSession) return undefined
+    try {
+      const resumed = await this.resumeLiveSession(sessionId)
+      if (!resumed) return this.resolveLiveSession(sessionId, expectedNamespace)
+      if (expectedNamespace !== undefined && this.namespaceFor(resumed) !== expectedNamespace) return undefined
+      this.knownSessions.set(sessionId, new WeakRef(resumed))
+      return resumed
+    } catch {
+      return this.resolveLiveSession(sessionId, expectedNamespace)
+    }
   }
   buildDailyContext(session: Session): Promise<string> {
     if (!this.dailyNotesEnabled || this.isDreamingSession(session)) return Promise.resolve('')
@@ -703,6 +724,7 @@ export class StrataGateRuntime {
     private readonly feedbackOrigin: () => string | undefined = () => undefined,
     private readonly openPath: (path: string, signal: AbortSignal) => Promise<void> = openNativePath,
     private readonly findLiveSession: (sessionId: string) => Session | undefined = () => undefined,
+    private readonly resumeLiveSession?: (sessionId: string) => Promise<Session | undefined>,
   ) {
     this.dailyNotes = new DailyNotes(config.database, config.dailyNotesTimeZone, config.dailyNotesContextMaxChars, config.dailyNotesInjectionDays, config.dailyNotesScope)
     this.diagnostics = new DiagnosticsRecorder(config.database)
@@ -2320,11 +2342,26 @@ export class StrataGateRuntime {
     const node = current.get(block.id)
     const native = !node || node.kind === 'tail-marker'
     const endTurn = native ? dshTurnAtBlockEnd(session, block) : null
-    const seqs = !native ? [node!.seq] : endTurn === null ? null : sealedSurfaceSeqs(session, endTurn, block)
-    if (!seqs?.length || !safeBlockSurfaceRange(session, block, seqs)) return {
-      status: 'blocked', reason: 'source-unavailable',
-      message: '这段历史已被整理，或夹有需要保留的系统、工具或插件内容，无法在这里切换层级。可以让助手查找这段历史。',
+    const rangeResult = !native
+      ? (safeBlockSurfaceRange(session, block, [node!.seq])
+        ? { status: 'ok' as const, seqs: [node!.seq] }
+        : { status: 'protected-content' as const })
+      : inspectSealedSurfaceRange(session, endTurn, block)
+    if (rangeResult.status !== 'ok') {
+      if (rangeResult.status === 'host-compacted') return {
+        status: 'blocked', reason: 'host-compacted',
+        message: '这段对话已由 DeepSeek Harness 自动压缩，无法再切换层级。原文仍保存在记忆库中，可以让助手查找这段历史。',
+      }
+      if (rangeResult.status === 'protected-content') return {
+        status: 'blocked', reason: 'protected-content',
+        message: '这段对话中夹有需要保留的系统消息或跨块边界内容，暂无法在这里切换层级。可以让助手查找这段历史。',
+      }
+      return {
+        status: 'blocked', reason: 'history-missing',
+        message: '当前会话记录中未匹配到这段完整的原始轮次，暂时无法在这里切换层级。可以让助手查找这段历史。',
+      }
     }
+    const seqs = rangeResult.seqs
     if (native && context.level === 5) return { status: 'ready', text, seqs, relief: [], nativeUnchanged: true }
     const relief: SurfaceRelief[] = []
     const window = session.requestContext?.()?.contextWindow
@@ -2447,7 +2484,43 @@ export class StrataGateRuntime {
           : '已保存选择，打开这段对话后生效。' }
   }
 
-  adminSurfaceSyncFingerprint(namespace: string): string {
+  adminThreadBlockSurfaceStates(
+    namespace: string,
+    threadId: string,
+    blocks: readonly MemoryBlock[],
+  ): ReadonlyMap<string, LiveBlockSurfaceState> {
+    const states = new Map<string, LiveBlockSurfaceState>()
+    if (!threadId || blocks.length === 0) return states
+    const session = this.resolveLiveSession(threadId, namespace)
+    if (!session?.surface?.nodes) return states
+    const current = currentBlockSurfaceMessages(session)
+    const scan = scanSessionSurfaceHistory(session)
+    for (const block of blocks) {
+      const node = current.get(block.id)
+      if (node) {
+        if (node.kind === 'tail-marker') states.set(block.id, { surfaceLevel: 5, hostCompacted: false })
+        else if (node.level !== undefined) states.set(block.id, { surfaceLevel: node.level, hostCompacted: false })
+        continue
+      }
+      if (scan.compactedBlocks.has(block.id)) {
+        states.set(block.id, { hostCompacted: true })
+        continue
+      }
+      const span = resolveBlockTurnSpan(scan, block)
+      if (span && spanShadowedByCompaction(scan, span)) {
+        states.set(block.id, { hostCompacted: true })
+        continue
+      }
+      if (span) {
+        const range = inspectSealedSurfaceRangeFromScan(session, scan, block, span.lastTurn)
+        if (range.status === 'host-compacted') states.set(block.id, { hostCompacted: true })
+        else if (range.status === 'ok') states.set(block.id, { surfaceLevel: 5, hostCompacted: false })
+      }
+    }
+    return states
+  }
+
+  adminSurfaceSyncFingerprint(namespace: string, activeThreadId?: string): string {
     const items: Array<[string, BlockSurfaceSyncStatus]> = []
     for (const item of this.pendingSurfaceSync.values()) {
       if (item.namespace !== namespace || item.reason !== 'user-expansion') continue
@@ -2455,11 +2528,33 @@ export class StrataGateRuntime {
       if (status) items.push([item.blockId, status])
     }
     items.sort(([left], [right]) => left.localeCompare(right))
-    return JSON.stringify(items)
+    const liveSurface: Array<[string, number]> = []
+    const seen = new Set<string>()
+    const recordSession = (session: Session | undefined) => {
+      if (!session || this.namespaceFor(session) !== namespace) return
+      const id = String(session.id)
+      if (seen.has(id)) return
+      seen.add(id)
+      liveSurface.push([id, session.surface?.replaceGeneration ?? 0])
+    }
+    if (activeThreadId) recordSession(this.resolveLiveSession(activeThreadId, namespace))
+    for (const ref of this.knownSessions.values()) recordSession(ref.deref())
+    liveSurface.sort(([left], [right]) => left.localeCompare(right))
+    return JSON.stringify({ items, liveSurface })
   }
 
   private async commitSurfaceLevels(memory: StrataGate, levels: ReadonlyMap<string, BlockLevel>): Promise<void> {
-    if (levels.size > 0) await memory.setBlockSurfaceLevels([...levels].map(([id, level]) => ({ id, level })))
+    if (levels.size === 0) return
+    const entries = [...levels].map(([id, level]) => ({ id, level }))
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      try {
+        await memory.setBlockSurfaceLevels(entries)
+        return
+      } catch (error) {
+        if (!(error instanceof StorageConflictError) || attempt === 2) throw error
+        await memory.reloadFromStorage()
+      }
+    }
   }
 
   private async flushSurface(session: Session): Promise<void> {
@@ -4967,33 +5062,73 @@ export class StrataGateRuntime {
     if (!key) throw new TypeError('StrataGate admin namespace must not be empty')
     const update = this.settingsTail.catch(() => {}).then(async () => {
       await this.flush()
-      const { memory, owned } = await this.openAdminMemory(key)
+      let { memory, owned } = await this.openAdminMemory(key)
       try {
-        const block = memory.listBlocks().find((candidate) => candidate.id === id)
+        let block = memory.listBlocks().find((candidate) => candidate.id === id)
         if (!block) throw new Error(`Unknown block: ${id}`)
         if (!isBlockLayeredReady(block)) {
           throw Object.assign(new Error('这段对话的摘要尚未生成完成，暂时无法切换层级。'), { code: 'BLOCK_SELECTION_REJECTED' })
         }
-        if (memory.listSummaryJobs().some((job) => job.blockId === block.id && job.status === 'skipped')) {
+        if (memory.listSummaryJobs().some((job) => job.blockId === id && job.status === 'skipped')) {
           throw Object.assign(new Error('该记忆块未启用会话记忆压缩，无法切换对话层级。'), { code: 'BLOCK_SELECTION_REJECTED' })
         }
         if (!block.threadId) {
           throw Object.assign(new Error('无法确认这段历史所属的对话，暂时不能应用。可以让助手查找这段历史。'), { code: 'BLOCK_SELECTION_REJECTED' })
         }
-        const session = this.resolveLiveSession(block.threadId, key)
-        if (session) {
-          const skippedSummaries = new Set(memory.listSummaryJobs().filter((job) => job.status === 'skipped').map((job) => job.blockId))
-          const position = buildBlockTimeline(memory.listBlocks().filter((candidate) => !skippedSummaries.has(candidate.id))).get(id)!
-          const current = getBlockDecayView(block, position, memory.blockDecayLambda)
-          const level = normalizeBlockLevel(target, current.level)
-          const plan = this.expandedSurfacePlan(session, memory, block, {
-            id, threadId: block.threadId, turnRange: [block.startTurn, block.endTurn],
-            age: current.age, level, label: blockLevelLabel(level), content: renderBlock(block, level),
-          })
-          // A known impossible selection must not mutate the durable pointer.
-          if (plan.status === 'blocked') throw Object.assign(new Error(plan.message), { code: 'BLOCK_SELECTION_REJECTED' })
+        let session = this.resolveLiveSession(block.threadId, key)
+        if (!session && this.resumeLiveSession) {
+          // Release any temporary admin handle before resuming the live session so
+          // session/created -> space(session) owns the single shared StrataGate instance.
+          if (owned) {
+            await memory.close()
+            owned = false
+          }
+          session = await this.ensureLiveSession(block.threadId, key)
+          await this.flush()
+          if (session) {
+            memory = await this.space(session)
+          } else {
+            const reopened = await this.openAdminMemory(key)
+            memory = reopened.memory
+            owned = reopened.owned
+          }
+          block = memory.listBlocks().find((candidate) => candidate.id === id)
+          if (!block) throw new Error(`Unknown block: ${id}`)
+          if (!isBlockLayeredReady(block)) {
+            throw Object.assign(new Error('这段对话的摘要尚未生成完成，暂时无法切换层级。'), { code: 'BLOCK_SELECTION_REJECTED' })
+          }
+          if (memory.listSummaryJobs().some((job) => job.blockId === id && job.status === 'skipped')) {
+            throw Object.assign(new Error('该记忆块未启用会话记忆压缩，无法切换对话层级。'), { code: 'BLOCK_SELECTION_REJECTED' })
+          }
+          if (!block.threadId) {
+            throw Object.assign(new Error('无法确认这段历史所属的对话，暂时不能应用。可以让助手查找这段历史。'), { code: 'BLOCK_SELECTION_REJECTED' })
+          }
         }
-        const result = await memory.expandBlock(id, target, 'user')
+        let result: Awaited<ReturnType<StrataGate['expandBlock']>> | undefined
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+          const activeBlock = memory.listBlocks().find((candidate) => candidate.id === id)
+          if (!activeBlock) throw new Error(`Unknown block: ${id}`)
+          if (session) {
+            const skippedSummaries = new Set(memory.listSummaryJobs().filter((job) => job.status === 'skipped').map((job) => job.blockId))
+            const position = buildBlockTimeline(memory.listBlocks().filter((candidate) => !skippedSummaries.has(candidate.id))).get(id)!
+            const current = getBlockDecayView(activeBlock, position, memory.blockDecayLambda)
+            const level = normalizeBlockLevel(target, current.level)
+            const plan = this.expandedSurfacePlan(session, memory, activeBlock, {
+              id, threadId: activeBlock.threadId!, turnRange: [activeBlock.startTurn, activeBlock.endTurn],
+              age: current.age, level, label: blockLevelLabel(level), content: renderBlock(activeBlock, level),
+            })
+            // A known impossible selection must not mutate the durable pointer.
+            if (plan.status === 'blocked') throw Object.assign(new Error(plan.message), { code: 'BLOCK_SELECTION_REJECTED' })
+          }
+          try {
+            result = await memory.expandBlock(id, target, 'user')
+            break
+          } catch (error) {
+            if (!(error instanceof StorageConflictError) || attempt === 2) throw error
+            await memory.reloadFromStorage()
+          }
+        }
+        if (!result) throw new Error(`Failed to expand block: ${id}`)
         if (session) this.clearSurfaceFailure(session, memory)
         this.pendingSurfaceSync.delete(`${key}\u0000${id}`)
         this.queueSurfaceSync(key, id, 'user-expansion')
@@ -5635,12 +5770,8 @@ function dshTurnAtBlockEnd(session: Session, block: MemoryBlock): number | null 
   const sourceTurns = sourceTurnNumbersForBlock(block)
   if (sourceTurns.length > 0) return sourceTurns.at(-1) ?? null
   const blockEnd = Date.parse(block.createdAt)
-  const events = session.snapshotEvents()
-  for (let index = events.length - 1; index >= 0; index -= 1) {
-    const event = events[index]
-    if (event?.type === 'turn/end' && event.time === blockEnd) return event.data.turn
-  }
-  return null
+  const scan = scanSessionSurfaceHistory(session)
+  return scan.turnByEndTime.get(blockEnd) ?? null
 }
 
 interface SealedSurfaceRecovery {
@@ -5654,164 +5785,322 @@ function recoverableSealedSurfaceSources(
 ): SealedSurfaceRecovery {
   const result: SealedSurfaceRecovery = { sources: new Map(), retired: new Set() }
   if (blocks.length === 0 || !session.surface?.nodes) return result
-  const visible = new Set(session.surface.nodes)
+  const scan = scanSessionSurfaceHistory(session)
+  const visible = new Set<SessionSeq>(session.surface.nodes)
   for (const seq of session.surface.nodes) {
     const event = session.eventAt(seq)
-    if (event?.type === 'tool/result' && event.surfaceOp !== 'append') {
-      for (const source of event.sourceEventSeqs ?? []) visible.add(source)
+    if (event && event.surfaceOp !== undefined && event.surfaceOp !== 'append') {
+      for (const origin of surfaceEventOriginSeqs(session, event)) visible.add(origin)
     }
   }
-  const ends = new Map<number, number>()
   const visibleEnds = new Set<number>()
   const visibleTurns = new Set<number>()
-  const compactedBlocks = new Set<string>()
-  let open: { turn: number; visible: boolean } | undefined
-  for (const event of session.snapshotEvents()) {
-    const hostEvent = event as { type: string; data: { shadowedSeqs?: readonly SessionSeq[] } }
-    if (hostEvent.type === 'compaction/summary') {
-      for (const seq of hostEvent.data.shadowedSeqs ?? []) {
-        const checkpoint = blockSurfaceMessage(session.eventAt(seq))
-        if (checkpoint) compactedBlocks.add(checkpoint.id)
-      }
+  for (const turn of scan.turns) {
+    let hasVisible = false
+    for (const seq of visible) {
+      if (seq > turn.start && seq < turn.end) { hasVisible = true; break }
     }
-    if (event.type === 'turn/start') open = { turn: event.data.turn, visible: false }
-    else if (event.type === 'turn/end') {
-      if (open?.turn === event.data.turn) {
-        ends.set(event.time, event.data.turn)
-        if (open.visible) visibleEnds.add(event.time)
-        if (open.visible) visibleTurns.add(event.data.turn)
-      }
-      open = undefined
-    } else if (open && visible.has(event.seq)) open.visible = true
+    if (hasVisible) {
+      visibleEnds.add(turn.endTime)
+      visibleTurns.add(turn.turn)
+    }
   }
   for (const block of blocks) {
     // Checkpoint ownership is exact even when several turns share a timestamp.
-    if (compactedBlocks.has(block.id)) { result.retired.add(block.id); continue }
+    if (scan.compactedBlocks.has(block.id)) { result.retired.add(block.id); continue }
     const sourceTurns = sourceTurnNumbersForBlock(block)
     const endTime = Date.parse(block.createdAt)
-    const endTurn = sourceTurns.at(-1) ?? ends.get(endTime)
+    const endTurn = sourceTurns.at(-1) ?? scan.turnByEndTime.get(endTime)
     if (endTurn === undefined) continue
     if (sourceTurns.length > 0 ? !visibleTurns.has(endTurn) : !visibleEnds.has(endTime)) {
       result.retired.add(block.id)
       continue
     }
     // The full check also rejects partial compaction and mismatched turns.
-    const seqs = sealedSurfaceSeqs(session, endTurn, block)
-    if (seqs?.length) result.sources.set(block.id, { endTurn, seqs })
+    const inspected = inspectSealedSurfaceRangeFromScan(session, scan, block, endTurn)
+    if (inspected.status === 'ok') result.sources.set(block.id, { endTurn, seqs: inspected.seqs })
     else result.retired.add(block.id)
   }
   return result
 }
 
-function sealedSurfaceSeqs(session: Session, endTurn: number, block: MemoryBlock): SessionSeq[] | null {
-  const currentSurface = [...session.surface.nodes]
-  const completed: Array<{ turn: number; endTime: number; start: SessionSeq; end: SessionSeq; nodes: SessionSeq[] }> = []
-  let open: { turn: number; start: SessionSeq } | undefined
-  const events = session.snapshotEvents()
-  const sourceTurnNumbers = sourceTurnNumbersForBlock(block)
-  const sourceTurnSet = new Set(sourceTurnNumbers)
+interface CompletedTurnRecord {
+  turn: number
+  start: SessionSeq
+  end: SessionSeq
+  endTime: number
+  hasHumanMessage: boolean
+}
 
-  for (const event of events) {
-    if (event.type === 'turn/start') {
-      open = { turn: event.data.turn, start: event.seq }
-      continue
+interface SessionSurfaceScan {
+  turns: CompletedTurnRecord[]
+  turnByNumber: Map<number, CompletedTurnRecord>
+  turnByEndTime: Map<number, number>
+  turnsByEndTime: Map<number, CompletedTurnRecord[]>
+  compactedBlocks: Set<string>
+  compactionShadowedSeqs: SessionSeq[]
+  hasMemoryUpdateOnSurface: boolean
+}
+
+function scanSessionSurfaceHistory(session: Session): SessionSurfaceScan {
+  const turns: CompletedTurnRecord[] = []
+  const turnByNumber = new Map<number, CompletedTurnRecord>()
+  const turnByEndTime = new Map<number, number>()
+  const turnsByEndTime = new Map<number, CompletedTurnRecord[]>()
+  const compactedBlocks = new Set<string>()
+  const compactionShadowedSeqs: SessionSeq[] = []
+  let open: { turn: number; start: SessionSeq; hasHumanMessage: boolean } | undefined
+  const recordCompactedSeq = (seq: SessionSeq): void => {
+    compactionShadowedSeqs.push(seq)
+    const target = session.eventAt(seq)
+    const checkpoint = blockSurfaceMessage(target)
+    if (checkpoint) compactedBlocks.add(checkpoint.id)
+    if (target && target.surfaceOp !== undefined && target.surfaceOp !== 'append') {
+      for (const origin of surfaceEventOriginSeqs(session, target)) {
+        if (origin !== seq) compactionShadowedSeqs.push(origin)
+      }
     }
-    if (event.type !== 'turn/end' || !open || event.data.turn !== open.turn) continue
-    const turnEvents = events.slice(open.start + 1, event.seq)
-    const hasHumanMessage = turnEvents.some((candidate) =>
-      candidate.type === 'user/message' && candidate.data.source.kind === 'user')
-    if (hasHumanMessage && (sourceTurnSet.size > 0 ? sourceTurnSet.has(event.data.turn) : event.data.turn <= endTurn)) {
-      completed.push({
-        turn: event.data.turn,
-        endTime: event.time,
-        start: open.start,
-        end: event.seq,
-        nodes: currentSurface.filter((seq) => {
-          const current = session.eventAt(seq)
-          // The host assembles system/developer messages inside turns too.
-          // They are live instructions, never raw conversation owned by a Block.
-          if (!replaceableBlockEvent(current, block.id)) return false
-          if ((current?.type === 'assistant/message' || current?.type === 'tool/result')
-            && !surfaceEventBelongsToTurn(session, current, open!.turn)) return false
-          const originalSeq = current ? memoryUpdateOrigin(session, current) : seq
-          if (originalSeq > open!.start && originalSeq < event.seq) return true
-          return (current?.type === 'tool/result' || current?.type === 'assistant/message')
-            && surfaceEventBelongsToTurn(session, current, open!.turn)
-            && current.surfaceOp !== 'append'
-            && current.sourceEventSeqs?.some((source) => source > open!.start && source < event.seq)
-        }),
-      })
-    }
-    open = undefined
   }
+  for (const event of session.snapshotEvents()) {
+    const hostEvent = event as { type: string; data: { shadowedSeqs?: readonly SessionSeq[] } }
+    if (hostEvent.type === 'compaction/summary') {
+      for (const seq of hostEvent.data.shadowedSeqs ?? []) recordCompactedSeq(seq)
+    }
+    if (isHostCompactionCheckpoint(event)) {
+      for (const seq of event.sourceEventSeqs ?? []) recordCompactedSeq(seq)
+    }
+    if (event.type === 'turn/start') {
+      open = { turn: event.data.turn, start: event.seq, hasHumanMessage: false }
+    } else if (event.type === 'turn/end') {
+      if (open && open.turn === event.data.turn) {
+        const record: CompletedTurnRecord = {
+          turn: event.data.turn,
+          start: open.start,
+          end: event.seq,
+          endTime: event.time,
+          hasHumanMessage: open.hasHumanMessage,
+        }
+        turns.push(record)
+        turnByNumber.set(record.turn, record)
+        if (record.hasHumanMessage) {
+          turnByEndTime.set(record.endTime, record.turn)
+          const bucket = turnsByEndTime.get(record.endTime)
+          if (bucket) bucket.push(record)
+          else turnsByEndTime.set(record.endTime, [record])
+        }
+      }
+      open = undefined
+    } else if (open && event.type === 'user/message' && event.data.source.kind === 'user') {
+      open.hasHumanMessage = true
+    }
+  }
+  const hasMemoryUpdateOnSurface = Boolean(session.surface?.nodes.some((seq) => isMemoryUpdate(session.eventAt(seq))))
+  return { turns, turnByNumber, turnByEndTime, turnsByEndTime, compactedBlocks, compactionShadowedSeqs, hasMemoryUpdateOnSurface }
+}
 
+interface BlockTurnSpan {
+  firstTurn: number
+  lastTurn: number
+  start: SessionSeq
+  end: SessionSeq
+  sourceTurns: Set<number>
+  selected: CompletedTurnRecord[]
+}
+
+function resolveBlockTurnSpan(scan: SessionSurfaceScan, block: MemoryBlock, endTurn?: number | null): BlockTurnSpan | null {
   const turnCount = block.endTurn - block.startTurn + 1
-  const selected = sourceTurnNumbers.length === turnCount
-    ? sourceTurnNumbers.flatMap((turn) => completed.find((candidate) => candidate.turn === turn) ?? [])
-    : completed.slice(-turnCount)
-  if (selected.length !== turnCount
-    || selected.at(-1)?.turn !== (sourceTurnNumbers.at(-1) ?? endTurn)
-    || (sourceTurnNumbers.length !== turnCount
-      && selected.some((turn, index) => turn.endTime !== Date.parse(block.l5Raw.filter((message) => message.role === 'user')[index]!.createdAt)))) return null
-  const firstTurn = selected[0]!
-  const lastTurn = selected.at(-1)!
-  // A host checkpoint may consume only part of the block. Never turn a
-  // surviving fragment back into a complete old conversation.
-  if (events.some((event) => {
-    const hostEvent = event as { type: string; data: { shadowedSeqs?: readonly number[] } }
-    return hostEvent.type === 'compaction/summary'
-      && hostEvent.data.shadowedSeqs?.some((seq) => seq >= firstTurn.start && seq <= lastTurn.end)
-  })) return null
-  const emptyTurn = selected.find((turn) => turn.nodes.length === 0)
-  if (emptyTurn) return null
+  if (turnCount <= 0) return null
+  const sourceTurnNumbers = sourceTurnNumbersForBlock(block)
+  let selected: CompletedTurnRecord[]
+  if (sourceTurnNumbers.length === turnCount) {
+    selected = sourceTurnNumbers.flatMap((turn) => {
+      const candidate = scan.turnByNumber.get(turn)
+      return candidate && candidate.hasHumanMessage ? [candidate] : []
+    })
+    if (selected.length !== turnCount) return null
+  } else {
+    const userMessages = block.l5Raw.filter((message) => message.role === 'user')
+    const sourceTimes = userMessages.map((message) => Date.parse(message.createdAt))
+    const uniqueSourceTimes = new Set(sourceTimes)
+    // Legacy blocks without stable turn IDs identify turns by turn/end time.
+    // Refuse to guess when timestamps collide with another turn while a memory
+    // update can have been retired from a later turn.
+    if (scan.hasMemoryUpdateOnSurface) {
+      const matchingCount = [...uniqueSourceTimes].reduce((sum, time) => sum + (scan.turnsByEndTime.get(time)?.length ?? 0), 0)
+      if (matchingCount > uniqueSourceTimes.size) return null
+    }
+    const effectiveEndTurn = endTurn ?? scan.turnByEndTime.get(Date.parse(block.createdAt)) ?? null
+    if (effectiveEndTurn === null) return null
+    const humanTurns = scan.turns.filter((turn) => turn.hasHumanMessage && turn.turn <= effectiveEndTurn)
+    selected = humanTurns.slice(-turnCount)
+    if (selected.length !== turnCount || selected.at(-1)?.turn !== effectiveEndTurn) return null
+    if (userMessages.length === turnCount && selected.some((turn, index) => turn.endTime !== sourceTimes[index])) return null
+  }
+  const sourceTurns = new Set(selected.map((turn) => turn.turn))
+  const first = selected[0]!
+  const last = selected.at(-1)!
+  if (first.start > last.end) return null
+  // Never swallow a human turn that lies between the block's bounds without
+  // belonging to this block (non-human automatic turns inside the span are fine).
+  for (const turn of scan.turns) {
+    if (turn.start > first.start && turn.end < last.end && turn.hasHumanMessage && !sourceTurns.has(turn.turn)) {
+      return null
+    }
+  }
+  return { firstTurn: first.turn, lastTurn: last.turn, start: first.start, end: last.end, sourceTurns, selected }
+}
 
-  const start = selected[0]!.nodes[0]!
-  const end = selected.at(-1)!.nodes.at(-1)!
+function spanShadowedByCompaction(scan: SessionSurfaceScan, span: BlockTurnSpan): boolean {
+  return scan.compactionShadowedSeqs.some((seq) => seq >= span.start && seq <= span.end)
+}
+
+type SealedRangeInspection =
+  | { status: 'ok'; seqs: SessionSeq[] }
+  | { status: 'host-compacted' }
+  | { status: 'protected-content' }
+  | { status: 'history-missing' }
+
+function inspectSealedSurfaceRange(session: Session, endTurn: number | null, block: MemoryBlock): SealedRangeInspection {
+  if (!session.surface?.nodes) return { status: 'history-missing' }
+  const scan = scanSessionSurfaceHistory(session)
+  return inspectSealedSurfaceRangeFromScan(session, scan, block, endTurn)
+}
+
+function inspectSealedSurfaceRangeFromScan(
+  session: Session,
+  scan: SessionSurfaceScan,
+  block: MemoryBlock,
+  endTurn: number | null,
+): SealedRangeInspection {
+  if (scan.compactedBlocks.has(block.id)) return { status: 'host-compacted' }
+  const span = resolveBlockTurnSpan(scan, block, endTurn)
+  if (!span) return { status: 'history-missing' }
+  // A host checkpoint may consume all or part of the block. Never turn a
+  // surviving fragment back into a complete old conversation.
+  if (spanShadowedByCompaction(scan, span)) return { status: 'host-compacted' }
+
+  const currentSurface = [...session.surface.nodes]
+  const turnNodes = (turn: CompletedTurnRecord): SessionSeq[] => currentSurface.filter((seq) => {
+    const current = session.eventAt(seq)
+    if (!replaceableBlockEvent(current, block.id)) return false
+    if (current?.type === 'assistant/message' || current?.type === 'tool/result') {
+      if (!surfaceEventBelongsToTurn(session, current, turn.turn)) return false
+    }
+    const origins = current ? surfaceEventOriginSeqs(session, current) : [seq]
+    return origins.length > 0 && origins.every((origin) => origin > turn.start && origin < turn.end)
+  })
+  const firstNodes = turnNodes(span.selected[0]!)
+  const lastNodes = span.selected.length === 1 ? firstNodes : turnNodes(span.selected.at(-1)!)
+  // Preserve leading developer/message instructions before the first turn's
+  // conversation nodes, just as node 0 system/message stays outside the range.
+  const start = firstNodes.find((seq) => session.eventAt(seq)?.type !== 'developer/message')
+  const end = [...lastNodes].reverse().find((seq) => session.eventAt(seq)?.type !== 'developer/message')
+  if (start === undefined || end === undefined) return { status: 'history-missing' }
+  for (let index = 1; index < span.selected.length - 1; index += 1) {
+    if (turnNodes(span.selected[index]!).length === 0) return { status: 'history-missing' }
+  }
   const startIndex = currentSurface.indexOf(start)
   const endIndex = currentSurface.indexOf(end)
-  if (startIndex < 0 || endIndex < startIndex) return null
+  if (startIndex < 0 || endIndex < startIndex) return { status: 'history-missing' }
   const marker = blockSurfaceMessage(session.eventAt(currentSurface[endIndex + 1]!))
   const range = currentSurface.slice(startIndex, endIndex + 1 + (marker?.id === block.id && marker.kind === 'tail-marker' ? 1 : 0))
   // Excluding protected nodes from the candidate list is insufficient: a
   // native replacement shadows the WHOLE contiguous range between its ends.
-  return safeBlockSurfaceRange(session, block, range) ? range : null
+  return safeBlockSurfaceRangeWithScan(session, scan, block, range, span)
+    ? { status: 'ok', seqs: range }
+    : { status: 'protected-content' }
 }
 
-function isEphemeralHostContextEvent(event: SessionEvent | undefined): boolean {
-  if (event?.type !== 'user/message') return false
-  const kind: string = event.data.source.kind
-  return kind === 'runtime-context' || kind === 'time-context' || isMemoryUpdate(event)
+function sealedSurfaceSeqs(session: Session, endTurn: number, block: MemoryBlock): SessionSeq[] | null {
+  const result = inspectSealedSurfaceRange(session, endTurn, block)
+  return result.status === 'ok' ? result.seqs : null
 }
 
+function isHostCompactionCheckpoint(event: SessionEvent | undefined): boolean {
+  return event?.type === 'user/message' && event.data.source.kind === 'compact-checkpoint'
+}
+
+/**
+ * DSH surface contract: node 0 system/message (and any system/message), other
+ * StrataGate block checkpoints, and host compaction checkpoints cannot be
+ * shadowed by a Block replacement. All other completed-turn messages
+ * (assistant/tool/developer/user context/reminders/notices) follow DSH's own
+ * compaction semantics: stateful host plugins re-emit from session.surface.nodes.
+ */
 function replaceableBlockEvent(event: SessionEvent | undefined, blockId: string): boolean {
-  if (event?.type === 'assistant/message' || event?.type === 'tool/result') return true
-  return event?.type === 'user/message'
-    && (event.data.source.kind === 'user' || isEphemeralHostContextEvent(event) || blockSurfaceMessage(event)?.id === blockId)
+  if (!event || event.type === 'system/message') return false
+  if (event.type === 'assistant/message' || event.type === 'tool/result' || event.type === 'developer/message') return true
+  if (event.type !== 'user/message') return false
+  if (isHostCompactionCheckpoint(event)) return false
+  const checkpoint = blockSurfaceMessage(event)
+  if (checkpoint) return checkpoint.id === blockId
+  return true
 }
 
-function turnAtSurfaceSeq(session: Session, seq: SessionSeq): number | undefined {
-  let turn: number | undefined
-  for (const event of session.snapshotEvents()) {
-    if (event.seq >= seq) break
-    if (event.type === 'turn/start') turn = event.data.turn
-    else if (event.type === 'turn/end') turn = undefined
+function surfaceOpSourceSeqs(event: SessionEvent): SessionSeq[] {
+  if (event.sourceEventSeqs?.length) return [...event.sourceEventSeqs]
+  if (event.surfaceOp && typeof event.surfaceOp === 'object' && event.surfaceOp.op === 'replace') {
+    const op = event.surfaceOp as { startSeq?: SessionSeq; endSeq?: SessionSeq; start?: SessionSeq; end?: SessionSeq }
+    const start = op.startSeq ?? op.start
+    const end = op.endSeq ?? op.end
+    if (start !== undefined && end !== undefined) return start === end ? [start] : [start, end]
   }
-  return turn
+  return []
 }
 
-function sourceTurnsForBlock(session: Session, block: MemoryBlock): Set<number> {
-  const stableTurns = sourceTurnNumbersForBlock(block)
-  if (stableTurns.length > 0) return new Set(stableTurns)
-  const sourceTimes = new Set(block.l5Raw.filter((message) => message.role === 'user')
-    .map((message) => Date.parse(message.createdAt)))
-  const matching = session.snapshotEvents()
-    .filter((event): event is Extract<SessionEvent, { type: 'turn/end' }> => event.type === 'turn/end'
-      && sourceTimes.has(event.time))
-  // An update can be retired after its original turn. In that case a shared
-  // legacy timestamp cannot safely establish the range that owns it.
-  if (new Set(matching.map(event => event.time)).size !== matching.length
-    && session.surface.nodes.some(seq => isMemoryUpdate(session.eventAt(seq)))) return new Set()
-  return new Set(matching.map(event => event.data.turn))
+/** Resolve the leaf original event seqs represented by a surface node. */
+function surfaceEventOriginSeqs(session: Session, event: SessionEvent): SessionSeq[] {
+  if (event.surfaceOp === undefined || event.surfaceOp === 'append') return [event.seq]
+  const direct = surfaceOpSourceSeqs(event)
+  if (direct.length === 0) return [event.seq]
+  const origins: SessionSeq[] = []
+  const visited = new Set<SessionSeq>([event.seq])
+  const stack: SessionSeq[] = [...direct]
+  while (stack.length > 0) {
+    const seq = stack.pop()!
+    if (visited.has(seq)) continue
+    visited.add(seq)
+    const prior = session.eventAt(seq)
+    const nested = prior && prior.surfaceOp !== undefined && prior.surfaceOp !== 'append'
+      ? surfaceOpSourceSeqs(prior)
+      : []
+    if (!prior || nested.length === 0) {
+      origins.push(seq)
+      continue
+    }
+    for (const source of nested) {
+      if (!visited.has(source)) stack.push(source)
+    }
+  }
+  return origins.length > 0 ? origins : [event.seq]
+}
+
+function toolPairingBalanced(session: Session, seqs: readonly SessionSeq[]): boolean {
+  const inRange = new Set(seqs)
+  const rangeCallIds = new Set<string>()
+  const rangeResultIds = new Set<string>()
+  for (const seq of seqs) {
+    const event = session.eventAt(seq)
+    if (event?.type === 'assistant/message') {
+      for (const part of event.data.message.content) {
+        if (part.type === 'tool-call') rangeCallIds.add(String(part.id))
+      }
+    } else if (event?.type === 'tool/result') {
+      rangeResultIds.add(String(event.data.message.source.callId))
+    }
+  }
+  if (rangeCallIds.size === 0 && rangeResultIds.size === 0) return true
+  for (const seq of session.surface.nodes) {
+    if (inRange.has(seq)) continue
+    const event = session.eventAt(seq)
+    if (event?.type === 'tool/result' && rangeCallIds.has(String(event.data.message.source.callId))) return false
+    if (event?.type === 'assistant/message') {
+      for (const part of event.data.message.content) {
+        if (part.type === 'tool-call' && rangeResultIds.has(String(part.id))) return false
+      }
+    }
+  }
+  return true
 }
 
 function sourceTurnNumbersForBlock(block: MemoryBlock): number[] {
@@ -5831,7 +6120,7 @@ function surfaceEventTurns(
   event: Extract<SessionEvent, { type: 'assistant/message' | 'tool/result' }>,
 ): Set<number> {
   if (event.surfaceOp !== 'append' && event.sourceEventSeqs?.length) {
-    const sourceTurns = event.sourceEventSeqs.flatMap((source) => {
+    const sourceTurns = surfaceEventOriginSeqs(session, event).flatMap((source) => {
       const original = session.eventAt(source)
       return original?.type === 'assistant/message' || original?.type === 'tool/result'
         ? [original.data.turn] : []
@@ -5850,27 +6139,62 @@ function surfaceEventBelongsToTurn(
   return turns.size === 1 && turns.has(turn)
 }
 
-/** Shared write boundary for sealing, decay, user selection and capacity relief. */
-function safeBlockSurfaceRange(session: Session, block: MemoryBlock, seqs: readonly SessionSeq[]): boolean {
-  if (seqs.length === 0) return false
+function safeBlockSurfaceRangeWithScan(
+  session: Session,
+  scan: SessionSurfaceScan,
+  block: MemoryBlock,
+  seqs: readonly SessionSeq[],
+  resolvedSpan?: BlockTurnSpan | null,
+): boolean {
+  if (seqs.length === 0 || !session.surface?.nodes) return false
   const start = session.surface.nodes.indexOf(seqs[0]!)
   if (start < 0) return false
-  const sourceTurns = sourceTurnsForBlock(session, block)
+  if (seqs.some((seq, index) => session.surface.nodes[start + index] !== seq)) return false
+  // Replacing a single already-owned checkpoint never touches surrounding turns.
+  if (seqs.length === 1) {
+    const single = blockSurfaceMessage(session.eventAt(seqs[0]!))
+    if (single?.id === block.id && single.kind === 'checkpoint') return true
+  }
+  if (scan.compactedBlocks.has(block.id)) return false
+  const span = resolvedSpan !== undefined ? resolvedSpan : resolveBlockTurnSpan(scan, block)
+  if (!span || spanShadowedByCompaction(scan, span)) return false
+  if (!toolPairingBalanced(session, seqs)) return false
   return seqs.every((seq, index) => {
-    if (session.surface.nodes[start + index] !== seq) return false
     const event = session.eventAt(seq)
     if (!replaceableBlockEvent(event, block.id)) return false
     const checkpoint = blockSurfaceMessage(event)
-    if (checkpoint) return checkpoint.id === block.id
+    if (checkpoint) {
+      if (checkpoint.id !== block.id) return false
+      return checkpoint.kind === 'checkpoint' || index === seqs.length - 1
+    }
     if (event?.type === 'assistant/message' || event?.type === 'tool/result') {
       const eventTurns = surfaceEventTurns(session, event)
-      return eventTurns.size > 0 && [...eventTurns].every(turn => sourceTurns.has(turn))
+      if (eventTurns.size === 0) return false
+      return [...eventTurns].every((turn) => {
+        const record = scan.turnByNumber.get(turn)
+        return record !== undefined
+          && record.start >= span.start && record.end <= span.end
+          && (!record.hasHumanMessage || span.sourceTurns.has(turn))
+      })
     }
-    if (event?.type === 'user/message' && (event.data.source.kind === 'user' || isEphemeralHostContextEvent(event))) {
-      return sourceTurns.has(turnAtSurfaceSeq(session, memoryUpdateOrigin(session, event)) ?? -1)
+    if (event?.type === 'user/message' || event?.type === 'developer/message') {
+      const origins = surfaceEventOriginSeqs(session, event)
+      return origins.length > 0 && origins.every((origin) => origin > span.start && origin < span.end)
     }
     return false
   })
+}
+
+/** Shared write boundary for sealing, decay, user selection and capacity relief. */
+function safeBlockSurfaceRange(session: Session, block: MemoryBlock, seqs: readonly SessionSeq[]): boolean {
+  if (seqs.length === 0 || !session.surface?.nodes) return false
+  if (seqs.length === 1) {
+    const start = session.surface.nodes.indexOf(seqs[0]!)
+    if (start < 0) return false
+    const single = blockSurfaceMessage(session.eventAt(seqs[0]!))
+    if (single?.id === block.id && single.kind === 'checkpoint') return true
+  }
+  return safeBlockSurfaceRangeWithScan(session, scanSessionSurfaceHistory(session), block, seqs)
 }
 
 function appendBlockSurface(session: Session, block: MemoryBlock, text: string, seqs: SessionSeq[]): void {
@@ -6120,7 +6444,7 @@ function renderBlockTailMarker(block: MemoryBlock): string {
 
 function surfaceMessageTokens(message: NonNullable<ReturnType<Session['deriveEventMessage']>>): number {
   const source = message.source
-  if (message.role === 'user' && String(source.kind) === 'runtime-context' && 'sections' in source) {
+  if (message.role === 'user' && source && typeof source === 'object' && 'sections' in source) {
     return estimateTokens(JSON.stringify({ ...message, source: { ...source, sections: undefined } }))
   }
   return estimateTokens(JSON.stringify(message))

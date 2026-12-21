@@ -171,9 +171,29 @@ describe('explicit user Block selections', () => {
       const missing = Session.create(f.session.id)
       f.internals.knownSessions.set(String(f.session.id), new WeakRef(missing))
       const original = structuredClone(f.memory.listBlocks()[0])
-      await expect(f.plugin.adminExpandBlock(f.namespace, f.ids[0]!, 4)).rejects.toThrow('这段历史已被整理')
+      await expect(f.plugin.adminExpandBlock(f.namespace, f.ids[0]!, 4)).rejects.toThrow('未匹配到这段完整的原始轮次')
       expect(f.memory.listBlocks()[0]).toEqual(original)
       expect(missing.deriveMessages()).toHaveLength(0)
+    } finally { await f.dispose() }
+  })
+
+  it('rejects a host-compacted live source with a clear DSH compaction explanation before changing the pointer', async () => {
+    const f = await surfaceFixture(1)
+    try {
+      const nodes = [...f.session.surface.nodes]
+      const append = f.session.append.bind(f.session) as (...args: unknown[]) => unknown
+      append('compaction/summary', {
+        compactionId: 'host-compact-1', summary: [{ type: 'text', text: 'Host summary' }],
+        shadowedRange: { start: nodes[0], end: nodes.at(-1) }, shadowedSeqs: nodes,
+        shadowedTokenCount: 5_000, provider: 'test', model: 'test',
+      })
+      f.session.append('user/message', createUserMessage({
+        content: [{ type: 'text', text: 'Host summary' }],
+        source: { kind: 'compact-checkpoint' } as never,
+      }), { surfaceOp: { op: 'replace', startSeq: nodes[0]!, endSeq: nodes.at(-1)! }, sourceEventSeqs: nodes })
+      const original = structuredClone(f.memory.listBlocks()[0])
+      await expect(f.plugin.adminExpandBlock(f.namespace, f.ids[0]!, 3)).rejects.toThrow('已由 DeepSeek Harness 自动压缩')
+      expect(f.memory.listBlocks()[0]).toEqual(original)
     } finally { await f.dispose() }
   })
 
@@ -251,6 +271,64 @@ describe('explicit user Block selections', () => {
       restarted.onSessionCreated(f.session)
       await vi.waitFor(() => expect(f.level()).toBe(0))
       expect(restarted.adminBlockSurfaceSync(f.namespace, f.ids[0]!)).toBeUndefined()
+    } finally { await restarted?.close(); await f.dispose() }
+  })
+
+  it('resumes an unloaded session on demand during adminExpandBlock and falls back to pending if resume is unavailable', async () => {
+    const f = await surfaceFixture(1)
+    let restarted: ReturnType<typeof surfaceRuntime> | undefined
+    try {
+      await f.plugin.close()
+      let allowResume = true
+      const resumedIds: string[] = []
+      restarted = surfaceRuntime(
+        f.database,
+        async () => {},
+        () => {},
+        () => undefined,
+        async (id) => {
+          resumedIds.push(id)
+          return allowResume && String(f.session.id) === id ? f.session : undefined
+        },
+      )
+      const applied = await restarted.adminExpandBlock(f.namespace, f.ids[0]!, 2)
+      expect(resumedIds).toEqual([String(f.session.id)])
+      expect(applied).toMatchObject({ level: 2, surfaceLevel: 2, surfaceSync: { status: 'applied' } })
+      expect(f.level()).toBe(2)
+
+      // When host cannot resume (e.g. legacy host or locked session), fall back to pending without throwing.
+      allowResume = false
+      await restarted.onSessionDisposed(f.session)
+      const pending = await restarted.adminExpandBlock(f.namespace, f.ids[0]!, 0)
+      expect(pending).toMatchObject({ level: 0, surfaceLevel: 2, surfaceSync: { status: 'pending', reason: 'session-unloaded' } })
+    } finally { await restarted?.close(); await f.dispose() }
+  })
+
+  it('avoids storage revision conflicts when on-demand resume triggers session/created space hydration', async () => {
+    const f = await surfaceFixture(1)
+    let restarted: ReturnType<typeof surfaceRuntime> | undefined
+    try {
+      await f.plugin.close()
+      restarted = surfaceRuntime(
+        f.database,
+        async () => {},
+        () => {},
+        () => undefined,
+        async (id) => {
+          if (String(f.session.id) !== id) return undefined
+          // Real DSH resolveAgent emits session/created which hydrates this.spaces and can bump SQLite revision.
+          const storage = new (await import('@diqier/stratagate/sqlite')).SqliteStorage({ filename: f.database })
+          try {
+            const loaded = await storage.load(f.namespace)
+            await storage.save(f.namespace, loaded!.snapshot, loaded!.revision)
+          } finally { await storage.close() }
+          restarted!.onSessionCreated(f.session)
+          return f.session
+        },
+      )
+      const applied = await restarted.adminExpandBlock(f.namespace, f.ids[0]!, 1)
+      expect(applied).toMatchObject({ level: 1, surfaceLevel: 1, surfaceSync: { status: 'applied' } })
+      expect(f.level()).toBe(1)
     } finally { await restarted?.close(); await f.dispose() }
   })
 })

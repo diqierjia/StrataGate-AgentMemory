@@ -41,13 +41,14 @@
     }
 
     function BlockLayerPanel({ block, detail, loading, error, previewLevel, onPreview, expandingLevel, selectionBusy, onExpand, onRetry, sessionMemoryEnabled = true }) {
-      const applied = visibleBlockLevel(block)
-      const fallbackLevel = applied === null ? 0 : Math.min(5, Math.max(0, applied))
+      const hostCompacted = block.hostCompacted === true || block.surfaceSync?.reason === 'host-compacted'
+      const applied = hostCompacted ? null : visibleBlockLevel(block)
+      const fallbackLevel = applied === null ? (hostCompacted ? 3 : 0) : Math.min(5, Math.max(0, applied))
       const active = Number.isInteger(previewLevel) && previewLevel >= 0 && previewLevel <= 5 ? previewLevel : fallbackLevel
-      const pendingSelection = block.surfaceSync?.status === 'pending' || block.surfaceSync?.status === 'blocked'
+      const pendingSelection = !hostCompacted && (block.surfaceSync?.status === 'pending' || block.surfaceSync?.status === 'blocked')
       const busy = Boolean(selectionBusy || expandingLevel >= 0)
-      const changed = applied === null || active !== applied || pendingSelection
-      const showDelta = applied !== null && active !== applied
+      const changed = !hostCompacted && (applied === null || active !== applied || pendingSelection)
+      const showDelta = !hostCompacted && applied !== null && active !== applied
       const appliedTokens = applied === null ? null : layerTokenCount(block, detail, applied)
       const activeTokens = layerTokenCount(block, detail, active)
       const previewBody = loading && !detail
@@ -58,7 +59,7 @@
 
       return h('div', { className: 'sg-ss-inspector' },
         h('h3', null, block.title || (block.virtual ? '旧会话片段 #' : '记忆块 #') + block.sequence),
-        h('p', { className: 'sg-ss-meta' }, turnRangeText(block.turnRange)),
+        h('p', { className: 'sg-ss-meta' }, turnRangeText(block.turnRange) + (hostCompacted ? ' · 已由 DSH 自动压缩' : '')),
         h('div', { className: 'sg-ss-step-bars', role: 'group', 'aria-label': '详细程度刻度' },
           SHORT_TERM_LEVELS.map((item) => h('button', {
             key: item.id,
@@ -87,35 +88,46 @@
         h('div', { className: 'sg-ss-apply' },
           h('span', null, !sessionMemoryEnabled
             ? h('span', { className: 'sg-ss-disabled-note' }, '开启会话记忆后可应用到对话')
-            : showDelta ? h('span', { className: 'sg-ss-apply-delta' }, formatShortTokens(appliedTokens) + ' → ' + formatShortTokens(activeTokens)) : null),
+            : hostCompacted
+              ? h('span', { className: 'sg-ss-disabled-note' }, '原文仍保存在记忆库，可预览或让助手查找')
+              : showDelta ? h('span', { className: 'sg-ss-apply-delta' }, formatShortTokens(appliedTokens) + ' → ' + formatShortTokens(activeTokens)) : null),
           h('span', { className: 'sg-ss-apply-right' },
             showDelta ? h('button', { type: 'button', className: 'sg-ss-ghost', disabled: busy, onClick: () => onPreview?.(applied) }, '回到当前') : null,
             block.virtual
               ? h('button', { type: 'button', className: 'sg-ss-primary', disabled: true }, '只读片段')
               : !sessionMemoryEnabled
                 ? h('button', { type: 'button', className: 'sg-ss-primary', disabled: true }, '会话记忆已关闭')
-                : h('button', {
-                    type: 'button',
-                    className: 'sg-ss-primary',
-                    disabled: busy || !changed,
-                    onClick: () => void onExpand?.(active),
-                  }, expandingLevel >= 0 ? '正在应用…' : changed ? '改用「' + SHORT_TERM_LEVELS[active].name + '」' : '正在使用'))))
+                : hostCompacted
+                  ? h('button', { type: 'button', className: 'sg-ss-primary', disabled: true }, '已由 DSH 压缩')
+                  : h('button', {
+                      type: 'button',
+                      className: 'sg-ss-primary',
+                      disabled: busy || !changed,
+                      onClick: () => void onExpand?.(active),
+                    }, expandingLevel >= 0 ? '正在应用…' : changed ? '改用「' + SHORT_TERM_LEVELS[active].name + '」' : '正在使用'))))
     }
 
     function visibleBlockLevel(block) {
-      return block.surfaceLevelKnown === false || !Number.isInteger(block.currentLevel) ? null : block.currentLevel
+      return block.hostCompacted === true || block.surfaceLevelKnown === false || !Number.isInteger(block.currentLevel) ? null : block.currentLevel
     }
 
-    function BlockSelectionFeedback({ block, feedback, onRefresh }) {
+    function BlockSelectionFeedback({ block, feedback, onRefresh, onOpenConversation }) {
       const value = feedback || block.surfaceSync
       if (!value || value.status === 'applied' && !feedback) return null
+      if ((block.hostCompacted === true || value.reason === 'host-compacted') && !feedback) {
+        return h('div', { className: 'sg-selection-feedback', role: 'status' }, value.message)
+      }
       const visible = visibleBlockLevel(block)
-      const current = visible === null ? '助手可见的层级尚未确认。' : (value.uncertain ? '上次确认助手可见 L' : '助手当前可见 L') + visible + '。'
+      const current = block.hostCompacted === true || value.reason === 'host-compacted'
+        ? ''
+        : visible === null ? '助手可见的层级尚未确认。' : (value.uncertain ? '上次确认助手可见 L' : '助手当前可见 L') + visible + '。'
       const level = value.level ?? block.targetLevel
       const selected = Number.isInteger(level) ? 'L' + level : '所选内容'
       const message = value.status === 'applied' ? value.message
-        : (value.status === 'pending' ? '已选择 ' + selected + '。' : '暂时无法应用 ' + selected + '。') + value.message + ' ' + current
+        : ((value.status === 'pending' ? '已选择 ' + selected + '。' : '暂时无法应用 ' + selected + '。') + value.message + (current ? ' ' + current : ''))
+      const canOpen = value.status === 'pending' && value.reason === 'session-unloaded' && typeof onOpenConversation === 'function' && Boolean(block.threadId)
       return h('div', { className: 'sg-selection-feedback' + (value.status === 'blocked' ? ' error' : value.status === 'applied' ? ' applied' : ''), role: value.status === 'blocked' ? 'alert' : 'status' }, message,
+        canOpen ? h('button', { type: 'button', className: 'sg-quiet-button', onClick: () => void onOpenConversation(block.threadId) }, '打开这段对话 →') : null,
         value.uncertain && onRefresh ? h('button', { type: 'button', className: 'sg-quiet-button', onClick: onRefresh }, '刷新状态') : null)
     }
 
@@ -413,7 +425,7 @@
             : h('div', { className: 'sg-daily-state' }, h('span', { className: 'sg-daily-icon-wrap' }, h(DailyIcon, { name: 'notebook' })), h('h3', null, '还没有笔记'), h('p', null, 'Agent 推进工作时会自动记录。'))))
     }
 
-    function ShortTermPage({ blocks, blockPage, openBlock, conversations, activeThreadId, namespace, onConversationChange, refresh, blockTurnSize = 6, usePluginSettings, sessionMemoryEnabled: serverSessionMemoryEnabled }) {
+    function ShortTermPage({ blocks, blockPage, openBlock, conversations, activeThreadId, namespace, onConversationChange, onOpenConversation, refresh, blockTurnSize = 6, usePluginSettings, sessionMemoryEnabled: serverSessionMemoryEnabled }) {
       const pluginSettings = usePluginSettings ? usePluginSettings((state) => state) : null
       const liveSessionMemoryEnabled = pluginSettings?.value?.sessionMemoryEnabled
       const sessionMemoryEnabled = liveSessionMemoryEnabled !== undefined ? liveSessionMemoryEnabled !== false : serverSessionMemoryEnabled !== false
@@ -448,7 +460,7 @@
       }, [selectionFeedback])
 
       const selectedBlock = visible.find((block) => block.id === selectedId) || visible[visible.length - 1] || null
-      const levelOf = (block) => { const level = visibleBlockLevel(block); return level === null ? 0 : Math.min(5, Math.max(0, level)) }
+      const levelOf = (block) => { const level = visibleBlockLevel(block); return level === null ? (block?.hostCompacted ? 3 : 0) : Math.min(5, Math.max(0, level)) }
       const fetchDetail = (blockId) => {
         if (!blockId || !namespace) return
         setPreviewError(null)
@@ -521,30 +533,39 @@
       const openLeft = Math.max(0, openCapacity - openUsed)
       const latestSealedTurn = visible.reduce((max, block) => Math.max(max, Number(block.turnRange?.[1] || 0)), 0)
       const openFrom = Array.isArray(currentOpen.turnRange) && Number.isInteger(currentOpen.turnRange[0]) ? currentOpen.turnRange[0] : latestSealedTurn + 1
-      const totalTokens = visible.reduce((sum, block) => sum + (Number(layerTokenCount(block, details[block.id], levelOf(block))) || 0), 0)
+      const totalTokens = visible.reduce((sum, block) => sum + (block.hostCompacted ? 0 : (Number(layerTokenCount(block, details[block.id], levelOf(block))) || 0)), 0)
       const activePreview = selectedBlock
         ? (previewState.blockId === selectedBlock.id && previewState.level !== null ? previewState.level : levelOf(selectedBlock))
         : 0
       const showPagination = pagedBlocks.page.total > pagedBlocks.page.limit || pagedBlocks.page.offset > 0
+      const openTargetConversation = typeof onOpenConversation === 'function'
+        ? (sessionId) => {
+            if (!sessionId) return
+            void Promise.resolve(onOpenConversation(sessionId)).catch(() => {})
+          }
+        : null
       return h(React.Fragment, null,
         h('div', { className: 'sg-pg-head' },
           h('div', { className: 'sg-pg-title' }, h('i', { className: 'sg-sw water', 'aria-hidden': 'true' }), h('h2', null, '会话记忆')),
           !sessionMemoryEnabled ? h('span', { className: 'sg-pg-tag' }, '已关闭 · 由宿主原生管理上下文') : null,
-          conversations.length ? h('span', { className: 'sg-pg-end' }, h('label', { className: 'sg-conversation' }, h('span', null, '当前对话'), h('select', { value: activeThreadId || '', onChange: (event) => onConversationChange(event.target.value), 'aria-label': '当前对话' }, conversations.map((conversation) => h('option', { key: conversation.id, value: conversation.id }, conversation.label))))) : null),
+          conversations.length ? h('span', { className: 'sg-pg-end' },
+            h('label', { className: 'sg-conversation' }, h('span', null, '当前对话'), h('select', { value: activeThreadId || '', onChange: (event) => onConversationChange(event.target.value), 'aria-label': '当前对话' }, conversations.map((conversation) => h('option', { key: conversation.id, value: conversation.id }, conversation.label)))),
+            activeThreadId && openTargetConversation ? h('button', { type: 'button', className: 'sg-conversation-jump', onClick: () => openTargetConversation(activeThreadId), title: '直接跳转到当前选中的对话' }, '前往对话 →') : null) : null),
         !sessionMemoryEnabled ? h('div', { className: 'sg-daily-off', 'data-testid': 'stratagate-session-memory-off' }, h(DailyIcon, { name: 'pause' }), '会话记忆已关闭，不再压缩新对话，历史上下文交由宿主原生管理。下方保留已有记录。') : null,
         !sessionMemoryEnabled && visible.length === 0
           ? h(Empty, { title: '还没有会话记忆记录', copy: '当前已关闭会话记忆，新对话由宿主原生管理；长期记忆仍会每 ' + openCapacity + ' 轮自动提取。' })
           : h('section', { className: 'sg-block-list sg-ss-list', 'aria-label': 'Block 列表' },
           h('section', { className: 'sg-visually-hidden', 'aria-labelledby': 'sg-decay-title' },
             h('h2', { id: 'sg-decay-title' }, '块衰减总览'),
-            h('div', { className: 'sg-distribution', 'aria-label': 'Block 当前层级分布' }, visible.map((block) => h('span', { key: block.id, className: 'sg-level-chip', 'data-level': visibleBlockLevel(block) === null ? undefined : String(block.currentLevel), title: 'Block #' + block.sequence }, visibleBlockLevel(block) === null ? '尚未确认' : 'L' + block.currentLevel)), h('span', { className: 'sg-level-chip sg-open-chip' }, '开放块 · 未封存')),
+            h('div', { className: 'sg-distribution', 'aria-label': 'Block 当前层级分布' }, visible.map((block) => h('span', { key: block.id, className: 'sg-level-chip', 'data-level': visibleBlockLevel(block) === null ? undefined : String(block.currentLevel), title: 'Block #' + block.sequence }, block.hostCompacted ? '已压缩' : visibleBlockLevel(block) === null ? '尚未确认' : 'L' + block.currentLevel)), h('span', { className: 'sg-level-chip sg-open-chip' }, '开放块 · 未封存')),
             h('input', { className: 'sg-distribution-rail', type: 'range', min: '0', max: '0', step: '1', value: '0', disabled: true, readOnly: true, 'aria-label': 'Block 分布滑轨' })),
           h('div', { className: 'sg-ss' + (selectedBlock ? '' : ' single') },
             h('div', { className: 'sg-ss-col' },
               h('div', { className: 'sg-ss-main' },
                 visible.map((block) => {
+                  const hostCompacted = block.hostCompacted === true
                   const level = levelOf(block)
-                  const rowTokens = layerTokenCount(block, details[block.id], level)
+                  const rowTokens = hostCompacted ? null : layerTokenCount(block, details[block.id], level)
                   const isSelected = selectedBlock?.id === block.id
                   return h('div', { key: block.id, className: 'sg-block-unit' },
                     h('button', {
@@ -552,20 +573,20 @@
                       type: 'button',
                       'aria-current': isSelected ? 'true' : 'false',
                       style: {
-                        '--sh': (34 + level * 2) + 'px',
-                        '--tint': (7 + level * 3) + '%',
-                        '--spine': (0.32 + level * 0.13).toFixed(2),
+                        '--sh': (34 + (hostCompacted ? 0 : level) * 2) + 'px',
+                        '--tint': (7 + (hostCompacted ? 0 : level) * 3) + '%',
+                        '--spine': (0.32 + (hostCompacted ? 0 : level) * 0.13).toFixed(2),
                       },
-                      title: SHORT_TERM_LEVELS[level].name + '（L' + level + '）· 约 ' + formatShortTokens(rowTokens) + ' token',
-                      'aria-label': turnRangeText(block.turnRange) + '，' + (block.title || '记忆块 #' + block.sequence) + '，' + SHORT_TERM_LEVELS[level].name,
+                      title: hostCompacted ? '已由 DSH 自动压缩（原文仍可预览或查找）' : SHORT_TERM_LEVELS[level].name + '（L' + level + '）· 约 ' + formatShortTokens(rowTokens) + ' token',
+                      'aria-label': turnRangeText(block.turnRange) + '，' + (block.title || '记忆块 #' + block.sequence) + '，' + (hostCompacted ? '已由 DSH 自动压缩' : SHORT_TERM_LEVELS[level].name),
                       onClick: () => selectBlock(block),
                     },
                       h('span', { className: 'sg-ss-turns' }, turnRangeText(block.turnRange)),
                       h('span', { className: 'sg-ss-title' }, block.title || (block.virtual ? '旧会话片段 #' : '记忆块 #') + block.sequence),
                       h('span', { className: 'sg-ss-tail' },
-                        h('span', { className: 'sg-ss-meter', 'aria-hidden': 'true' }, [0, 1, 2, 3, 4, 5].map((index) => h('i', { key: index, className: index <= level ? 'on' : '' }))),
-                        h('span', { className: 'sg-ss-cost' }, formatShortTokens(rowTokens)))),
-                    !isSelected ? h(BlockSelectionFeedback, { block, feedback: selectionFeedback[block.id]?.scope === scope ? selectionFeedback[block.id] : null, onRefresh: () => refreshBlockStatus(block.id) }) : null,
+                        h('span', { className: 'sg-ss-meter', 'aria-hidden': 'true' }, [0, 1, 2, 3, 4, 5].map((index) => h('i', { key: index, className: !hostCompacted && index <= level ? 'on' : '' }))),
+                        h('span', { className: 'sg-ss-cost' }, hostCompacted ? '已压缩' : formatShortTokens(rowTokens)))),
+                    !isSelected && !hostCompacted ? h(BlockSelectionFeedback, { block, feedback: selectionFeedback[block.id]?.scope === scope ? selectionFeedback[block.id] : null, onRefresh: () => refreshBlockStatus(block.id), onOpenConversation: openTargetConversation }) : null,
                     summaryUnavailable(block) ? h(SummaryUnavailable, { key: namespace + ':' + block.id, namespace, block }) : null)
                 }),
                 sessionMemoryEnabled ? h('div', { className: 'sg-block-unit' }, h('div', { className: 'sg-ss-open' },
@@ -599,6 +620,7 @@
                 block: selectedBlock,
                 feedback: selectionFeedback[selectedBlock.id]?.scope === scope ? selectionFeedback[selectedBlock.id] : null,
                 onRefresh: () => refreshBlockStatus(selectedBlock.id),
+                onOpenConversation: openTargetConversation,
               })) : null)),
         showPagination ? h(Pagination, { page: pagedBlocks.page, loading: pagedBlocks.loading, error: pagedBlocks.error, onOffset: pagedBlocks.loadOffset }) : null)
     }
