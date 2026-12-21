@@ -1155,6 +1155,45 @@ describe('StrataGate admin routes', () => {
     expect(adoptionNodes).toEqual([expect.objectContaining({ turn: 8, adoptionCount: 2, label: '采纳 ×2' })])
   })
 
+  it('preserves trajectory JSON order when formation, adoption and current turn coincide at zero', async () => {
+    const initial = structuredClone(snapshot)
+    initial.currentTurn = 0
+    initial.events[0]!.formedTurn = 0
+    initial.events[0]!.weight.lastAdoptedTurn = 0
+    initial.usageReceipts[0]!.audit!.turn = 0
+    initial.usageReceipts.push({ ...initial.usageReceipts[0]!, id: 'unrelated', eventIds: ['evt_2'] })
+    const result = await request('/api/stratagate/memories?namespace=initial&kind=events', 'GET', {
+      adminSnapshot: async () => initial,
+    } as unknown as StrataGateRuntime)
+    const creation = { turn: 0, weight: 1, kind: 'creation', label: '形成' }
+    const adoption = { turn: 0, weight: 1, kind: 'adoption', adoptionCount: 1, label: '采纳' }
+    const current = { turn: 0, weight: 1, kind: 'current', label: '当前' }
+    expect(JSON.stringify(result.body.items[0].weightTrajectory)).toBe(JSON.stringify({
+      scale: 'conversation_turn',
+      formedTurn: 0,
+      trajectoryStartTurn: 0,
+      formationTurnSource: 'formedTurn',
+      currentTurn: 0,
+      currentWeight: 1,
+      effectiveAdoptions: 1,
+      floorWeight: 0,
+      criticality: 'routine',
+      latestAdoptionTurn: 0,
+      turnsSinceLatestAdoption: 0,
+      lastRetrievedAt: null,
+      recordedAdoptionTurns: [0],
+      historyComplete: true,
+      adoptionHistoryComplete: true,
+      adoptionHistory: [{
+        receiptId: 'dsh:s1:tool:c1', createdAt: '2026-08-18T00:01:00.000Z', sessionId: 's1',
+        turn: 0, relativeTurn: 0, evidenceRefs: ['event:evt_1'],
+      }],
+      segments: [{ certainty: 'known', points: [creation, adoption] }, { certainty: 'known', points: [current] }],
+      points: [creation, adoption, current],
+      note: '采纳轮次来自真实使用回执。',
+    }))
+  })
+
   it('falls back from formedTurn to source Block, earliest adoption, then current-only', async () => {
     const sourceFallback = structuredClone(snapshot)
     delete sourceFallback.events[0]!.formedTurn
@@ -1909,5 +1948,82 @@ describe('read-only daily-note admin routes', () => {
       await runtime.close()
       await rm(root, { recursive: true, force: true })
     }
+  })
+
+  it('enforces method checks before namespace checks and keeps write scope consistent during live scope switches', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'stratagate-daily-race-api-'))
+    const runtime = new StrataGateRuntime(
+      resolveConfig({
+        database: join(root, 'memory.db'),
+        dailyNotesScope: 'namespace',
+        dailyNotesTimeZone: 'Asia/Shanghai',
+      }),
+      { isReady: () => false, onAdaptersUpdated: () => () => {} } as unknown as DshModelBridge,
+    )
+    try {
+      expect((await request('/api/stratagate/daily/open-directory', 'GET', runtime)).status).toBe(405)
+      expect((await request('/api/stratagate/daily', 'DELETE', runtime)).status).toBe(405)
+
+      let status = 0
+      let raw = ''
+      const response: WebResponse = {
+        get statusCode() { return status },
+        set statusCode(value) { status = value },
+        setHeader() {},
+        end(text) { raw = text },
+      }
+      const streamReq = {
+        method: 'POST',
+        url: '/api/stratagate/daily?namespace=ns-race',
+        async *[Symbol.asyncIterator]() {
+          yield JSON.stringify({ date: '2026-10-28', title: 'Race', content: 'captured scope' })
+          runtime.applyLiveDailyNotes(true, 'Asia/Shanghai', 3, 'global')
+        },
+      }
+      await handleAdminRequest(runtime, streamReq, response)
+      expect(status).toBe(200)
+      expect(JSON.parse(raw)).toMatchObject({ scope: 'namespace', date: '2026-10-28' })
+
+      // Verify the note was written into the namespace-isolated store, not global.
+      expect((await request('/api/stratagate/daily', 'GET', runtime)).body).toMatchObject({ scope: 'global', dates: [] })
+      runtime.applyLiveDailyNotes(true, 'Asia/Shanghai', 3, 'namespace')
+      expect((await request('/api/stratagate/daily/note?namespace=ns-race&date=2026-10-28', 'GET', runtime)).body)
+        .toMatchObject({ scope: 'namespace', markdown: expect.stringContaining('captured scope') })
+    } finally {
+      await runtime.close()
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('rejects prototype route names and enforces unified JSON body parsing limits and non-object checks', async () => {
+    const stubRuntime = {
+      adminSnapshot: async () => snapshot,
+    } as unknown as StrataGateRuntime
+    expect((await request('/api/stratagate/toString', 'GET', stubRuntime)).status).toBe(404)
+    expect((await request('/api/stratagate/constructor', 'POST', stubRuntime)).status).toBe(405)
+    expect(await request('/api/stratagate/feedback', 'PUT', stubRuntime, 'null')).toMatchObject({
+      status: 400,
+      body: { error: 'feedback request requires a JSON body' },
+    })
+    expect(await request('/api/stratagate/import', 'POST', stubRuntime, '[]')).toMatchObject({
+      status: 400,
+      body: { error: '导入请求缺少 JSON body' },
+    })
+    let status = 0
+    let raw = ''
+    await handleAdminRequest(stubRuntime, {
+      method: 'POST',
+      url: '/api/stratagate/jobs/dismiss',
+      async *[Symbol.asyncIterator]() {
+        yield Buffer.alloc(65537, 0x61)
+      },
+    }, {
+      get statusCode() { return status },
+      set statusCode(value) { status = value },
+      setHeader() {},
+      end(text) { raw = text },
+    })
+    expect(status).toBe(413)
+    expect(JSON.parse(raw)).toEqual({ error: 'Job dismissal exceeds 64 KB' })
   })
 })
