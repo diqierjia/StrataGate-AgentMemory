@@ -66,6 +66,7 @@
     "test:browser": "node scripts/run-browser-tests.mjs",
     "test:e2e-real-memory": "node scripts/run-browser-tests.mjs real-memory",
     "test:e2e-dsh-agent": "node scripts/run-browser-tests.mjs dsh-agent",
+    "test:e2e-surface-real": "node scripts/test-surface-real-dsh-browser.mjs",
     "test:profile-browser": "node scripts/test-profile-browser.mjs",
     "test:core": "npm run test --workspace @diqier/stratagate",
     "test:workbuddy": "npm run test --workspace stratagate-workbuddy",

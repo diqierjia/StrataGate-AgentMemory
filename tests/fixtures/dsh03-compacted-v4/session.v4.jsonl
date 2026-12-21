@@ -1,0 +1,19 @@
+{"type":"session","version":4,"id":"fixture-dsh03-compacted","createdAt":1795400100000,"cwd":"C:\\redacted\\workspace","isSeeded":false,"delegationDepth":0}
+{"type":"turn/start","seq":0,"time":1795400100001,"data":{"turn":1}}
+{"type":"step/start","seq":1,"time":1795400100002,"data":{"turn":1,"step":1}}
+{"type":"system/message","seq":2,"time":1795400100003,"data":{"turn":1,"step":1,"message":{"role":"system","content":[{"type":"text","text":"Fixture system prompt for DSH 0.3 compacted verification."}],"source":{"kind":"system-prompt"},"id":"30000000-0000-4000-8000-000000000001"}},"surfaceOp":"append"}
+{"type":"user/message","seq":3,"time":1795400100004,"data":{"content":[{"type":"text","text":"Compacted turn 1 user prompt."}],"source":{"kind":"user"},"role":"user","id":"30000000-0000-4000-8000-000000000002"},"surfaceOp":"append"}
+{"type":"assistant/message","seq":4,"time":1795400100005,"data":{"turn":1,"step":1,"stream":[],"message":{"role":"assistant","content":[{"type":"text","text":"Compacted turn 1 assistant reply."}],"source":{"kind":"model","provider":"fixture","model":"fixture-model"},"id":"30000000-0000-4000-8000-000000000003"}},"surfaceOp":"append"}
+{"type":"step/end","seq":5,"time":1795400100006,"data":{"turn":1,"step":1}}
+{"type":"turn/end","seq":6,"time":1795400100020,"data":{"turn":1,"reason":{"kind":"completed"}}}
+{"type":"turn/start","seq":7,"time":1795400101001,"data":{"turn":2}}
+{"type":"step/start","seq":8,"time":1795400101002,"data":{"turn":2,"step":1}}
+{"type":"user/message","seq":9,"time":1795400101003,"data":{"content":[{"type":"text","text":"Compacted turn 2 user prompt."}],"source":{"kind":"user"},"role":"user","id":"30000000-0000-4000-8000-000000000004"},"surfaceOp":"append"}
+{"type":"assistant/message","seq":10,"time":1795400101004,"data":{"turn":2,"step":1,"stream":[],"message":{"role":"assistant","content":[{"type":"text","text":"Compacted turn 2 assistant reply."}],"source":{"kind":"model","provider":"fixture","model":"fixture-model"},"id":"30000000-0000-4000-8000-000000000005"}},"surfaceOp":"append"}
+{"type":"step/end","seq":11,"time":1795400101005,"data":{"turn":2,"step":1}}
+{"type":"turn/end","seq":12,"time":1795400101020,"data":{"turn":2,"reason":{"kind":"completed"}}}
+{"type":"compaction/start","seq":13,"time":1795400102001,"data":{"compactionId":"fixture-compact-1","turn":null}}
+{"type":"compaction/summary","seq":14,"time":1795400102002,"data":{"compactionId":"fixture-compact-1","summary":[{"type":"text","text":"Host compaction summary for turns 1-2."}],"llmStreamCall":true,"shadowedRange":{"start":3,"end":10},"shadowedSeqs":[3,4,9,10],"shadowedTokenCount":4096,"provider":"fixture","model":"fixture-model","maxTokens":8192,"usage":{"inputTokens":4096,"outputTokens":256,"totalTokens":4352}}}
+{"type":"user/message","seq":15,"time":1795400102003,"data":{"content":[{"type":"text","text":"This is an automatically generated checkpoint condensing an earlier span of the conversation."}],"source":{"kind":"compact-checkpoint","compactionId":"fixture-compact-1"},"role":"user","id":"30000000-0000-4000-8000-000000000006"},"sourceEventSeqs":[13,14,3,4,9,10],"surfaceOp":{"op":"replace","startSeq":3,"endSeq":10}}
+{"type":"compaction/end","seq":16,"time":1795400102004,"data":{"compactionId":"fixture-compact-1","turn":null}}
+{"type":"session/title","seq":17,"time":1795400102005,"data":{"title":"DSH 0.3 Compacted Fixture","messageSeqs":[],"source":{"kind":"user"}},"ignorable":true}
