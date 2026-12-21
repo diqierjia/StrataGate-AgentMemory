@@ -178,8 +178,8 @@ describe('safe native context replacement', () => {
     } finally { await f.dispose() }
   })
 
-  it.each(['system', 'developer', 'foreign', 'agent-instructions', 'skill-catalog'] as const)('keeps an entire raw range intact when %s content is interleaved', async middle => {
-    const f = await rawFixture({ middle, turns: 2 })
+  it('keeps an entire raw range intact when system content is interleaved', async () => {
+    const f = await rawFixture({ middle: 'system', turns: 2 })
     try {
       const before = structuredClone(f.session.deriveMessages())
       const seq = f.session.seq
@@ -188,9 +188,177 @@ describe('safe native context replacement', () => {
       expect(f.session.seq).toBe(seq)
       expect(f.session.deriveMessages()).toEqual(before)
       expect(f.internals.pendingSurfaceSync.size).toBe(0)
-      await expect(f.plugin.adminExpandBlock(f.namespace, f.block.id, 5)).rejects.toThrow('无法在这里切换层级')
+      await expect(f.plugin.adminExpandBlock(f.namespace, f.block.id, 3)).rejects.toThrow('系统消息')
       expect(f.memory.listBlocks()[0]!.lastLiftedBy).not.toBe('user')
       expect(f.memory.listBlocks()[0]!.l5Raw).toEqual(f.raw)
+    } finally { await f.dispose() }
+  })
+
+  it.each([
+    'developer', 'foreign', 'agent-instructions', 'skill-catalog',
+  ] as const)('switches a sealed raw range cleanly when %s content is interleaved', async middle => {
+    const f = await rawFixture({ leading: 'system', middle, turns: 2 })
+    try {
+      const originalSystem = structuredClone(f.session.deriveMessages()[0])
+      expect(await f.plugin.adminExpandBlock(f.namespace, f.block.id, 3)).toMatchObject({
+        level: 3, surfaceLevel: 3, surfaceSync: { status: 'applied' },
+      })
+      expect(f.session.deriveMessages()).toHaveLength(2)
+      expect(f.session.deriveMessages()[0]).toEqual(originalSystem)
+      expect(JSON.stringify(f.session.deriveMessages()[1])).toContain(`Block: ${f.block.id} |`)
+      expect(JSON.stringify(f.session.deriveMessages()[1])).toContain('Level: L3')
+      expect(await f.plugin.adminExpandBlock(f.namespace, f.block.id, 0)).toMatchObject({
+        level: 0, surfaceLevel: 0, surfaceSync: { status: 'applied' },
+      })
+      expect(await f.plugin.adminExpandBlock(f.namespace, f.block.id, 5)).toMatchObject({
+        level: 5, surfaceLevel: 5, surfaceSync: { status: 'applied' },
+      })
+      expect(f.memory.listBlocks()[0]!.l5Raw).toEqual(f.raw)
+    } finally { await f.dispose() }
+  })
+
+  it('switches a sealed range with DSH 0.3 reminders, plugin notices, in-place replace notices, and non-human automatic turns', async () => {
+    const f = await rawFixture({ leading: 'system', turns: 2 })
+    try {
+      // Simulate DSH 0.3 preset messages appended inside turns 1-2:
+      // latest-reminder (with sections), skill-catalog, ptc-mode, model-selection,
+      // retrieval-finalization instructions, and an in-place replaced context-workbench/notice.
+      const events = f.session.snapshotEvents()
+      const turn1User = events.find((e) => e.type === 'user/message' && e.data.source.kind === 'user')!
+      const turn1Assistant = events.find((e) => e.type === 'assistant/message')!
+      expect(turn1User).toBeDefined()
+      expect(turn1Assistant).toBeDefined()
+      // Create a fresh session with all DSH 0.3 interleaved events inside turns 1-2 plus a turn 3 replacement of a turn-1 notice.
+      const s = Session.create('dsh-03-events' as never)
+      const sys = s.append('system/message', { turn: 1, step: 1, message: createSystemMessage('System prompt') }, { surfaceOp: 'append' })
+      const devHeader = s.append('request/header', {
+        reason: 'initial',
+        header: { config: { provider: 'test', model: 'test' }, tools: [{ name: 'read', description: 'Read file', parameters: { type: 'object', properties: {} } }] },
+      })
+      const leadingDev = s.append('developer/message', {
+        turn: 1, step: 1, headerSeq: devHeader.seq,
+        message: createDeveloperMessage({ source: { kind: 'tool-registry' }, content: [{ type: 'tool-addition', toolName: 'read' }] }),
+      }, { surfaceOp: 'append' })
+      const memory = StrataGate.inMemory({
+        blockTurnSize: 2,
+        summarizer: async () => ({ l0Title: 'DSH 0.3 block', l0Tags: [], l1Summary: 'Summary', l2Keypoints: ['- point'], shouldExtract: false }),
+      })
+      let noticeSeq!: SessionSeq
+      for (const turn of [1, 2]) {
+        s.append('turn/start', { turn })
+        const user = `Turn ${turn} user request. `.repeat(60)
+        const assistant = `Turn ${turn} assistant reply. `.repeat(60)
+        s.append('user/message', createUserMessage({ content: [{ type: 'text', text: user }], source: { kind: 'user' } }), { surfaceOp: 'append' })
+        s.append('user/message', createUserMessage({
+          content: [{ type: 'text', text: '<system-reminder>latest reminder</system-reminder>' }],
+          source: { kind: 'latest-reminder', form: 'snapshot', sections: [{ name: 'time', text: 'now' }] } as never,
+        }), { surfaceOp: 'append' })
+        if (turn === 1) {
+          s.append('user/message', createUserMessage({ content: [{ type: 'text', text: 'skills' }], source: { kind: 'skill-catalog' } as never }), { surfaceOp: 'append' })
+          s.append('user/message', createUserMessage({ content: [{ type: 'text', text: 'ptc' }], source: { kind: 'ptc-mode' } as never }), { surfaceOp: 'append' })
+          s.append('user/message', createUserMessage({ content: [{ type: 'text', text: 'model' }], source: { kind: 'model-selection', form: 'notice' } as never }), { surfaceOp: 'append' })
+          s.append('user/message', createUserMessage({ content: [{ type: 'text', text: 'citation guide' }], source: { kind: 'plugin:stratagate-memory', form: 'instructions' } as never }), { surfaceOp: 'append' })
+          noticeSeq = s.append('user/message', createUserMessage({ content: [{ type: 'text', text: 'workbench notice v1' }], source: { kind: 'context-workbench', form: 'notice' } as never }), { surfaceOp: 'append' }).seq
+        }
+        s.append('assistant/message', { turn, step: 1, stream: [], message: createAssistantMessage({ content: [{ type: 'text', text: assistant }], source: { provider: 'test', model: 'test' } }) }, { surfaceOp: 'append' })
+        const end = s.append('turn/end', { turn, reason: { kind: 'completed' } })
+        await memory.appendTurn({
+          user, assistant, threadId: String(s.id), createdAt: new Date(end.time).toISOString(),
+          userMessageId: `dsh:${String(s.id)}:turn:${turn}:user`,
+        })
+        if (turn === 1) {
+          // Non-human automatic turn between turn 1 and turn 2 (e.g. subagent notification).
+          s.append('turn/start', { turn: 100 })
+          s.append('user/message', createUserMessage({ content: [{ type: 'text', text: 'Subagent settled' }], source: { kind: 'subagent-settled' } as never }), { surfaceOp: 'append' })
+          s.append('assistant/message', { turn: 100, step: 1, stream: [], message: createAssistantMessage({ content: [{ type: 'text', text: 'Acknowledged' }], source: { provider: 'test', model: 'test' } }) }, { surfaceOp: 'append' })
+          s.append('turn/end', { turn: 100, reason: { kind: 'completed' } })
+        }
+      }
+      // Turn 3 replaces turn 1's context-workbench notice in-place on the surface.
+      s.append('turn/start', { turn: 3 })
+      const turn3User = s.append('user/message', createUserMessage({ content: [{ type: 'text', text: 'Current turn 3' }], source: { kind: 'user' } }), { surfaceOp: 'append' })
+      s.append('user/message', createUserMessage({ content: [{ type: 'text', text: 'workbench notice v2' }], source: { kind: 'context-workbench', form: 'notice' } as never }), {
+        surfaceOp: { op: 'replace', startSeq: noticeSeq, endSeq: noticeSeq }, sourceEventSeqs: [noticeSeq],
+      })
+      s.append('turn/end', { turn: 3, reason: { kind: 'completed' } })
+
+      const ns = f.plugin.namespaceFor(s)
+      f.internals.spaces.set(ns, Promise.resolve(memory))
+      f.internals.knownSessions.set(String(s.id), new WeakRef(s))
+      const block = memory.listBlocks()[0]!
+      const switched = await f.plugin.adminExpandBlock(ns, block.id, 3)
+      expect(switched).toMatchObject({ level: 3, surfaceLevel: 3, surfaceSync: { status: 'applied' } })
+      // Leading system, leading developer, and turn 3 must remain intact.
+      expect(s.surface.nodes).toContain(sys.seq)
+      expect(s.surface.nodes).toContain(leadingDev.seq)
+      expect(s.surface.nodes).toContain(turn3User.seq)
+      const rendered = JSON.stringify(s.deriveMessages())
+      expect(rendered).toContain('Level: L3')
+      expect(rendered).toContain('Current turn 3')
+      expect(rendered).not.toContain('workbench notice v2')
+    } finally { await f.dispose() }
+  })
+
+  it('rejects switching when tool-call/tool-result pairing crosses the block boundary or host compacted via compact-checkpoint', async () => {
+    const f = await rawFixture({ turns: 1 })
+    try {
+      // Case 1: orphan tool-call in block whose tool-result is in turn 2 outside the block.
+      const s1 = Session.create('split-tool-call' as never)
+      const memory1 = StrataGate.inMemory({
+        blockTurnSize: 1,
+        summarizer: async () => ({ l0Title: 'Split tool', l0Tags: [], l1Summary: 'Summary', l2Keypoints: [], shouldExtract: false }),
+      })
+      s1.append('turn/start', { turn: 1 })
+      s1.append('user/message', createUserMessage({ content: [{ type: 'text', text: 'Run tool' }], source: { kind: 'user' } }), { surfaceOp: 'append' })
+      s1.append('assistant/message', { turn: 1, step: 1, stream: [], message: createAssistantMessage({
+        content: [{ type: 'tool-call', id: 'cross-1' as never, name: 'inspect', arguments: '{}' }], source: { provider: 'test', model: 'test' },
+      }) }, { surfaceOp: 'append' })
+      const end1 = s1.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+      await memory1.appendTurn({
+        user: 'Run tool', assistant: 'Called tool', threadId: String(s1.id), createdAt: new Date(end1.time).toISOString(),
+        userMessageId: `dsh:${String(s1.id)}:turn:1:user`,
+      })
+      s1.append('turn/start', { turn: 2 })
+      s1.append('tool/result', { turn: 2, step: 1, message: createToolResultMessage({ callId: 'cross-1' as never, content: [{ type: 'text', text: 'Late result' }], isError: false }) }, { surfaceOp: 'append' })
+      s1.append('turn/end', { turn: 2, reason: { kind: 'completed' } })
+      const ns1 = f.plugin.namespaceFor(s1)
+      f.internals.spaces.set(ns1, Promise.resolve(memory1))
+      f.internals.knownSessions.set(String(s1.id), new WeakRef(s1))
+      await expect(f.plugin.adminExpandBlock(ns1, memory1.listBlocks()[0]!.id, 0)).rejects.toThrow('跨块边界')
+
+      // Case 2: host compact-checkpoint shadows the block (DSH 0.3 style).
+      const nodes = [...f.session.surface.nodes]
+      f.session.append('user/message', createUserMessage({
+        content: [{ type: 'text', text: 'Host compact checkpoint' }],
+        source: { kind: 'compact-checkpoint' } as never,
+      }), { surfaceOp: { op: 'replace', startSeq: nodes[0]!, endSeq: nodes.at(-1)! }, sourceEventSeqs: nodes })
+      await expect(f.plugin.adminExpandBlock(f.namespace, f.block.id, 3)).rejects.toThrow('已由 DeepSeek Harness 自动压缩')
+      const liveStates = f.plugin.adminThreadBlockSurfaceStates(f.namespace, String(f.session.id), [f.block])
+      expect(liveStates.get(f.block.id)).toEqual({ hostCompacted: true })
+    } finally { await f.dispose() }
+  })
+
+  it('does not double-count sections on latest-reminder messages during capacity estimation', async () => {
+    const f = await rawFixture({ turns: 1 })
+    try {
+      const payload = '事'.repeat(2400)
+      f.session.append('turn/start', { turn: 2 })
+      f.session.append('user/message', createUserMessage({
+        content: [{ type: 'text', text: payload }],
+        source: { kind: 'latest-reminder', form: 'snapshot', sections: [{ name: 'reminder', text: payload }] } as never,
+      }), { surfaceOp: 'append' })
+      f.session.append('turn/end', { turn: 2, reason: { kind: 'completed' } })
+      // Window large enough when latest-reminder is counted once, but too small if sections were double-counted.
+      const singleCountTokens = estimateTokens(JSON.stringify(createUserMessage({
+        content: [{ type: 'text', text: payload }], source: { kind: 'latest-reminder', form: 'snapshot' } as never,
+      })))
+      const rawBlockTokens = estimateTokens(JSON.stringify(createUserMessage({
+        content: [{ type: 'text', text: renderBlock(f.block, 5) }], source: dshMessageSource(),
+      })))
+      const tightWindow = singleCountTokens + rawBlockTokens + 400
+      f.session.append('request/context', { provider: 'test', model: 'test', contextWindow: tightWindow })
+      expect(await f.plugin.adminExpandBlock(f.namespace, f.block.id, 0)).toMatchObject({ surfaceSync: { status: 'applied' } })
+      expect(await f.plugin.adminExpandBlock(f.namespace, f.block.id, 5)).toMatchObject({ surfaceSync: { status: 'applied' } })
     } finally { await f.dispose() }
   })
 

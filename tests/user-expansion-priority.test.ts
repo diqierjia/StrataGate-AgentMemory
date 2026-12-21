@@ -171,9 +171,29 @@ describe('explicit user Block selections', () => {
       const missing = Session.create(f.session.id)
       f.internals.knownSessions.set(String(f.session.id), new WeakRef(missing))
       const original = structuredClone(f.memory.listBlocks()[0])
-      await expect(f.plugin.adminExpandBlock(f.namespace, f.ids[0]!, 4)).rejects.toThrow('这段历史已被整理')
+      await expect(f.plugin.adminExpandBlock(f.namespace, f.ids[0]!, 4)).rejects.toThrow('未匹配到这段完整的原始轮次')
       expect(f.memory.listBlocks()[0]).toEqual(original)
       expect(missing.deriveMessages()).toHaveLength(0)
+    } finally { await f.dispose() }
+  })
+
+  it('rejects a host-compacted live source with a clear DSH compaction explanation before changing the pointer', async () => {
+    const f = await surfaceFixture(1)
+    try {
+      const nodes = [...f.session.surface.nodes]
+      const append = f.session.append.bind(f.session) as (...args: unknown[]) => unknown
+      append('compaction/summary', {
+        compactionId: 'host-compact-1', summary: [{ type: 'text', text: 'Host summary' }],
+        shadowedRange: { start: nodes[0], end: nodes.at(-1) }, shadowedSeqs: nodes,
+        shadowedTokenCount: 5_000, provider: 'test', model: 'test',
+      })
+      f.session.append('user/message', createUserMessage({
+        content: [{ type: 'text', text: 'Host summary' }],
+        source: { kind: 'compact-checkpoint' } as never,
+      }), { surfaceOp: { op: 'replace', startSeq: nodes[0]!, endSeq: nodes.at(-1)! }, sourceEventSeqs: nodes })
+      const original = structuredClone(f.memory.listBlocks()[0])
+      await expect(f.plugin.adminExpandBlock(f.namespace, f.ids[0]!, 3)).rejects.toThrow('已由 DeepSeek Harness 自动压缩')
+      expect(f.memory.listBlocks()[0]).toEqual(original)
     } finally { await f.dispose() }
   })
 

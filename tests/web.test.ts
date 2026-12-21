@@ -1664,6 +1664,23 @@ describe('StrataGate admin routes', () => {
     expect(result.body.items[0]).toMatchObject({ surfaceLevelKnown: false, surfaceSync: { status: 'pending' } })
   })
 
+  it('marks blocks compacted by DSH as hostCompacted instead of reporting stale surfaceCurrentLevel', async () => {
+    const state = structuredClone(snapshot)
+    Object.assign(state.blocks[0]!, { threadId: 's1', surfaceCurrentLevel: 5, pointerCurrentLevel: 5 })
+    state.blocks[0]!.l5Raw[0]!.threadId = 's1'
+    const target = {
+      ...runtime,
+      adminSnapshot: async () => state,
+      adminThreadBlockSurfaceStates: () => new Map([['blk_1', { hostCompacted: true }]]),
+    } as unknown as StrataGateRuntime
+    const result = await request('/api/stratagate/memories?namespace=dsh%3Aproject%3Atest&kind=blocks&threadId=s1', 'GET', target)
+    expect(result.body.items[0]).toMatchObject({
+      hostCompacted: true,
+      surfaceLevelKnown: false,
+      surfaceSync: { status: 'blocked', reason: 'host-compacted', message: expect.stringContaining('DeepSeek Harness 自动压缩') },
+    })
+  })
+
   it('links answer audit records to events and original messages', async () => {
     const result = await request('/api/stratagate/audit?namespace=dsh%3Aproject%3Atest')
     expect(result.body.items[0]).toMatchObject({

@@ -17,6 +17,7 @@ import {
   staleFailedJobs,
   type ElementCard,
   type EventCard,
+  type MemoryBlock,
   type AdminReadModel,
   type AdminReadEntry,
   type UsageReceipt,
@@ -551,6 +552,9 @@ async function memories(runtime: StrataGateRuntime, url: URL): Promise<unknown> 
     const pageIds = blockPage ? new Set(blockPage.blockIds) : null
     const pageBlocks = query ? scopedBlocks : pageIds
       ? scopedBlocks.filter(block => pageIds.has(block.id)) : scopedBlocks.slice(offset, offset + limit)
+    const liveSurfaceStates = activeThreadId && runtime.adminThreadBlockSurfaceStates
+      ? runtime.adminThreadBlockSurfaceStates(namespace, activeThreadId, pageBlocks.filter((block) => !block.virtual).map((block) => block.source))
+      : new Map()
     values = pageBlocks.map((block) => {
       const source = block.source
       const layers = virtualBlockLayers(block)
@@ -588,9 +592,24 @@ async function memories(runtime: StrataGateRuntime, url: URL): Promise<unknown> 
           ? Math.min(source.pointerAnchorBlockPosition, blockPosition)
           : source.pointerAnchorBlockPosition,
       }, position, snapshot.blockDecayLambda)
-      const currentLevel = source.surfaceCurrentLevel ?? targetLevel
+      const liveSurface = !block.virtual ? liveSurfaceStates.get(source.id) : undefined
+      const hostCompacted = liveSurface?.hostCompacted === true
+      const effectiveSurfaceLevel = hostCompacted ? undefined : liveSurface?.surfaceLevel ?? source.surfaceCurrentLevel
+      const currentLevel = effectiveSurfaceLevel ?? targetLevel
       const currentMetrics = layerTokens.find(({ level }) => level === currentLevel)
       const l5Tokens = layerTokens.find(({ level }) => level === 5)?.tokens ?? 0
+      const pendingSync = runtime.adminBlockSurfaceSync?.(namespace, source.id)
+      const surfaceSync = hostCompacted
+        ? pendingSync ?? {
+            status: 'blocked' as const,
+            reason: 'host-compacted' as const,
+            message: '这段对话已由 DeepSeek Harness 自动压缩，无法再切换层级。原文仍保存在记忆库中，可以让助手查找这段历史。',
+          }
+        : source.lastLiftedBy === 'user'
+          ? pendingSync ?? (effectiveSurfaceLevel === undefined || currentLevel !== targetLevel && targetLevel === source.pointerAnchorLevel
+            ? { status: 'pending' as const, reason: 'session-unloaded' as const, message: '已保存选择，打开这段对话后生效。' }
+            : { status: 'applied' as const, message: '已应用，供助手后续回复参考。' })
+          : null
       return {
         id: block.id,
         sourceBlockId: source.id,
@@ -605,7 +624,8 @@ async function memories(runtime: StrataGateRuntime, url: URL): Promise<unknown> 
         summary: source.l1Summary,
         keypoints: source.l2Keypoints,
         currentLevel,
-        surfaceLevelKnown: source.surfaceCurrentLevel !== undefined,
+        surfaceLevelKnown: !hostCompacted && effectiveSurfaceLevel !== undefined,
+        hostCompacted,
         targetLevel,
         currentTokens: currentMetrics?.tokens ?? 0,
         l5Tokens,
@@ -613,11 +633,7 @@ async function memories(runtime: StrataGateRuntime, url: URL): Promise<unknown> 
         layerTokens,
         distanceFromLatest: age,
         expansionSource: source.lastLiftedAt ? source.lastLiftedBy ?? 'legacy' : null,
-        surfaceSync: source.lastLiftedBy === 'user'
-          ? runtime.adminBlockSurfaceSync?.(namespace, source.id) ?? (source.surfaceCurrentLevel === undefined || currentLevel !== targetLevel && targetLevel === source.pointerAnchorLevel
-            ? { status: 'pending', reason: 'session-unloaded', message: '已保存选择，打开这段对话后生效。' }
-            : { status: 'applied', message: '已应用，供助手后续回复参考。' })
-          : null,
+        surfaceSync,
         lastLiftedAt: source.lastLiftedAt,
         sourceMessages: block.messages.length,
         createdAt: source.createdAt,
@@ -946,7 +962,7 @@ async function dashboard(runtime: StrataGateRuntime, url: URL, ifNoneMatch: stri
     const revisionKey = entries.map(({ namespace, revision }) => `${namespace}:${revision}`).join('|')
     const duplicateKey = JSON.stringify([
       entries.map(({ namespace }) => runtime.adminDuplicateRepairStatus?.(namespace) ?? null),
-      entries.map(({ namespace }) => runtime.adminSurfaceSyncFingerprint?.(namespace) ?? ''),
+      entries.map(({ namespace }) => runtime.adminSurfaceSyncFingerprint?.(namespace, threadId || undefined) ?? ''),
       runtime.adminGraphSettings?.(), sessionMemoryEnabled, dailyNotesScope, defaultSearchScope,
     ])
     return `"${createHash('sha256').update(`${STRATAGATE_DSH_VERSION}\0${TOPIC_DIRECTORY_VIEW_VERSION}\0${revisionKey}\0${selectedNamespace}\0${threadId}\0${agentMemoryWeight}\0${duplicateKey}\0${queryKey}`).digest('base64url').slice(0, 24)}"`
@@ -974,6 +990,9 @@ async function dashboard(runtime: StrataGateRuntime, url: URL, ifNoneMatch: stri
     adminAgentMemoryRetrievalWeight: () => agentMemoryWeight,
     adminBlockSurfaceSync: runtime.adminBlockSurfaceSync
       ? (namespace: string, blockId: string) => runtime.adminBlockSurfaceSync(namespace, blockId)
+      : undefined,
+    adminThreadBlockSurfaceStates: runtime.adminThreadBlockSurfaceStates
+      ? (namespace: string, activeThread: string, blocks: readonly MemoryBlock[]) => runtime.adminThreadBlockSurfaceStates(namespace, activeThread, blocks)
       : undefined,
     sessionMemoryEnabled,
   } as unknown as StrataGateRuntime
