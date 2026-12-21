@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.31
+
+- 优化长周期大数据量场景下的向量存储与检索性能：`event_vectors` 增量新增 4 字节小端 `Float32Array` `vector_blob` 列与 `(namespace, model)` 索引，新写入直接落二进制 BLOB，旧库只读零改动、可写加载时按批无损惰性迁移；按 `(namespace, model)` 维护有界 LRU `Float32Array` + 预计算 L2 范数缓存并通过 `PRAGMA data_version` 跨连接自动失效（Ref #265，感谢 @yanjingzhaisun）。
+- 增强 Embedding 向量回填自适应能力与可观测性：新增可选配置 `embeddingBatchSize`（`1..256`），遇到 HTTP `400/413` 批上限拒绝时自动二分降批并按 `(url, model)` 记住可用上限、保留已成功分片；连续失败触发指数退避、记录 `embedding` 阶段诊断与节流告警，避免小批上限服务静默失败导致 0 向量覆盖（Ref #265）。
+- 拆分 `memory_topic_state` 单行膨胀状态并优化写入热路径：增量拆出 `memory_topics`、`memory_topic_jobs`、`memory_topic_versions` 三张 `STRICT` 表按差量落盘、租约续期改单行更新，旧库首次写入自动无损迁移；终态 Dreaming 运行记录自动裁剪过程 map，检索更新 `lastRetrievedAt` 走轻路径提交并消除 `memoryTopicState` 重复深拷贝（Ref #265, #111）。
+
 ## 0.4.30
 
 - 修复 `scripts/worktree-slots.mjs` 的 `release` 命令在 Windows 上未先拆除工作树 `node_modules` 等外部 NTFS junction 导致紧接着运行 `git worktree remove --force` 误清空主目录 `node_modules` 的问题，新增 `--remove` 一步安全拆联接并移除工作树选项，更新 `AGENTS.md` 与跨平台回归单测（并在 GitHub Actions Windows Runner 中运行校验）。

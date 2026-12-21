@@ -73,10 +73,20 @@ export function captureRawMessage(message: RawMessage): RawMessage {
 }
 
 /** Copy message scalars and containers for undo, without cloning historical tool payloads.
+ * When `reuseTopics` is true and `state.memoryTopicState` is already an owned
+ * immutable baseline, keep its reference instead of deep-cloning megabytes of
+ * unchanged topic state on every mutation.
  * Public export/import continues to use detached, fully cloned snapshots.
  */
-export function captureMutationState(state: StrataGateSnapshot): StrataGateSnapshot {
-  const copy: StrataGateSnapshot = structuredClone({ ...state, openTail: [], blocks: state.blocks.map(copyBlockWithoutRaw) });
+export function captureMutationState(state: StrataGateSnapshot, reuseTopics = false): StrataGateSnapshot {
+  const { memoryTopicState, ...rest } = state;
+  const copy: StrataGateSnapshot = structuredClone({
+    ...rest,
+    openTail: [],
+    blocks: state.blocks.map(copyBlockWithoutRaw),
+    ...(reuseTopics ? {} : memoryTopicState !== undefined ? { memoryTopicState } : {}),
+  });
+  if (reuseTopics && memoryTopicState !== undefined) copy.memoryTopicState = memoryTopicState;
   copy.openTail = state.openTail.map(captureRawMessage);
   copy.blocks.forEach((block, index) => { block.l5Raw = state.blocks[index]!.l5Raw.map(captureRawMessage); });
   return copy;
@@ -113,7 +123,7 @@ export function snapshotWriteSet(before: StrataGateSnapshot, after: StrataGateSn
     (after[collection] ?? []).forEach((record, position) => {
       const id = recordId(record);
       const old = previous.get(id);
-      if (!old || old.position !== position || !isDeepStrictEqual(metadata(old.record, collection), metadata(record, collection))) ids.add(id);
+      if (!old || old.position !== position || (old.record !== record && !isDeepStrictEqual(metadata(old.record, collection), metadata(record, collection)))) ids.add(id);
       previous.delete(id);
     });
     changed.set(collection, ids);
@@ -133,12 +143,68 @@ export function snapshotWriteSet(before: StrataGateSnapshot, after: StrataGateSn
     previous.delete(id);
   }
   return { changed, removed, messages, deletedMessages: new Set([...previous.keys(), ...(rawDelta?.deleteIds ?? [])]),
-    graph: !isDeepStrictEqual([before.graphNodes, before.graphEdges, before.graphProjectionJobs], [after.graphNodes, after.graphEdges, after.graphProjectionJobs]),
-    topics: !isDeepStrictEqual(before.memoryTopicState, after.memoryTopicState) };
+    graph: !(before.graphNodes === after.graphNodes && before.graphEdges === after.graphEdges && before.graphProjectionJobs === after.graphProjectionJobs)
+      && !isDeepStrictEqual([before.graphNodes, before.graphEdges, before.graphProjectionJobs], [after.graphNodes, after.graphEdges, after.graphProjectionJobs]),
+    topics: before.memoryTopicState !== after.memoryTopicState && !isDeepStrictEqual(before.memoryTopicState, after.memoryTopicState) };
 }
 
+function rawMessageEqual(before: RawMessage, after: RawMessage): boolean {
+  if (before === after) return true;
+  if (before.id !== after.id || before.role !== after.role || before.createdAt !== after.createdAt || before.threadId !== after.threadId) return false;
+  if (!isDeferredProperty(after, 'content') && !isDeferredProperty(before, 'content') && before.content !== after.content) return false;
+  if (!isDeferredProperty(after, 'toolCalls') && !isDeferredProperty(before, 'toolCalls')
+    && before.toolCalls !== after.toolCalls && !isDeepStrictEqual(before.toolCalls, after.toolCalls)) return false;
+  return true;
+}
+
+function blockMetadataEqual(before: MemoryBlock, after: MemoryBlock): boolean {
+  if (before === after) return true;
+  if (before.id !== after.id || before.threadId !== after.threadId || before.sequence !== after.sequence
+    || before.startTurn !== after.startTurn || before.endTurn !== after.endTurn
+    || before.createdAt !== after.createdAt || before.processingStatus !== after.processingStatus
+    || before.shouldExtract !== after.shouldExtract || before.l0Title !== after.l0Title
+    || before.l1Summary !== after.l1Summary || before.pointerCurrentLevel !== after.pointerCurrentLevel
+    || before.surfaceCurrentLevel !== after.surfaceCurrentLevel || before.pointerAnchorLevel !== after.pointerAnchorLevel
+    || before.pointerAnchorBlockPosition !== after.pointerAnchorBlockPosition
+    || before.lastLiftedAt !== after.lastLiftedAt || before.lastLiftedBy !== after.lastLiftedBy) return false;
+  if (!isDeferredProperty(after, 'l3Condensed') && !isDeferredProperty(before, 'l3Condensed') && before.l3Condensed !== after.l3Condensed) return false;
+  if (!isDeferredProperty(after, 'l4Readable') && !isDeferredProperty(before, 'l4Readable') && before.l4Readable !== after.l4Readable) return false;
+  if (before.l0Tags !== after.l0Tags && !isDeepStrictEqual(before.l0Tags, after.l0Tags)) return false;
+  if (before.l2Keypoints !== after.l2Keypoints && !isDeepStrictEqual(before.l2Keypoints, after.l2Keypoints)) return false;
+  return true;
+}
+
+/** Zero-allocation fast-path check for whether any persisted record mutated since `before`. */
 export function hasRecordChanges(before: StrataGateSnapshot, after: StrataGateSnapshot): boolean {
-  const changes = snapshotWriteSet(before, after);
-  return changes.graph || [...changes.changed.values(), ...changes.removed.values()].some(ids => ids.size > 0)
-    || changes.messages.length > 0 || changes.deletedMessages.size > 0;
+  if (before.openTail.length !== after.openTail.length) return true;
+  for (let i = 0; i < before.openTail.length; i++) {
+    if (!rawMessageEqual(before.openTail[i]!, after.openTail[i]!)) return true;
+  }
+  if (before.blocks.length !== after.blocks.length) return true;
+  for (let i = 0; i < before.blocks.length; i++) {
+    const prevBlock = before.blocks[i]!;
+    const nextBlock = after.blocks[i]!;
+    if (!blockMetadataEqual(prevBlock, nextBlock)) return true;
+    if (prevBlock.l5Raw.length !== nextBlock.l5Raw.length) return true;
+    for (let j = 0; j < prevBlock.l5Raw.length; j++) {
+      if (!rawMessageEqual(prevBlock.l5Raw[j]!, nextBlock.l5Raw[j]!)) return true;
+    }
+  }
+  for (const collection of RECORD_COLLECTIONS) {
+    if (collection === 'blocks') continue;
+    const prev = before[collection] ?? [];
+    const next = after[collection] ?? [];
+    if (prev.length !== next.length) return true;
+    for (let i = 0; i < prev.length; i++) {
+      const a = prev[i]!;
+      const b = next[i]!;
+      if (a === b) continue;
+      if (recordId(a) !== recordId(b) || !isDeepStrictEqual(a, b)) return true;
+    }
+  }
+  if (!(before.graphNodes === after.graphNodes && before.graphEdges === after.graphEdges && before.graphProjectionJobs === after.graphProjectionJobs)
+    && !isDeepStrictEqual([before.graphNodes, before.graphEdges, before.graphProjectionJobs], [after.graphNodes, after.graphEdges, after.graphProjectionJobs])) {
+    return true;
+  }
+  return false;
 }

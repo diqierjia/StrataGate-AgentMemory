@@ -113,7 +113,9 @@ describe('P0/P1 fault isolation and decoupling', () => {
     // Corrupt one workspace's JSON column in SQLite
     corruptNamespace(database, brokenNs)
 
-    const { runtime, onError } = makeRuntime(database)
+    // Keep background model projection idle so directory assertions stay deterministic
+    // even when Windows CI takes >250ms between runtime construction and buildMemoryDirectory.
+    const { runtime, onError } = makeRuntime(database, { isReady: () => false })
     try {
       // 1) Startup settings sync must succeed for healthy workspaces without throwing
       await expect(runtime.syncConfiguredSettings()).resolves.toBeUndefined()

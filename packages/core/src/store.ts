@@ -490,6 +490,7 @@ export class StrataGate {
   private namespace: string | undefined;
   private revision = 0;
   private committedMetadata: StrataGateSnapshot | undefined;
+  private committedTopicRevision = -1;
   private savingMetadata: StrataGateSnapshot | undefined;
   private mutationQueue: Promise<void> = Promise.resolve();
 
@@ -809,6 +810,10 @@ export class StrataGate {
     return this.revision;
   }
 
+  get storageNamespace(): string | undefined {
+    return this.namespace;
+  }
+
   private async refreshExpiredDerivationLeases(): Promise<void> {
     if (!this.storage?.loadDerivationLeases) return;
     const now = this.now().getTime();
@@ -942,7 +947,7 @@ export class StrataGate {
    * A no-op when this space has no persistent storage or its adapter has no
    * vector support, so callers never branch on storage kind.
    */
-  setEventVector(eventId: string, model: string, dimension: number, vector: readonly number[], contentHash?: string | null): void {
+  setEventVector(eventId: string, model: string, dimension: number, vector: ArrayLike<number>, contentHash?: string | null): void {
     const storage = this.eventVectorStorage();
     if (!storage?.setEventVector || !this.namespace) return;
     storage.setEventVector(this.namespace, eventId, model, dimension, vector, contentHash);
@@ -967,6 +972,25 @@ export class StrataGate {
   }
 
   /**
+   * Zero-copy Float32Array view backed by the storage adapter's in-memory cache.
+   * Falls back to adapting listEventVectorRecords for custom adapters.
+   */
+  listEventFloat32Vectors(model: string): ReadonlyMap<string, import('./storage.js').EventVectorEntry> {
+    const storage = this.eventVectorStorage();
+    if (!storage || !this.namespace) return new Map();
+    if (storage.listEventFloat32Vectors) return storage.listEventFloat32Vectors(this.namespace, model);
+    if (!storage.listEventVectorRecords) return new Map();
+    const adapted = new Map<string, import('./storage.js').EventVectorEntry>();
+    for (const [id, record] of storage.listEventVectorRecords(this.namespace, model)) {
+      const float32 = Float32Array.from(record.vector);
+      let sum = 0;
+      for (let i = 0; i < float32.length; i++) sum += float32[i]! * float32[i]!;
+      adapted.set(id, { vector: float32, norm: Math.sqrt(sum), contentHash: record.contentHash });
+    }
+    return adapted;
+  }
+
+  /**
    * Same rows as listEventVectors, plus the content fingerprint each vector was
    * computed from. A row whose fingerprint no longer matches the current card
    * body describes text that has since been rewritten (edit / merge), so the
@@ -980,15 +1004,17 @@ export class StrataGate {
 
   /** Event vectors are optional: adapters that cannot store them are skipped. */
   private eventVectorStorage(): {
-    setEventVector?: (namespace: string, eventId: string, model: string, dimension: number, vector: readonly number[], contentHash?: string | null) => void;
+    setEventVector?: (namespace: string, eventId: string, model: string, dimension: number, vector: ArrayLike<number>, contentHash?: string | null) => void;
     listEventVectors?: (namespace: string, model: string) => Map<string, number[]>;
     listEventVectorRecords?: (namespace: string, model: string) => Map<string, { vector: number[]; contentHash: string | null }>;
+    listEventFloat32Vectors?: (namespace: string, model: string) => ReadonlyMap<string, import('./storage.js').EventVectorEntry>;
     deleteEventVector?: (namespace: string, eventId: string, model?: string) => number;
   } | undefined {
     return this.storage as unknown as {
-      setEventVector?: (namespace: string, eventId: string, model: string, dimension: number, vector: readonly number[], contentHash?: string | null) => void;
+      setEventVector?: (namespace: string, eventId: string, model: string, dimension: number, vector: ArrayLike<number>, contentHash?: string | null) => void;
       listEventVectors?: (namespace: string, model: string) => Map<string, number[]>;
       listEventVectorRecords?: (namespace: string, model: string) => Map<string, { vector: number[]; contentHash: string | null }>;
+      listEventFloat32Vectors?: (namespace: string, model: string) => ReadonlyMap<string, import('./storage.js').EventVectorEntry>;
       deleteEventVector?: (namespace: string, eventId: string, model?: string) => number;
     } | undefined;
   }
@@ -1023,7 +1049,7 @@ export class StrataGate {
   }
 
   listFailedJobDeferrals(): Readonly<Record<string, { version: string; reason: string; updatedAt: string }>> {
-    return this.topicDirectory.snapshot().failedJobDeferrals ?? {};
+    return structuredClone(this.topicDirectory.peekState().failedJobDeferrals ?? {});
   }
 
   async deferFailedJob(ref: FailedJobRef, reason: string, version: string, claim: { id: string; owner: string; epoch: number }): Promise<boolean> {
@@ -1233,7 +1259,7 @@ export class StrataGate {
 
   async startMemoryDreaming(owner: string, trigger: 'manual' | 'automatic', notes: Record<string, string>,
     includeAgentEvents = true, options?: { bypassAutoInterval?: boolean }): Promise<DreamingRun | null> {
-    const current = this.topicDirectory.snapshot();
+    const current = this.topicDirectory.peekState();
     const now = this.now();
     if (trigger === 'automatic' && (current.dreaming && ['running', 'pausing', 'paused'].includes(current.dreaming.status)
       || (!options?.bypassAutoInterval && Date.parse(current.lastAutoDreamingAt ?? '') + DREAMING_AUTO_INTERVAL > now.getTime()))) return null;
@@ -1247,7 +1273,7 @@ export class StrataGate {
   }
 
   canStartAutomaticMemoryDreaming(notes: Record<string, string>, includeAgentEvents = true): boolean {
-    const current = this.topicDirectory.snapshot();
+    const current = this.topicDirectory.peekState();
     if (current.dreaming && ['running', 'pausing', 'paused'].includes(current.dreaming.status)
       || Date.parse(current.lastAutoDreamingAt ?? '') + DREAMING_AUTO_INTERVAL > this.now().getTime()) return false;
     const messages = new Set(this.dreamingMessages().map(message => message.id));
@@ -1258,7 +1284,7 @@ export class StrataGate {
   }
 
   getDreamingTopicVersion(id: string): string | undefined {
-    const topic = this.topicDirectory.snapshot().topics.find(item => item.id === id && !item.invalidated);
+    const topic = this.topicDirectory.peekState().topics.find(item => item.id === id && !item.invalidated);
     return topic && dreamingTopicVersion(topic);
   }
 
@@ -1267,13 +1293,13 @@ export class StrataGate {
       // Waiting polls observe other connections and lease-only projection heartbeats.
       // The existing runner heartbeat renews Dreaming; a no-op poll need not save it.
       await this.reloadFromStorage();
-      const state = this.topicDirectory.snapshot();
+      const state = this.topicDirectory.peekState();
       const run = state.dreaming;
       const now = this.now().getTime();
       if (run?.id === command.id && run.owner === command.owner && run.epoch === command.epoch
         && run.status === 'running' && run.leaseUntil && Date.parse(run.leaseUntil) > now
         && run.waitingForProjection && state.jobs.some(job => job.status === 'running'
-          && Date.parse(job.leaseUntil ?? job.updatedAt) > now)) return run;
+          && Date.parse(job.leaseUntil ?? job.updatedAt) > now)) return structuredClone(run);
     }
     return this.commitMutation(() => this.topicDirectory.dreaming(command, this.listAllEvents(), toUtc8Iso(this.now())));
   }
@@ -2270,6 +2296,12 @@ export class StrataGate {
     }
   }
 
+  private canReuseCommittedTopicState(): boolean {
+    return Boolean(this.committedMetadata?.memoryTopicState)
+      && this.topicDirectory.revision === this.committedTopicRevision
+      && !this.topicDirectory.peekState().jobs.some((job) => job.status === 'running');
+  }
+
   /** Internal view for the serialized mutation queue; never returned to integrations. */
   private snapshotView(includeTopics = true): StrataGateSnapshot {
     return {
@@ -2297,7 +2329,8 @@ export class StrataGate {
       externalMemoryImportJobs: [...this.externalMemoryImportJobs.values()],
       experiences: this.experiences,
       successfulModelResponses: this.successfulModelResponses,
-      memoryTopicState: includeTopics ? this.topicDirectory.snapshot()
+      memoryTopicState: includeTopics
+        ? (this.canReuseCommittedTopicState() ? this.committedMetadata!.memoryTopicState! : this.topicDirectory.peekState())
         : this.committedMetadata?.memoryTopicState ?? { topics: [], jobs: [], projectedVersions: {} },
     };
   }
@@ -3213,9 +3246,42 @@ export class StrataGate {
       .slice(offset, offset + limit).map(({ item: event, score }) => ({ event, score }));
     if (ranked.length > 0 && options.trackRetrieval !== false) {
       const now = toUtc8Iso(this.now());
-      await this.commitMutation(() => {
-        for (const { event } of ranked) event.weight.lastRetrievedAt = now;
-      });
+      if (this.storage?.commitRecords) {
+        await this.withMutationQueue(async () => {
+          if (this.hasPendingRecordChanges()) {
+            await this.applyMutation(() => {
+              for (const { event } of ranked) event.weight.lastRetrievedAt = now;
+            });
+            return;
+          }
+          const agentIds = new Set(this.agentEvents.map((event) => event.id));
+          const eventIds: string[] = [];
+          const agentEventIds: string[] = [];
+          for (const { event } of ranked) {
+            if (agentIds.has(event.id)) agentEventIds.push(event.id);
+            else eventIds.push(event.id);
+          }
+          const committed = await this.storage!.commitRecords!(this.namespace!, this.revision, {
+            kind: 'event-retrieved',
+            eventIds,
+            agentEventIds,
+            lastRetrievedAt: now,
+            updatedAt: now,
+          });
+          if (committed.changed) {
+            for (const { event } of ranked) event.weight.lastRetrievedAt = now;
+            const touchedIds = new Set([...eventIds, ...agentEventIds]);
+            for (const baseline of [...this.committedMetadata!.events, ...this.committedMetadata!.agentEvents]) {
+              if (touchedIds.has(baseline.id)) baseline.weight.lastRetrievedAt = now;
+            }
+          }
+          this.revision = committed.revision;
+        });
+      } else {
+        await this.commitMutation(() => {
+          for (const { event } of ranked) event.weight.lastRetrievedAt = now;
+        });
+      }
     }
     return ranked;
   }
@@ -5634,7 +5700,7 @@ export class StrataGate {
       return result;
     }
 
-    const before = captureMutationState(this.snapshotView());
+    const before = captureMutationState(this.snapshotView(), this.canReuseCommittedTopicState());
     const beforeRevision = this.revision;
     const beforeRawUpserts = new Map(this.pendingRawUpserts);
     const beforeRawDeletes = new Set(this.pendingRawDeletes);
@@ -5698,7 +5764,7 @@ export class StrataGate {
     }
     // Capture the values being written before yielding to an asynchronous adapter.
     // A legacy caller can still edit live records while that write is in flight.
-    const snapshot = captureMutationState(this.snapshotView());
+    const snapshot = captureMutationState(this.snapshotView(), this.canReuseCommittedTopicState());
     const guards: DerivationLeaseGuard[] = [];
     if (before) {
       for (const kind of ['summary', 'extraction', 'graph', 'topic'] as const) {
@@ -5733,6 +5799,7 @@ export class StrataGate {
     this.pendingRawUpserts.clear();
     this.pendingRawDeletes.clear();
     this.committedMetadata = snapshot;
+    this.committedTopicRevision = this.topicDirectory.revision;
   }
 
   private restoreSnapshot(snapshot: StrataGateSnapshot, committed = false, owned = false): void {
@@ -5779,10 +5846,28 @@ export class StrataGate {
     for (const job of copy.externalMemoryImportJobs) this.externalMemoryImportJobs.set(job.id, job);
     this.experiences.splice(0, this.experiences.length, ...(copy.experiences ?? []));
     this.successfulModelResponses.splice(0, this.successfulModelResponses.length, ...(copy.successfulModelResponses ?? []));
+    const loadedTopicState = committed && copy.memoryTopicState !== undefined
+      ? structuredClone(copy.memoryTopicState)
+      : undefined;
     this.topicDirectory.restore(copy.memoryTopicState);
     this.topicDirectory.synchronize(this.listAllEvents(), toUtc8Iso(this.now()));
     this.validateReferences();
-    if (committed) this.committedMetadata = captureMutationState(this.snapshotView());
+    if (committed) {
+      this.committedMetadata = captureMutationState(this.snapshotView());
+      // Keep committedMetadata.memoryTopicState faithful to what is actually on
+      // disk before load-time normalize/synchronize mutations, so split-table
+      // delta persistence removes any retired V2 jobs/versions cleanly.
+      const topicChangedOnLoad = loadedTopicState !== undefined
+        && !isDeepStrictEqual(loadedTopicState, this.topicDirectory.peekState());
+      if (topicChangedOnLoad) {
+        this.committedMetadata.memoryTopicState = loadedTopicState;
+        this.committedTopicRevision = -1;
+      } else {
+        this.committedTopicRevision = this.topicDirectory.revision;
+      }
+    } else {
+      this.committedTopicRevision = -1;
+    }
   }
 
   private currentGraphPolicy(): GraphRuntimePolicy {

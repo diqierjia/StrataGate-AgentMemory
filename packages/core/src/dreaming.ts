@@ -176,6 +176,19 @@ function requireReplan(run: DreamingRun): DreamingRun {
   return structuredClone(run);
 }
 
+/** Drop bulky runtime-only tracking maps once a Dreaming run has settled. */
+export function pruneSettledDreamingRun(run: DreamingRun): void {
+  if (run.status !== 'completed' && run.status !== 'terminated') return;
+  delete run.discoveryVersions;
+  delete run.readVersions;
+  delete run.navigationReads;
+  delete run.appliedOperations;
+  delete run.readContentVersions;
+  run.sourceVersions = {};
+  run.evidenceVersions = {};
+  run.readOffsets = {};
+}
+
 /** Called exclusively inside the existing Core commit transaction. */
 export function updateDreaming(state: MemoryTopicState, events: readonly EventCard[], command: DreamingCommand, now: string): DreamingRun {
   const allowed = command.kind === 'start' && command.allowedEventIds ? new Set(command.allowedEventIds) : null;
@@ -210,6 +223,7 @@ export function updateDreaming(state: MemoryTopicState, events: readonly EventCa
   if (command.kind === 'terminate') {
     if (run.status === 'completed' || run.status === 'terminated') return structuredClone(run);
     run.status = 'terminated'; delete run.pauseReason; run.epoch++; run.leaseUntil = null; run.activity = '已终止'; run.updatedAt = now;
+    pruneSettledDreamingRun(run);
     return structuredClone(run);
   }
   if (command.kind === 'pause') {
@@ -309,6 +323,7 @@ export function updateDreaming(state: MemoryTopicState, events: readonly EventCa
     delete run.waitingForProjection; delete run.pendingAllowedEventIds;
     if (!run.units.length) {
       run.status = 'completed'; delete run.pauseReason; run.leaseUntil = null; run.activity = '暂无可整理的目录章节';
+      pruneSettledDreamingRun(run);
       return structuredClone(run);
     }
   }
@@ -757,7 +772,10 @@ export function updateDreaming(state: MemoryTopicState, events: readonly EventCa
     run.cursor++; run.topicVersion = null; run.evidenceVersions = {}; run.trace = [];
     run.idleCalls = 0; run.idleModelSteps = 0;
     run.batchWriteStart = run.changedBatches;
-    if (run.cursor === run.units.length) { run.status = 'completed'; delete run.pauseReason; run.leaseUntil = null; run.activity = '本轮整理完成'; }
+    if (run.cursor === run.units.length) {
+      run.status = 'completed'; delete run.pauseReason; run.leaseUntil = null; run.activity = '本轮整理完成';
+      pruneSettledDreamingRun(run);
+    }
   }
   return structuredClone(run);
 }

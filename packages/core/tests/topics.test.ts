@@ -1142,8 +1142,8 @@ describe('rebuildable Event-backed topic directory', () => {
       await expect(writer.completeTopicProjection(interrupted.jobId, projection(recovered))).rejects.toThrow(/not running/);
       await writer.completeTopicProjection(recovered.jobId, projection(recovered, topicIds[0]));
       const check = new DatabaseSync(database);
-      const stored = check.prepare('SELECT state_json FROM memory_topic_state WHERE namespace = ?').get('project') as { state_json: string };
-      expect(JSON.parse(stored.state_json).topics[0].sourceEventIds).toEqual([events[1]!.id]);
+      const stored = check.prepare('SELECT payload_json FROM memory_topics WHERE namespace = ? ORDER BY position').all('project') as Array<{ payload_json: string }>;
+      expect(JSON.parse(stored[0]!.payload_json).sourceEventIds).toEqual([events[1]!.id]);
       check.close();
     } finally {
       await writer?.close(); await reader?.close(); await foreign?.close();

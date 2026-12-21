@@ -67,7 +67,19 @@ export function backgroundWorkTimes(input: BackgroundWorkInput, now = Date.now()
     if (graphProjectionNeedsRecovery(job, events)) due.push(0);
   }
   const directory = new MemoryTopicDirectory();
-  directory.restore(input.memoryTopicState);
+  if (input.memoryTopicState) {
+    // Scheduling only inspects job/version/membership eligibility; strip bulky
+    // watermark, rollback snapshots, and already-sectioned prose before restore.
+    const { dreamingWatermark: _wm, dreamingSnapshots: _snaps, topics, ...rest } = input.memoryTopicState;
+    directory.restore({
+      ...rest,
+      topics: topics.map((topic) => (topic.sections !== undefined && topic.projectorVersion === MEMORY_TOPIC_PROJECTOR_VERSION
+        ? { ...topic, overview: [] }
+        : topic)),
+    });
+  } else {
+    directory.restore(undefined);
+  }
   if (directory.needsInitialization()) directory.initializeBootstrap(events, new Date(now).toISOString());
   else directory.synchronize(events, new Date(now).toISOString());
   const finite = due.filter(Number.isFinite);

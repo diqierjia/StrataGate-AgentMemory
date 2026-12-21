@@ -1,8 +1,9 @@
 import { DatabaseSync } from 'node:sqlite';
+import { isDeepStrictEqual } from 'node:util';
 import { copyBlockWithoutRaw, snapshotWriteSet, type RecordCollection } from './storage-write-set.js';
 import { resolve } from 'node:path';
 import { BACKGROUND_WORK_INDEX_VERSION, backgroundWorkTimes, type BackgroundWorkTimes } from './background-work.js';
-import { TOPIC_LEASE_MS, type MemoryTopicState } from './topics.js';
+import { TOPIC_LEASE_MS, type MemoryTopicState, type StoredMemoryTopic, type TopicProjectionJob } from './topics.js';
 import { DEFAULT_EVENT_DECAY_LAMBDA } from './weights.js';
 import {
   STRATAGATE_STORAGE_SCHEMA_VERSION,
@@ -12,6 +13,7 @@ import {
   cloneSnapshot,
   normalizeSnapshot,
   type ElementProjectionJob,
+  type EventVectorEntry,
   type DerivationLeaseGuard,
   type ExtractionJob,
   type BlockSummaryJob,
@@ -273,6 +275,20 @@ interface RawSearchIndexRow {
   fts_rowid: number;
 }
 
+interface MemoryTopicStateMeta {
+  storageFormat: 2;
+  failedJobDeferrals?: MemoryTopicState['failedJobDeferrals'];
+  dreaming?: MemoryTopicState['dreaming'];
+  lastAutoDreamingAt?: string;
+  dreamingSnapshots?: MemoryTopicState['dreamingSnapshots'];
+  bootstrap?: Omit<NonNullable<MemoryTopicState['bootstrap']>, 'sourceVersions'>;
+  sectionMembershipVersion?: number;
+  recoveryVersion?: number;
+  sectionBackfill?: MemoryTopicState['sectionBackfill'];
+  hasDreamingWatermark?: boolean;
+  hasRebuildVersions?: boolean;
+}
+
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS persistent_profile (
   field TEXT PRIMARY KEY,
@@ -488,10 +504,12 @@ CREATE TABLE IF NOT EXISTS event_vectors (
   model TEXT NOT NULL,
   dimension INTEGER NOT NULL,
   vector_json TEXT NOT NULL,
+  vector_blob BLOB,
   content_hash TEXT,
   created_at TEXT NOT NULL,
   PRIMARY KEY (namespace, event_id, model)
 ) STRICT;
+CREATE INDEX IF NOT EXISTS event_vectors_namespace_model_idx ON event_vectors(namespace, model);
 
 CREATE TABLE IF NOT EXISTS elements (
   namespace TEXT NOT NULL,
@@ -631,6 +649,39 @@ CREATE TABLE IF NOT EXISTS memory_topic_state (
   namespace TEXT PRIMARY KEY,
   state_json TEXT NOT NULL,
   updated_at TEXT NOT NULL,
+  FOREIGN KEY (namespace) REFERENCES memory_spaces(namespace) ON DELETE CASCADE
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS memory_topics (
+  namespace TEXT NOT NULL,
+  id TEXT NOT NULL,
+  position INTEGER NOT NULL,
+  payload_json TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (namespace, id),
+  FOREIGN KEY (namespace) REFERENCES memory_spaces(namespace) ON DELETE CASCADE
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS memory_topic_jobs (
+  namespace TEXT NOT NULL,
+  id TEXT NOT NULL,
+  position INTEGER NOT NULL,
+  status TEXT NOT NULL,
+  attempts INTEGER NOT NULL,
+  updated_at TEXT NOT NULL,
+  lease_until TEXT,
+  payload_json TEXT NOT NULL,
+  PRIMARY KEY (namespace, id),
+  FOREIGN KEY (namespace) REFERENCES memory_spaces(namespace) ON DELETE CASCADE
+) STRICT;
+CREATE INDEX IF NOT EXISTS memory_topic_jobs_running_idx ON memory_topic_jobs(namespace, status);
+
+CREATE TABLE IF NOT EXISTS memory_topic_versions (
+  namespace TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('projected', 'dreaming_watermark', 'bootstrap', 'rebuild')),
+  entry_key TEXT NOT NULL,
+  version TEXT NOT NULL,
+  PRIMARY KEY (namespace, kind, entry_key),
   FOREIGN KEY (namespace) REFERENCES memory_spaces(namespace) ON DELETE CASCADE
 ) STRICT;
 
@@ -775,14 +826,65 @@ function encodedRawSearchTokens(content: string): string {
   return searchTokens(content).map(encodeRawSearchToken).join(' ');
 }
 
+const IS_LITTLE_ENDIAN = new Uint8Array(new Uint32Array([0x01020304]).buffer)[0] === 0x04;
+
+function computeVectorNorm(vector: ArrayLike<number>): number {
+  let sum = 0;
+  for (let i = 0; i < vector.length; i++) {
+    const value = vector[i]!;
+    sum += value * value;
+  }
+  return Math.sqrt(sum);
+}
+
+function encodeFloat32Vector(vector: ArrayLike<number>): { blob: Uint8Array; float32: Float32Array; norm: number } {
+  const float32 = vector instanceof Float32Array ? new Float32Array(vector) : Float32Array.from(vector);
+  const norm = computeVectorNorm(float32);
+  if (IS_LITTLE_ENDIAN) {
+    return {
+      blob: new Uint8Array(float32.buffer, float32.byteOffset, float32.byteLength),
+      float32,
+      norm,
+    };
+  }
+  const blob = new Uint8Array(float32.length * 4);
+  const view = new DataView(blob.buffer);
+  for (let i = 0; i < float32.length; i++) view.setFloat32(i * 4, float32[i]!, true);
+  return { blob, float32, norm };
+}
+
+function decodeFloat32Vector(blob: Uint8Array, expectedDimension?: number): Float32Array | null {
+  if (!(blob instanceof Uint8Array) || blob.byteLength === 0 || blob.byteLength % 4 !== 0) return null;
+  const length = blob.byteLength / 4;
+  if (expectedDimension !== undefined && expectedDimension > 0 && length !== expectedDimension) return null;
+  if (IS_LITTLE_ENDIAN) {
+    // Copy into a dedicated 4-byte-aligned ArrayBuffer so Float32Array never
+    // trips over unaligned SQLite slice offsets or pins a larger buffer.
+    const aligned = new Uint8Array(blob.byteLength);
+    aligned.set(blob);
+    return new Float32Array(aligned.buffer);
+  }
+  const float32 = new Float32Array(length);
+  const view = new DataView(blob.buffer, blob.byteOffset, blob.byteLength);
+  for (let i = 0; i < length; i++) float32[i] = view.getFloat32(i * 4, true);
+  return float32;
+}
+
 export class SqliteStorage implements StorageAdapter {
   readonly supportsDeferredChanges = true;
   private readonly graphPolicy: ((namespace: string) => GraphRuntimePolicy) | undefined;
   private static readonly workListeners = new Map<string, Set<() => void>>();
+  private static readonly EVENT_VECTOR_CACHE_MAX_PARTITIONS = 8;
+  private static readonly LEGACY_VECTOR_MIGRATION_BATCH = 2_000;
   private readonly filename: string;
   readonly readonly: boolean;
   private readonly database: DatabaseSync;
   private rawSearchFtsAvailable = false;
+  private hasEventVectorTable = false;
+  private hasEventVectorContentHash = false;
+  private hasEventVectorBlob = false;
+  private eventVectorCacheDataVersion = -1;
+  private readonly eventVectorCache = new Map<string, Map<string, EventVectorEntry>>();
   private closed = false;
   private readonly profileTotalMaxLength: number;
 
@@ -808,6 +910,7 @@ export class SqliteStorage implements StorageAdapter {
       } else {
         this.assertSchemaVersion();
       }
+      this.refreshEventVectorSchemaFlags();
     } catch (error) {
       this.database.close();
       this.closed = true;
@@ -1360,9 +1463,7 @@ export class SqliteStorage implements StorageAdapter {
       ? parseJson<GraphProjectionJob[]>(graphState.jobs_json, 'graph_state.jobs_json') : [];
     // Existing schema-12 databases remain readable before a writer creates
     // this optional, rebuildable table. A read-only admin must never migrate.
-    const hasTopics = this.database.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'memory_topic_state'").get();
-    const topicState = hasTopics ? this.database.prepare('SELECT state_json FROM memory_topic_state WHERE namespace = ?')
-      .get(key) as { state_json: string } | undefined : undefined;
+    const memoryTopicState = this.readMemoryTopicState(key);
 
     const hasExperiences = this.database.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='experiences'").get();
     const experiences = hasExperiences ? (this.database.prepare('SELECT payload_json FROM experiences WHERE namespace = ? ORDER BY id').all(key) as Array<{payload_json: string}>)
@@ -1392,7 +1493,7 @@ export class SqliteStorage implements StorageAdapter {
       ingestionReceipts,
       externalMemoryImportJobs,
       successfulModelResponses,
-      ...(topicState ? { memoryTopicState: parseJson<MemoryTopicState>(topicState.state_json, 'memory_topic_state.state_json') } : {}),
+      ...(memoryTopicState ? { memoryTopicState } : {}),
     };
     if (navigation) {
       // Keep exactly the normal reader's migration/validation semantics, while
@@ -1468,6 +1569,12 @@ export class SqliteStorage implements StorageAdapter {
         const table = mutation.agent ? 'agent_events' : 'events';
         if (Number(this.database.prepare(`UPDATE ${table} SET pinned = ?, updated_at = ? WHERE namespace = ? AND id = ?`)
           .run(Number(mutation.pinned), mutation.updatedAt, key, mutation.id).changes) !== 1) throw new Error(`Unknown event ${mutation.id}`);
+      } else if (mutation.kind === 'event-retrieved') {
+        for (const [table, ids] of [['events', mutation.eventIds], ['agent_events', mutation.agentEventIds]] as const) {
+          if (ids.length === 0) continue;
+          const update = this.database.prepare(`UPDATE ${table} SET last_retrieved_at = ? WHERE namespace = ? AND id = ?`);
+          for (const id of new Set(ids)) update.run(mutation.lastRetrievedAt, key, id);
+        }
       } else {
         if (mutation.receipt) {
           const existing = this.database.prepare('SELECT event_ids_json, element_ids_json, audit_json FROM usage_receipts WHERE namespace = ? AND receipt_id = ?').get(key, mutation.receipt.id) as { event_ids_json: string; element_ids_json: string; audit_json: string } | undefined;
@@ -1504,10 +1611,12 @@ export class SqliteStorage implements StorageAdapter {
     rawMessageIndexDelta?: RawMessageIndexDelta, leaseGuards?: readonly DerivationLeaseGuard[],
     graphEpoch?: number, before?: StrataGateSnapshot): number {
     this.assertOpen();
-    // Validation normalizes a detached copy. Historical raw values are not part
-    // of normalization; omit them on the internal Unit of Work path.
-    assertValidSnapshot(before ? { ...snapshot, openTail: [],
-      blocks: snapshot.blocks.map(copyBlockWithoutRaw) } : snapshot);
+    // Validation normalizes a detached copy. Historical raw values and topic
+    // state are not validated by normalizeSnapshot; omit them to avoid cloning
+    // megabytes of unchanged payloads on every Unit of Work save.
+    const { memoryTopicState: _topics, ...validatableSnapshot } = snapshot;
+    assertValidSnapshot(before ? { ...validatableSnapshot, openTail: [],
+      blocks: snapshot.blocks.map(copyBlockWithoutRaw) } : validatableSnapshot);
     if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0) {
       throw new TypeError('expectedRevision must be a non-negative integer');
     }
@@ -1535,6 +1644,7 @@ export class SqliteStorage implements StorageAdapter {
 
   async close(): Promise<void> {
     if (this.closed) return;
+    this.eventVectorCache.clear();
     this.database.close();
     this.closed = true;
   }
@@ -2011,6 +2121,7 @@ export class SqliteStorage implements StorageAdapter {
     clearEventAuxiliary('event_source_blocks');
     if (changes) for (const id of new Set([...changes.removed.get('events')!, ...changes.removed.get('agentEvents')!])) {
       this.database.prepare('DELETE FROM event_vectors WHERE namespace = ? AND event_id = ?').run(namespace, id);
+      this.evictCachedEventVector(namespace, id);
     }
     const insertMergedSources = this.database.prepare('INSERT INTO event_merge_sources (namespace, event_id, source_ids_json) VALUES (?, ?, ?)');
     const insertSourceBlocks = this.database.prepare('INSERT INTO event_source_blocks (namespace, event_id, block_ids_json) VALUES (?, ?, ?)');
@@ -2209,10 +2320,14 @@ export class SqliteStorage implements StorageAdapter {
       updatedAt,
     );
 
-    if (!changes || changes.topics) this.database.prepare(`
-      INSERT INTO memory_topic_state (namespace, state_json, updated_at) VALUES (?, ?, ?)
-      ON CONFLICT (namespace) DO UPDATE SET state_json = excluded.state_json, updated_at = excluded.updated_at
-    `).run(namespace, JSON.stringify(snapshot.memoryTopicState ?? { topics: [], jobs: [], projectedVersions: {} }), updatedAt);
+    if (!changes || changes.topics) {
+      this.persistMemoryTopicState(
+        namespace,
+        changes ? before?.memoryTopicState : undefined,
+        snapshot.memoryTopicState ?? { topics: [], jobs: [], projectedVersions: {} },
+        updatedAt,
+      );
+    }
 
     const dreaming = snapshot.memoryTopicState?.dreaming;
     if ((!changes || changes.topics) && dreaming?.status === 'completed' && dreaming.letterJob) {
@@ -2378,10 +2493,209 @@ export class SqliteStorage implements StorageAdapter {
     const byId = new Map((row ? parseJson<GraphProjectionJob[]>(row.jobs_json, 'graph_state.jobs_json') : []).map((job) => [job.id, job]));
     for (const job of snapshot.graphProjectionJobs) merge(job, byId.get(job.id), `graph\u0000${job.id}`);
     if (snapshot.memoryTopicState?.jobs.length) {
-      const row = this.database.prepare("SELECT json_extract(state_json, '$.jobs') AS jobs_json FROM memory_topic_state WHERE namespace = ?").get(namespace) as { jobs_json: string | null } | undefined;
-      const byId = new Map((row?.jobs_json ? parseJson<MemoryTopicState['jobs']>(row.jobs_json, 'memory_topic_state.jobs') : []).map((job) => [job.id, job]));
+      let byId: Map<string, { status: string; attempts: number; updatedAt: string; leaseUntil?: string | null }>;
+      if (this.isTopicStateSplit(namespace)) {
+        const rows = this.database.prepare("SELECT id, status, attempts, updated_at, lease_until FROM memory_topic_jobs WHERE namespace = ? AND status = 'running'")
+          .all(namespace) as Array<{ id: string; status: string; attempts: number; updated_at: string; lease_until: string | null }>;
+        byId = new Map(rows.map((row) => [row.id, { status: row.status, attempts: row.attempts, updatedAt: row.updated_at, leaseUntil: row.lease_until }]));
+      } else {
+        const row = this.database.prepare("SELECT json_extract(state_json, '$.jobs') AS jobs_json FROM memory_topic_state WHERE namespace = ?").get(namespace) as { jobs_json: string | null } | undefined;
+        byId = new Map((row?.jobs_json ? parseJson<MemoryTopicState['jobs']>(row.jobs_json, 'memory_topic_state.jobs') : []).map((job) => [job.id, job]));
+      }
       for (const job of snapshot.memoryTopicState.jobs) merge(job, byId.get(job.id), `topic\u0000${job.id}`);
     }
+  }
+
+  private hasTable(name: string): boolean {
+    return Boolean(this.database.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name));
+  }
+
+  private isTopicStateSplit(namespace: string): boolean {
+    if (!this.hasTable('memory_topic_state') || !this.hasTable('memory_topic_jobs')) return false;
+    const row = this.database.prepare("SELECT json_extract(state_json, '$.storageFormat') AS fmt FROM memory_topic_state WHERE namespace = ?")
+      .get(namespace) as { fmt: number | null } | undefined;
+    return row?.fmt === 2;
+  }
+
+  private extractTopicStateMeta(state: MemoryTopicState): MemoryTopicStateMeta {
+    const meta: MemoryTopicStateMeta = { storageFormat: 2 };
+    if (state.failedJobDeferrals !== undefined) meta.failedJobDeferrals = state.failedJobDeferrals;
+    if (state.dreaming !== undefined) meta.dreaming = state.dreaming;
+    if (state.lastAutoDreamingAt !== undefined) meta.lastAutoDreamingAt = state.lastAutoDreamingAt;
+    if (state.dreamingSnapshots !== undefined) meta.dreamingSnapshots = state.dreamingSnapshots;
+    if (state.bootstrap !== undefined) {
+      const { sourceVersions: _sv, ...bootstrapMeta } = state.bootstrap;
+      meta.bootstrap = bootstrapMeta;
+    }
+    if (state.sectionMembershipVersion !== undefined) meta.sectionMembershipVersion = state.sectionMembershipVersion;
+    if (state.recoveryVersion !== undefined) meta.recoveryVersion = state.recoveryVersion;
+    if (state.sectionBackfill !== undefined) meta.sectionBackfill = state.sectionBackfill;
+    if (state.dreamingWatermark !== undefined) meta.hasDreamingWatermark = true;
+    if (state.rebuildVersions !== undefined) meta.hasRebuildVersions = true;
+    return meta;
+  }
+
+  private readMemoryTopicState(namespace: string): MemoryTopicState | undefined {
+    if (!this.hasTable('memory_topic_state')) return undefined;
+    const row = this.database.prepare('SELECT state_json FROM memory_topic_state WHERE namespace = ?')
+      .get(namespace) as { state_json: string } | undefined;
+    if (!row) return undefined;
+    const parsed = parseJson<MemoryTopicState | MemoryTopicStateMeta>(row.state_json, 'memory_topic_state.state_json');
+    if ((parsed as { storageFormat?: unknown }).storageFormat !== 2) {
+      return parsed as MemoryTopicState;
+    }
+    const meta = parsed as MemoryTopicStateMeta;
+    const topics = this.hasTable('memory_topics')
+      ? (this.database.prepare('SELECT payload_json FROM memory_topics WHERE namespace = ? ORDER BY position').all(namespace) as Array<{ payload_json: string }>)
+          .map((item) => parseJson<StoredMemoryTopic>(item.payload_json, 'memory_topics.payload_json'))
+      : [];
+    const jobs = this.hasTable('memory_topic_jobs')
+      ? (this.database.prepare('SELECT payload_json, lease_until FROM memory_topic_jobs WHERE namespace = ? ORDER BY position').all(namespace) as Array<{ payload_json: string; lease_until: string | null }>)
+          .map((item) => {
+            const job = parseJson<TopicProjectionJob>(item.payload_json, 'memory_topic_jobs.payload_json');
+            if (item.lease_until !== null) job.leaseUntil = item.lease_until;
+            return job;
+          })
+      : [];
+    const projectedVersions: Record<string, string> = {};
+    const dreamingWatermark: Record<string, string> = {};
+    const bootstrapVersions: Record<string, string> = {};
+    const rebuildVersions: Record<string, string> = {};
+    let hasWatermarkRows = false;
+    let hasRebuildRows = false;
+    if (this.hasTable('memory_topic_versions')) {
+      const versionRows = this.database.prepare('SELECT kind, entry_key, version FROM memory_topic_versions WHERE namespace = ?')
+        .all(namespace) as Array<{ kind: string; entry_key: string; version: string }>;
+      for (const entry of versionRows) {
+        if (entry.kind === 'projected') projectedVersions[entry.entry_key] = entry.version;
+        else if (entry.kind === 'dreaming_watermark') { dreamingWatermark[entry.entry_key] = entry.version; hasWatermarkRows = true; }
+        else if (entry.kind === 'bootstrap') bootstrapVersions[entry.entry_key] = entry.version;
+        else if (entry.kind === 'rebuild') { rebuildVersions[entry.entry_key] = entry.version; hasRebuildRows = true; }
+      }
+    }
+    const state: MemoryTopicState = {
+      topics,
+      jobs,
+      projectedVersions,
+      ...(meta.failedJobDeferrals !== undefined ? { failedJobDeferrals: meta.failedJobDeferrals } : {}),
+      ...(meta.dreaming !== undefined ? { dreaming: meta.dreaming } : {}),
+      ...(meta.hasDreamingWatermark || hasWatermarkRows ? { dreamingWatermark } : {}),
+      ...(meta.lastAutoDreamingAt !== undefined ? { lastAutoDreamingAt: meta.lastAutoDreamingAt } : {}),
+      ...(meta.dreamingSnapshots !== undefined ? { dreamingSnapshots: meta.dreamingSnapshots } : {}),
+      ...(meta.bootstrap !== undefined ? { bootstrap: { ...meta.bootstrap, sourceVersions: bootstrapVersions } } : {}),
+      ...(meta.hasRebuildVersions || hasRebuildRows ? { rebuildVersions } : {}),
+      ...(meta.sectionMembershipVersion !== undefined ? { sectionMembershipVersion: meta.sectionMembershipVersion } : {}),
+      ...(meta.recoveryVersion !== undefined ? { recoveryVersion: meta.recoveryVersion } : {}),
+      ...(meta.sectionBackfill !== undefined ? { sectionBackfill: meta.sectionBackfill } : {}),
+    };
+    return state;
+  }
+
+  private persistMemoryTopicState(
+    namespace: string,
+    beforeState: MemoryTopicState | undefined,
+    afterState: MemoryTopicState,
+    updatedAt: string,
+  ): void {
+    const existing = this.database.prepare("SELECT json_extract(state_json, '$.storageFormat') AS fmt FROM memory_topic_state WHERE namespace = ?")
+      .get(namespace) as { fmt: number | null } | undefined;
+    const incremental = existing?.fmt === 2 && beforeState !== undefined;
+    const afterMeta = this.extractTopicStateMeta(afterState);
+    const beforeMeta = incremental ? this.extractTopicStateMeta(beforeState) : undefined;
+    if (!incremental || !isDeepStrictEqual(beforeMeta, afterMeta)) {
+      this.database.prepare(`
+        INSERT INTO memory_topic_state (namespace, state_json, updated_at) VALUES (?, ?, ?)
+        ON CONFLICT (namespace) DO UPDATE SET state_json = excluded.state_json, updated_at = excluded.updated_at
+      `).run(namespace, JSON.stringify(afterMeta), updatedAt);
+    }
+
+    const upsertTopic = this.database.prepare(`
+      INSERT INTO memory_topics (namespace, id, position, payload_json, updated_at) VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT (namespace, id) DO UPDATE SET position = excluded.position, payload_json = excluded.payload_json, updated_at = excluded.updated_at
+    `);
+    if (!incremental) {
+      this.database.prepare('DELETE FROM memory_topics WHERE namespace = ?').run(namespace);
+      afterState.topics.forEach((topic, position) => {
+        upsertTopic.run(namespace, topic.id, position, JSON.stringify(topic), topic.updatedAt);
+      });
+    } else {
+      const previousTopics = new Map(beforeState.topics.map((topic, position) => [topic.id, { topic, position }]));
+      afterState.topics.forEach((topic, position) => {
+        const prev = previousTopics.get(topic.id);
+        if (!prev || prev.position !== position || (prev.topic !== topic && !isDeepStrictEqual(prev.topic, topic))) {
+          upsertTopic.run(namespace, topic.id, position, JSON.stringify(topic), topic.updatedAt);
+        }
+        previousTopics.delete(topic.id);
+      });
+      if (previousTopics.size > 0) {
+        const delTopic = this.database.prepare('DELETE FROM memory_topics WHERE namespace = ? AND id = ?');
+        for (const removedId of previousTopics.keys()) delTopic.run(namespace, removedId);
+      }
+    }
+
+    const upsertJob = this.database.prepare(`
+      INSERT INTO memory_topic_jobs (namespace, id, position, status, attempts, updated_at, lease_until, payload_json)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT (namespace, id) DO UPDATE SET
+        position = excluded.position, status = excluded.status, attempts = excluded.attempts,
+        updated_at = excluded.updated_at, lease_until = excluded.lease_until, payload_json = excluded.payload_json
+    `);
+    if (!incremental) {
+      this.database.prepare('DELETE FROM memory_topic_jobs WHERE namespace = ?').run(namespace);
+      afterState.jobs.forEach((job, position) => {
+        upsertJob.run(namespace, job.id, position, job.status, job.attempts, job.updatedAt, job.leaseUntil ?? null, JSON.stringify(job));
+      });
+    } else {
+      const previousJobs = new Map(beforeState.jobs.map((job, position) => [job.id, { job, position }]));
+      afterState.jobs.forEach((job, position) => {
+        const prev = previousJobs.get(job.id);
+        if (!prev || prev.position !== position || (prev.job !== job && !isDeepStrictEqual(prev.job, job))) {
+          upsertJob.run(namespace, job.id, position, job.status, job.attempts, job.updatedAt, job.leaseUntil ?? null, JSON.stringify(job));
+        }
+        previousJobs.delete(job.id);
+      });
+      if (previousJobs.size > 0) {
+        const delJob = this.database.prepare('DELETE FROM memory_topic_jobs WHERE namespace = ? AND id = ?');
+        for (const removedId of previousJobs.keys()) delJob.run(namespace, removedId);
+      }
+    }
+
+    const upsertVersion = this.database.prepare(`
+      INSERT INTO memory_topic_versions (namespace, kind, entry_key, version) VALUES (?, ?, ?, ?)
+      ON CONFLICT (namespace, kind, entry_key) DO UPDATE SET version = excluded.version
+    `);
+    const deleteVersion = this.database.prepare('DELETE FROM memory_topic_versions WHERE namespace = ? AND kind = ? AND entry_key = ?');
+    const syncVersionMap = (
+      kind: 'projected' | 'dreaming_watermark' | 'bootstrap' | 'rebuild',
+      prevMap: Record<string, string> | undefined,
+      nextMap: Record<string, string> | undefined,
+    ): void => {
+      if (!incremental) {
+        this.database.prepare('DELETE FROM memory_topic_versions WHERE namespace = ? AND kind = ?').run(namespace, kind);
+        if (nextMap) {
+          for (const [entryKey, version] of Object.entries(nextMap)) upsertVersion.run(namespace, kind, entryKey, version);
+        }
+        return;
+      }
+      if (prevMap === nextMap) return;
+      if (nextMap) {
+        for (const entryKey in nextMap) {
+          if (!Object.hasOwn(nextMap, entryKey)) continue;
+          const version = nextMap[entryKey]!;
+          if (prevMap?.[entryKey] !== version) upsertVersion.run(namespace, kind, entryKey, version);
+        }
+      }
+      if (prevMap) {
+        for (const entryKey in prevMap) {
+          if (!Object.hasOwn(prevMap, entryKey)) continue;
+          if (!nextMap || !Object.hasOwn(nextMap, entryKey)) deleteVersion.run(namespace, kind, entryKey);
+        }
+      }
+    };
+    syncVersionMap('projected', beforeState?.projectedVersions, afterState.projectedVersions);
+    syncVersionMap('dreaming_watermark', beforeState?.dreamingWatermark, afterState.dreamingWatermark);
+    syncVersionMap('bootstrap', beforeState?.bootstrap?.sourceVersions, afterState.bootstrap?.sourceVersions);
+    syncVersionMap('rebuild', beforeState?.rebuildVersions, afterState.rebuildVersions);
   }
 
   async loadDerivationLeases(namespace: string): Promise<LoadedDerivationLeases | null> {
@@ -2399,15 +2713,25 @@ export class SqliteStorage implements StorageAdapter {
           const rows = this.database.prepare(`SELECT * FROM ${table} WHERE namespace = ? AND status = 'running'`).all(key) as unknown as BlockSummaryJobRow[];
           for (const row of rows) jobs.push({ kind, id: row.block_id, attempts: row.attempts, updatedAt: row.updated_at, leaseUntil: row.lease_until ?? null });
         }
-        for (const [kind, table, expression] of [['graph', 'graph_state', 'state.jobs_json'],
-          ['topic', 'memory_topic_state', "state.state_json, '$.jobs'"]] as const) {
-          if (!this.database.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table)) continue;
+        if (this.hasTable('graph_state')) {
           const rows = this.database.prepare(`SELECT json_extract(j.value, '$.id') AS id,
             json_extract(j.value, '$.attempts') AS attempts, json_extract(j.value, '$.updatedAt') AS updatedAt,
             json_extract(j.value, '$.leaseUntil') AS leaseUntil
-            FROM ${table} AS state, json_each(${expression}) AS j
+            FROM graph_state AS state, json_each(state.jobs_json) AS j
             WHERE state.namespace = ? AND json_extract(j.value, '$.status') = 'running'`).all(key) as unknown as Array<Omit<LoadedDerivationLeases['jobs'][number], 'kind'>>;
-          for (const row of rows) jobs.push({ ...row, kind });
+          for (const row of rows) jobs.push({ ...row, kind: 'graph' });
+        }
+        if (this.isTopicStateSplit(key)) {
+          const rows = this.database.prepare(`SELECT id, attempts, updated_at AS updatedAt, lease_until AS leaseUntil
+            FROM memory_topic_jobs WHERE namespace = ? AND status = 'running'`).all(key) as unknown as Array<Omit<LoadedDerivationLeases['jobs'][number], 'kind'>>;
+          for (const row of rows) jobs.push({ ...row, kind: 'topic' });
+        } else if (this.hasTable('memory_topic_state')) {
+          const rows = this.database.prepare(`SELECT json_extract(j.value, '$.id') AS id,
+            json_extract(j.value, '$.attempts') AS attempts, json_extract(j.value, '$.updatedAt') AS updatedAt,
+            json_extract(j.value, '$.leaseUntil') AS leaseUntil
+            FROM memory_topic_state AS state, json_each(state.state_json, '$.jobs') AS j
+            WHERE state.namespace = ? AND json_extract(j.value, '$.status') = 'running'`).all(key) as unknown as Array<Omit<LoadedDerivationLeases['jobs'][number], 'kind'>>;
+          for (const row of rows) jobs.push({ ...row, kind: 'topic' });
         }
       }
       this.database.exec('COMMIT');
@@ -2424,7 +2748,15 @@ export class SqliteStorage implements StorageAdapter {
     if (this.readonly) throw new Error('Cannot renew a read-only derivation');
     return this.immediateTransaction(() => {
       const until = new Date(now + (kind === 'topic' ? TOPIC_LEASE_MS : DERIVATION_LEASE_MS)).toISOString();
-      if (kind === 'graph' || kind === 'topic') {
+      if (kind === 'topic' && this.isTopicStateSplit(namespace)) {
+        const row = this.database.prepare('SELECT status, attempts, updated_at, lease_until, payload_json FROM memory_topic_jobs WHERE namespace = ? AND id = ?')
+          .get(namespace, id) as { status: string; attempts: number; updated_at: string; lease_until: string | null; payload_json: string } | undefined;
+        if (!row || row.status !== 'running' || row.attempts !== attempts || row.updated_at !== claimedAt || !(Date.parse(row.lease_until ?? '') > now)) return null;
+        const job = parseJson<TopicProjectionJob>(row.payload_json, 'memory_topic_jobs.payload_json');
+        job.leaseUntil = until;
+        this.database.prepare('UPDATE memory_topic_jobs SET lease_until = ?, payload_json = ? WHERE namespace = ? AND id = ?')
+          .run(until, JSON.stringify(job), namespace, id);
+      } else if (kind === 'graph' || kind === 'topic') {
         const sql = kind === 'graph' ? 'SELECT jobs_json FROM graph_state WHERE namespace = ?'
           : "SELECT json_extract(state_json, '$.jobs') AS jobs_json FROM memory_topic_state WHERE namespace = ?";
         const row = this.database.prepare(sql).get(namespace) as { jobs_json: string | null } | undefined;
@@ -2493,7 +2825,8 @@ export class SqliteStorage implements StorageAdapter {
           .run(BACKGROUND_WORK_INDEX_VERSION);
       }
       for (const table of ['memory_spaces', 'blocks', 'block_summary_jobs', 'extraction_jobs', 'graph_state',
-        'memory_topic_state', 'events', 'agent_events', 'event_sources', 'agent_event_sources', 'event_metadata', 'event_merge_sources']) {
+        'memory_topic_state', 'memory_topics', 'memory_topic_jobs', 'memory_topic_versions',
+        'events', 'agent_events', 'event_sources', 'agent_event_sources', 'event_metadata', 'event_merge_sources']) {
         for (const operation of ['INSERT', 'UPDATE', 'DELETE']) {
           if (table === 'memory_spaces' && operation === 'DELETE') continue;
           const row = operation === 'DELETE' ? 'old' : 'new';
@@ -2552,7 +2885,7 @@ export class SqliteStorage implements StorageAdapter {
             attempts: row.attempts, lastError: row.last_error, nextRetryAt: row.next_retry_at,
             updatedAt: row.updated_at, ...(row.lease_until == null ? {} : { leaseUntil: row.lease_until }) }));
         const graph = this.database.prepare('SELECT jobs_json FROM graph_state WHERE namespace = ?').get(namespace) as { jobs_json: string } | undefined;
-        const topics = this.database.prepare('SELECT state_json FROM memory_topic_state WHERE namespace = ?').get(namespace) as { state_json: string } | undefined;
+        const memoryTopicState = this.readMemoryTopicState(namespace);
         const space = this.database.prepare('SELECT block_turn_size FROM memory_spaces WHERE namespace = ?').get(namespace) as { block_turn_size: number };
         if (!space) continue;
         const tail = this.database.prepare(`SELECT 1 FROM messages WHERE namespace = ? AND block_id IS NULL AND role = 'user'
@@ -2571,7 +2904,7 @@ export class SqliteStorage implements StorageAdapter {
           graphProjectionJobs: graph ? parseJson<GraphProjectionJob[]>(graph.jobs_json, 'graph_state.jobs_json') : [],
           events,
           agentEvents,
-          ...(topics ? { memoryTopicState: parseJson<MemoryTopicState>(topics.state_json, 'memory_topic_state.state_json') } : {}),
+          ...(memoryTopicState ? { memoryTopicState } : {}),
           sealableTail: Boolean(tail),
         });
         this.immediateTransaction(() => {
@@ -2870,22 +3203,41 @@ export class SqliteStorage implements StorageAdapter {
     });
     // Runs for every schema version, including the current one: event_vectors
     // is a side table that is not part of the versioned snapshot shape, so no
-    // schema-version branch can carry this column. The check itself is a
-    // PRAGMA read, so an already-migrated database does no write here.
-    this.ensureEventVectorContentHashColumn();
+    // schema-version branch can carry these columns/indexes. The checks are
+    // cheap PRAGMA reads, so an already-migrated database does no write here.
+    this.ensureEventVectorStorage();
     this.assertSchemaVersion();
   }
 
   /**
-   * event_vectors gained `content_hash` — the fingerprint of the text the
-   * vector was computed from. Without it a vector stayed "valid" forever after
-   * a card body was rewritten (edit / merge), so facts merged into a kept card
-   * were never semantically reachable.
+   * Ensure event_vectors carries `content_hash`, binary `vector_blob`, and the
+   * `(namespace, model)` index so full-partition reads avoid scanning old models.
    */
-  private ensureEventVectorContentHashColumn(): void {
+  private ensureEventVectorStorage(): void {
     if (!this.hasColumn('event_vectors', 'content_hash')) {
       this.database.exec('ALTER TABLE event_vectors ADD COLUMN content_hash TEXT');
     }
+    if (!this.hasColumn('event_vectors', 'vector_blob')) {
+      this.database.exec('ALTER TABLE event_vectors ADD COLUMN vector_blob BLOB');
+    }
+    this.database.exec('CREATE INDEX IF NOT EXISTS event_vectors_namespace_model_idx ON event_vectors(namespace, model)');
+  }
+
+  private refreshEventVectorSchemaFlags(): void {
+    this.hasEventVectorTable = Boolean(
+      this.database.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'event_vectors'").get(),
+    );
+    if (!this.hasEventVectorTable) {
+      this.hasEventVectorContentHash = false;
+      this.hasEventVectorBlob = false;
+      return;
+    }
+    const cols = new Set(
+      (this.database.prepare("PRAGMA table_info('event_vectors')").all() as unknown as Array<{ name: string }>)
+        .map(row => row.name),
+    );
+    this.hasEventVectorContentHash = cols.has('content_hash');
+    this.hasEventVectorBlob = cols.has('vector_blob');
   }
 
   private hasColumn(table: string, column: string): boolean {
@@ -3038,6 +3390,7 @@ export class SqliteStorage implements StorageAdapter {
         WHERE agent_events.namespace = event_vectors.namespace AND agent_events.id = event_vectors.event_id
       )
     `);
+    this.eventVectorCache.clear();
   }
 
   private enableRawSearchFts(): void {
@@ -3202,21 +3555,68 @@ export class SqliteStorage implements StorageAdapter {
       .all() as unknown as NamespaceRevision[];
   }
 
+  private dataVersion(): number {
+    const row = this.database.prepare('PRAGMA data_version').get() as { data_version?: number } | undefined;
+    return row?.data_version ?? 0;
+  }
+
+  private eventVectorCacheKey(namespace: string, model: string): string {
+    return `${namespace}\u0000${model}`;
+  }
+
+  /**
+   * PRAGMA data_version increments whenever another SQLite connection or
+   * process commits a write. Checking it (~10 µs) keeps the in-memory vector
+   * cache consistent across concurrent connections without touching disk.
+   */
+  private syncEventVectorCache(): void {
+    const version = this.dataVersion();
+    if (this.eventVectorCacheDataVersion !== -1 && version !== this.eventVectorCacheDataVersion) {
+      this.eventVectorCache.clear();
+    }
+    this.eventVectorCacheDataVersion = version;
+  }
+
+  private evictCachedEventVector(namespace: string, eventId: string, model?: string): void {
+    if (this.eventVectorCache.size === 0) return;
+    if (model !== undefined) {
+      this.eventVectorCache.get(this.eventVectorCacheKey(namespace, model))?.delete(eventId);
+      return;
+    }
+    const prefix = `${namespace}\u0000`;
+    for (const [key, entries] of this.eventVectorCache) {
+      if (key.startsWith(prefix)) entries.delete(eventId);
+    }
+  }
+
   /**
    * Persist one embedding vector for an Event (semantic recall side table).
-   * Works for both pools: the row is keyed by (namespace, event_id, model) and
-   * deliberately has no foreign key, because an Event may live in the passive
-   * `events` table or in the isolated `agent_events` table.
+   * Stores compact 4-byte Float32 little-endian BLOBs (`vector_blob`) with an
+   * empty `vector_json` placeholder (5x smaller than JSON text) and updates the
+   * in-memory Float32Array cache incrementally.
    */
   setEventVector(
     namespace: string, eventId: string, model: string, dimension: number,
-    vector: readonly number[], contentHash?: string | null,
+    vector: ArrayLike<number>, contentHash?: string | null,
   ): void {
     this.assertOpen();
-    this.database.prepare(`
-      INSERT OR REPLACE INTO event_vectors (namespace, event_id, model, dimension, vector_json, content_hash, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
-    `).run(namespace, eventId, model, dimension, JSON.stringify(vector), contentHash ?? null, new Date().toISOString());
+    this.syncEventVectorCache();
+    const { blob, float32, norm } = encodeFloat32Vector(vector);
+    const effectiveDimension = dimension > 0 ? dimension : float32.length;
+    const hash = contentHash ?? null;
+    if (this.hasEventVectorBlob) {
+      this.database.prepare(`
+        INSERT OR REPLACE INTO event_vectors (namespace, event_id, model, dimension, vector_json, vector_blob, content_hash, created_at)
+        VALUES (?, ?, ?, ?, '', ?, ?, ?)
+      `).run(namespace, eventId, model, effectiveDimension, blob, hash, new Date().toISOString());
+    } else {
+      this.database.prepare(`
+        INSERT OR REPLACE INTO event_vectors (namespace, event_id, model, dimension, vector_json, content_hash, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+      `).run(namespace, eventId, model, effectiveDimension, JSON.stringify(Array.from(float32)), hash, new Date().toISOString());
+    }
+    const cached = this.eventVectorCache.get(this.eventVectorCacheKey(namespace, model));
+    if (cached) cached.set(eventId, { vector: float32, norm, contentHash: hash });
   }
 
   /**
@@ -3226,70 +3626,142 @@ export class SqliteStorage implements StorageAdapter {
    */
   deleteEventVector(namespace: string, eventId: string, model?: string): number {
     this.assertOpen();
+    this.syncEventVectorCache();
     const result = model === undefined
       ? this.database.prepare('DELETE FROM event_vectors WHERE namespace = ? AND event_id = ?').run(namespace, eventId)
       : this.database.prepare('DELETE FROM event_vectors WHERE namespace = ? AND event_id = ? AND model = ?').run(namespace, eventId, model);
+    this.evictCachedEventVector(namespace, eventId, model);
     return Number(result.changes);
   }
 
   /** Load one Event vector under a specific model, or null when absent. */
   getEventVector(namespace: string, eventId: string, model: string): { dimension: number; vector: number[]; contentHash: string | null } | null {
     this.assertOpen();
-    const columns = this.hasColumn('event_vectors', 'content_hash')
-      ? 'dimension, vector_json, content_hash' : 'dimension, vector_json, NULL AS content_hash';
+    if (!this.hasEventVectorTable) return null;
+    this.syncEventVectorCache();
+    const cached = this.eventVectorCache.get(this.eventVectorCacheKey(namespace, model));
+    if (cached) {
+      const entry = cached.get(eventId);
+      return entry ? { dimension: entry.vector.length, vector: Array.from(entry.vector), contentHash: entry.contentHash } : null;
+    }
+    const blobColumn = this.hasEventVectorBlob ? 'vector_blob' : 'NULL AS vector_blob';
+    const jsonColumn = this.hasEventVectorBlob ? "CASE WHEN vector_blob IS NULL THEN vector_json ELSE '' END AS vector_json" : 'vector_json';
+    const hashColumn = this.hasEventVectorContentHash ? 'content_hash' : 'NULL AS content_hash';
     const row = this.database.prepare(
-      `SELECT ${columns} FROM event_vectors WHERE namespace = ? AND event_id = ? AND model = ?`
-    ).get(namespace, eventId, model) as { dimension: number; vector_json: string; content_hash: string | null } | undefined;
+      `SELECT dimension, ${blobColumn}, ${jsonColumn}, ${hashColumn} FROM event_vectors WHERE namespace = ? AND event_id = ? AND model = ?`
+    ).get(namespace, eventId, model) as { dimension: number; vector_blob: Uint8Array | null; vector_json: string; content_hash: string | null } | undefined;
     if (!row) return null;
-    let vector: number[];
+    if (row.vector_blob) {
+      const float32 = decodeFloat32Vector(row.vector_blob, row.dimension);
+      return float32 ? { dimension: row.dimension, vector: Array.from(float32), contentHash: row.content_hash ?? null } : null;
+    }
+    if (!row.vector_json) return null;
     try {
-      vector = JSON.parse(row.vector_json) as number[];
+      const parsed = JSON.parse(row.vector_json) as unknown;
+      return Array.isArray(parsed) ? { dimension: row.dimension, vector: parsed as number[], contentHash: row.content_hash ?? null } : null;
     } catch {
       return null;
     }
-    return Array.isArray(vector) ? { dimension: row.dimension, vector, contentHash: row.content_hash ?? null } : null;
+  }
+
+  /**
+   * Load every Event vector under one model in a namespace as a cached
+   * ReadonlyMap of aligned Float32Array + precomputed L2 norm.
+   *
+   * Zero SQLite reads and zero JSON.parse on cache hits. Legacy `vector_json`
+   * rows are decoded once and lazily converted in bounded batches to compact
+   * `vector_blob` rows when opened read-write.
+   */
+  listEventFloat32Vectors(namespace: string, model: string): ReadonlyMap<string, EventVectorEntry> {
+    this.assertOpen();
+    if (!this.hasEventVectorTable) return new Map();
+    this.syncEventVectorCache();
+    const cacheKey = this.eventVectorCacheKey(namespace, model);
+    const existing = this.eventVectorCache.get(cacheKey);
+    if (existing) {
+      // Refresh LRU order.
+      this.eventVectorCache.delete(cacheKey);
+      this.eventVectorCache.set(cacheKey, existing);
+      return existing;
+    }
+    const blobColumn = this.hasEventVectorBlob ? 'vector_blob' : 'NULL AS vector_blob';
+    const jsonColumn = this.hasEventVectorBlob ? "CASE WHEN vector_blob IS NULL THEN vector_json ELSE '' END AS vector_json" : 'vector_json';
+    const hashColumn = this.hasEventVectorContentHash ? 'content_hash' : 'NULL AS content_hash';
+    const rows = this.database.prepare(
+      `SELECT event_id, dimension, ${blobColumn}, ${jsonColumn}, ${hashColumn} FROM event_vectors WHERE namespace = ? AND model = ?`
+    ).all(namespace, model) as Array<{ event_id: string; dimension: number; vector_blob: Uint8Array | null; vector_json: string; content_hash: string | null }>;
+    const entries = new Map<string, EventVectorEntry>();
+    const toMigrate: Array<{ eventId: string; blob: Uint8Array; dimension: number }> = [];
+    for (const row of rows) {
+      if (row.vector_blob) {
+        const float32 = decodeFloat32Vector(row.vector_blob, row.dimension);
+        if (float32) {
+          entries.set(row.event_id, { vector: float32, norm: computeVectorNorm(float32), contentHash: row.content_hash ?? null });
+        }
+        continue;
+      }
+      if (!row.vector_json) continue;
+      try {
+        const parsed = JSON.parse(row.vector_json) as unknown;
+        if (!Array.isArray(parsed) || parsed.length === 0) continue;
+        const { blob, float32, norm } = encodeFloat32Vector(parsed as number[]);
+        entries.set(row.event_id, { vector: float32, norm, contentHash: row.content_hash ?? null });
+        if (!this.readonly && this.hasEventVectorBlob && toMigrate.length < SqliteStorage.LEGACY_VECTOR_MIGRATION_BATCH) {
+          toMigrate.push({ eventId: row.event_id, blob, dimension: float32.length });
+        }
+      } catch {
+        // A malformed vector simply behaves like a missing one.
+      }
+    }
+    if (toMigrate.length > 0) {
+      try {
+        this.immediateTransaction(() => {
+          const update = this.database.prepare(
+            "UPDATE event_vectors SET vector_blob = ?, vector_json = '', dimension = ? WHERE namespace = ? AND event_id = ? AND model = ? AND vector_blob IS NULL"
+          );
+          for (const item of toMigrate) {
+            update.run(item.blob, item.dimension, namespace, item.eventId, model);
+          }
+        });
+      } catch {
+        // Never fail a read pass if another writer holds the lock during lazy BLOB backfill.
+      }
+    }
+    this.eventVectorCache.set(cacheKey, entries);
+    while (this.eventVectorCache.size > SqliteStorage.EVENT_VECTOR_CACHE_MAX_PARTITIONS) {
+      const oldestKey = this.eventVectorCache.keys().next().value;
+      if (oldestKey === undefined) break;
+      this.eventVectorCache.delete(oldestKey);
+    }
+    return entries;
   }
 
   /**
    * Load every Event vector under one model in a namespace as a Map keyed by
-   * event id. One query and one JSON.parse per row replaces N single-row
-   * lookups for a retrieval pass. Malformed rows are skipped silently.
+   * event id. Backed by the binary Float32Array cache.
    */
   listEventVectors(namespace: string, model: string): Map<string, number[]> {
-    const records = this.listEventVectorRecords(namespace, model);
+    const entries = this.listEventFloat32Vectors(namespace, model);
     const result = new Map<string, number[]>();
-    for (const [id, record] of records) result.set(id, record.vector);
+    for (const [id, entry] of entries) result.set(id, Array.from(entry.vector));
     return result;
   }
 
   /**
    * Like listEventVectors but also returns the content fingerprint the vector
-   * was computed from. A row written before the fingerprint column existed has
-   * a null hash and is treated as stale by the read path, which forces a
-   * recompute instead of trusting a vector that may describe older text.
+   * was computed from. Backed by the binary Float32Array cache.
    */
   listEventVectorRecords(namespace: string, model: string): Map<string, { vector: number[]; contentHash: string | null }> {
-    this.assertOpen();
-    const columns = this.hasColumn('event_vectors', 'content_hash')
-      ? 'event_id, vector_json, content_hash' : 'event_id, vector_json, NULL AS content_hash';
-    const rows = this.database.prepare(
-      `SELECT ${columns} FROM event_vectors WHERE namespace = ? AND model = ?`
-    ).all(namespace, model) as Array<{ event_id: string; vector_json: string; content_hash: string | null }>;
+    const entries = this.listEventFloat32Vectors(namespace, model);
     const result = new Map<string, { vector: number[]; contentHash: string | null }>();
-    for (const row of rows) {
-      try {
-        const parsed = JSON.parse(row.vector_json) as unknown;
-        if (Array.isArray(parsed)) result.set(row.event_id, { vector: parsed as number[], contentHash: row.content_hash ?? null });
-      } catch {
-        // A malformed vector simply behaves like a missing one.
-      }
-    }
+    for (const [id, entry] of entries) result.set(id, { vector: Array.from(entry.vector), contentHash: entry.contentHash });
     return result;
   }
 
   /** Event IDs that already carry a vector under one model in a namespace. */
   listEventVectorIds(namespace: string, model: string): Set<string> {
     this.assertOpen();
+    if (!this.hasEventVectorTable) return new Set();
     const rows = this.database.prepare(
       'SELECT event_id FROM event_vectors WHERE namespace = ? AND model = ?'
     ).all(namespace, model) as Array<{ event_id: string }>;

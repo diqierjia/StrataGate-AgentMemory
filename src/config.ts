@@ -47,6 +47,7 @@ export interface Config {
   embeddingUrl?: string
   embeddingKey?: string
   embeddingModel?: string
+  embeddingBatchSize?: number
   vectorWeight?: number
   embeddingMinScore?: number
   rerankUrl?: string
@@ -86,6 +87,7 @@ export interface ResolvedConfig {
   embeddingUrl?: string
   embeddingKey?: string
   embeddingModel?: string
+  embeddingBatchSize?: number
   vectorWeight?: number
   embeddingMinScore?: number
   rerankUrl?: string
@@ -193,6 +195,9 @@ export const Config = z.object({
   embeddingModel: z.string().default('')
     .description('Embedding 模型名')
     .comment('例如 BAAI/bge-m3。换模型后旧向量不会被删除，只是不再参与检索。'),
+  embeddingBatchSize: z.natural().min(1).max(256)
+    .description('Embedding 单批上限')
+    .comment('可选；不填时默认从 20 起，遇到服务端批上限 400 错误时会自动二分降批并记住可用上限。'),
   vectorWeight: z.number().step(0.1).min(0).max(5).default(1)
     .description('向量召回在检索中的占比权重')
     .comment('语义召回与关键词召回按权重融合：1 为平权，0 为不启用向量车道。'),
@@ -257,6 +262,7 @@ export function resolveConfig(config: Config): ResolvedConfig {
   if (dailyNotesTimeZone !== undefined) new Intl.DateTimeFormat('en-US', { timeZone: dailyNotesTimeZone }).format()
   if (config.dailyNotesContextMaxChars !== undefined && (!Number.isSafeInteger(config.dailyNotesContextMaxChars) || config.dailyNotesContextMaxChars < 1024)) throw new TypeError('dailyNotesContextMaxChars must be an integer >= 1024')
   if (dailyNotesInjectionDays !== undefined && (!Number.isSafeInteger(dailyNotesInjectionDays) || dailyNotesInjectionDays < 1 || dailyNotesInjectionDays > 30)) throw new TypeError('dailyNotesInjectionDays must be an integer between 1 and 30')
+  if (config.embeddingBatchSize !== undefined && (!Number.isSafeInteger(config.embeddingBatchSize) || config.embeddingBatchSize < 1 || config.embeddingBatchSize > 256)) throw new TypeError('embeddingBatchSize must be an integer between 1 and 256')
   return {
     sessionMemoryEnabled: sessionMemoryEnabled ?? true,
     dailyNotesInjectionDays: dailyNotesInjectionDays ?? 3,
@@ -279,6 +285,7 @@ export function resolveConfig(config: Config): ResolvedConfig {
     ...(config.embeddingUrl !== undefined ? { embeddingUrl: config.embeddingUrl.trim() } : {}),
     ...(config.embeddingKey !== undefined ? { embeddingKey: config.embeddingKey.trim() } : {}),
     ...(config.embeddingModel !== undefined ? { embeddingModel: config.embeddingModel.trim() } : {}),
+    ...(config.embeddingBatchSize !== undefined ? { embeddingBatchSize: config.embeddingBatchSize } : {}),
     ...(config.vectorWeight !== undefined
       ? { vectorWeight: Math.min(5, Math.max(0, config.vectorWeight)) }
       : {}),
