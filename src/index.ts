@@ -30,7 +30,7 @@ import type {} from '@deepseek-ai/dsh-agent-default-model'
 import type {} from '@deepseek-ai/cordis-plugin-loader'
 import type {} from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-llm'
-import type {} from '@deepseek-ai/dsh-session'
+import type { Session } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-settings'
 import type {} from '@deepseek-ai/dsh-system-prompt'
 import type {} from '@deepseek-ai/dsh-tools'
@@ -147,6 +147,16 @@ export async function apply(ctx: Context, config: StrataGateConfig): Promise<() 
   }, () => feedbackWebOrigin(ctx), undefined, (sessionId) => {
     const sessions = ctx.get('sessions') as Context['sessions'] | undefined
     return sessions?.get(sessionId as never)
+  }, async (sessionId) => {
+    const sessions = ctx.get('sessions') as Context['sessions'] | undefined
+    const existing = sessions?.get(sessionId as never)
+    if (existing) return existing
+    const controller = ctx.get('sessionController') as {
+      resolveAgent?: (id: string) => Promise<{ agent?: { session?: Session }; error?: unknown } | undefined>
+    } | undefined
+    if (typeof controller?.resolveAgent !== 'function') return undefined
+    const resolvedAgent = await controller.resolveAgent(sessionId)
+    return resolvedAgent?.agent?.session ?? sessions?.get(sessionId as never)
   })
   const dreamingSessions = new DshDreamingSessions(ctx, runtime, () => models.dreamingModelOptions())
   runtime.setDreamingHost(dreamingSessions)

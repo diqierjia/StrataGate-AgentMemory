@@ -418,19 +418,8 @@ async function main() {
     assert.equal(overview.readonly, true, 'StrataGate admin overview unavailable')
     console.log(`[test:e2e-surface-real] Connected to DSH web (${dsh.origin}), StrataGate v${overview.pluginVersion}`)
 
-    // Mount all target sessions live into DSH SessionManager via session/rename
-    const allTargets = [...switchTargets, ...(compactedTarget ? [compactedTarget] : [])]
-    const mounted = new Set()
-    for (const item of allTargets) {
-      const sid = item.block.thread_id
-      if (mounted.has(sid)) continue
-      mounted.add(sid)
-      await rpcCall(dsh.origin, dsh.cookie, 'session/rename', {
-        request: { sessionId: sid, title: String(item.block.l0_title || sid).slice(0, 40) },
-      })
-    }
-
-    // 1. Verify every real switchable block can freely switch L5 -> L3 -> L0 -> L5
+    // Do NOT pre-open sessions via session/rename: verify StrataGate resumes unloaded real DSH 0.3 sessions on demand!
+    // 1. Verify every real switchable block can freely switch L5 -> L3 -> L0 -> L5 immediately from a cold DSH process
     for (const item of switchTargets) {
       const { namespace, id, thread_id: threadId } = item.block
       for (const level of ['L3', 'L0', 'L5', 'L3']) {
@@ -441,12 +430,19 @@ async function main() {
         assert.equal(res.status, 200, `${threadId}/${id} -> ${level} failed (${res.status}): ${JSON.stringify(body)}`)
         assert.equal(body.surfaceSync?.status, 'applied', `${threadId}/${id} -> ${level} was not applied: ${JSON.stringify(body.surfaceSync)}`)
       }
-      console.log(`[test:e2e-surface-real] PASS switchable block ${id} (${threadId}, dsh03Events=${item.hasDsh03PluginEvents}): L3 -> L0 -> L5 -> L3 applied`)
+      console.log(`[test:e2e-surface-real] PASS cold-resumed switchable block ${id} (${threadId}, dsh03Events=${item.hasDsh03PluginEvents}): L3 -> L0 -> L5 -> L3 applied`)
     }
 
-    // 2. Verify host-compacted block exposes hostCompacted=true and rejects with clear DSH compaction reason
+    // 2. Verify cold host-compacted block rejects with DSH compaction reason on demand, then exposes hostCompacted=true
     if (compactedTarget) {
       const { namespace, id, thread_id: threadId } = compactedTarget.block
+      const expRes = await fetch(`${dsh.origin}/api/stratagate/blocks/expand?namespace=${encodeURIComponent(namespace)}&blockId=${encodeURIComponent(id)}&level=L3`, {
+        method: 'PATCH', headers: { cookie: dsh.cookie },
+      })
+      const expBody = await expRes.json()
+      assert.equal(expRes.status, 409, `Expected 409 for host-compacted ${id}, got ${expRes.status}`)
+      assert.match(expBody.error || '', /DeepSeek Harness 自动压缩/, `Expected DSH compaction message, got: ${expBody.error}`)
+
       const listRes = await fetch(`${dsh.origin}/api/stratagate/memories?namespace=${encodeURIComponent(namespace)}&kind=blocks&threadId=${encodeURIComponent(threadId)}`, {
         headers: { cookie: dsh.cookie },
       })
@@ -456,17 +452,10 @@ async function main() {
       assert.equal(row.hostCompacted, true, `Expected hostCompacted=true for ${id}`)
       assert.equal(row.surfaceLevelKnown, false, `Expected surfaceLevelKnown=false for ${id}`)
       assert.equal(row.surfaceSync?.reason, 'host-compacted', `Expected host-compacted sync reason for ${id}`)
-
-      const expRes = await fetch(`${dsh.origin}/api/stratagate/blocks/expand?namespace=${encodeURIComponent(namespace)}&blockId=${encodeURIComponent(id)}&level=L3`, {
-        method: 'PATCH', headers: { cookie: dsh.cookie },
-      })
-      const expBody = await expRes.json()
-      assert.equal(expRes.status, 409, `Expected 409 for host-compacted ${id}, got ${expRes.status}`)
-      assert.match(expBody.error || '', /DeepSeek Harness 自动压缩/, `Expected DSH compaction message, got: ${expBody.error}`)
-      console.log(`[test:e2e-surface-real] PASS host-compacted block ${id} (${threadId}): hostCompacted=true, clean 409 rejection`)
+      console.log(`[test:e2e-surface-real] PASS cold-resumed host-compacted block ${id} (${threadId}): hostCompacted=true, clean 409 rejection`)
     }
 
-    // 3. Optional headless Playwright UI smoke on the live DSH web UI
+    // 3. Optional headless Playwright UI smoke on the live DSH web UI (including one-click jump to conversation)
     if (!values['no-browser']) {
       browser = await chromium.launch({ executablePath: resolveBrowserExecutable(), headless: true })
       const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: 'zh-CN', colorScheme: 'light' })
@@ -501,7 +490,14 @@ async function main() {
           assert(bodyText.includes('已压缩'), 'Expected UI to render 已压缩 for host-compacted block')
         }
       }
-      console.log('[test:e2e-surface-real] PASS headless browser UI verification')
+      // Verify one-click jump button navigates back to the selected conversation
+      const jumpBtn = page.locator('button.sg-conversation-jump').first()
+      await jumpBtn.waitFor({ state: 'visible', timeout: 10_000 })
+      await jumpBtn.click()
+      await page.waitForTimeout(1500)
+      const memoryUiVisible = await page.locator('[data-testid="stratagate-memory-ui"]').isVisible().catch(() => false)
+      assert.equal(memoryUiVisible, false, 'Expected 前往对话 button to navigate away from StrataGate memory panel into the conversation')
+      console.log('[test:e2e-surface-real] PASS headless browser UI + 前往对话 navigation verification')
     }
   } finally {
     if (browser) await browser.close().catch(() => {})

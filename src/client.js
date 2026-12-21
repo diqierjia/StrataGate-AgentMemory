@@ -558,7 +558,7 @@ window.__ModuleLoader__.load({
       .sg-profile-content{display:flex;align-items:center;min-width:0}.sg-profile-saved{flex-shrink:0;margin-left:8px;color:var(--sg-good);font-size:12px;white-space:nowrap}.sg-profile-save-feedback{margin:5px 0 0;color:var(--sg-warn);font-size:12px;line-height:1.5}.sg-profile-save-feedback p{margin:0}.sg-profile-save-feedback p+p{margin-top:3px}
       .sg-profile-summary.editing{align-items:start;padding:8px 0}.sg-profile-summary.editing>.sg-profile-label{padding-top:8px}.sg-profile-summary.editing>.sg-profile-action{visibility:hidden}.sg-profile-content .sg-profile-value{border:0;padding:0;background:transparent;text-align:left;font-family:inherit;cursor:text}.sg-profile-content .sg-profile-value:disabled{cursor:default}.sg-profile-editor{min-width:0;padding:0}.sg-profile-editor-foot{margin-top:5px}.sg-profile-actions .sg-save-button{padding:6px 10px;font-size:12px}
       @media(max-width:560px){.sg-profile-summary{grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto;gap:8px}.sg-profile-summary.editing{grid-template-columns:minmax(0,1fr) minmax(0,2fr)}.sg-profile-summary.editing>.sg-profile-action{display:none}.sg-profile-editor-foot{flex-wrap:wrap;gap:4px}.sg-profile-editor-foot .sg-profile-actions{margin-left:auto}.sg-profile-group{padding:11px 12px 2px}.sg-profile-label,.sg-profile-value{font-size:12px}}
-      .sg-layer-item{grid-template-columns:39px minmax(0,1fr) auto}.sg-layer-use,.sg-layer-using{display:flex;align-items:center;justify-content:center;min-width:0;max-width:10rem;padding:7px 10px;border:0;border-left:1px solid var(--sg-border);border-radius:0 6px 6px 0;background:transparent;color:var(--sg-accent);font:inherit;font-size:12px;line-height:1.45;white-space:normal;text-align:center}.sg-layer-use{cursor:pointer}.sg-layer-use:hover:not(:disabled){background:color-mix(in srgb,var(--sg-accent) 10%,transparent)}.sg-layer-use:focus-visible{outline:2px solid var(--sg-accent);outline-offset:-3px}.sg-layer-use:disabled{cursor:wait;opacity:.6}.sg-layer-using{color:var(--sg-muted)}.sg-layer-hint{margin:0 0 10px;color:var(--sg-muted);font-size:12px;line-height:1.6}.sg-selection-feedback{margin:0 12px 10px;padding:8px 10px;border-radius:6px;background:var(--sg-soft);color:var(--sg-muted);font-size:12px;line-height:1.6;overflow-wrap:anywhere}.sg-selection-feedback.applied{background:var(--sg-good-soft);color:var(--sg-good)}.sg-selection-feedback.error{background:var(--sg-danger-soft);color:var(--sg-danger)}.sg-ss-side .sg-selection-feedback{margin:10px 0 0}
+      .sg-layer-item{grid-template-columns:39px minmax(0,1fr) auto}.sg-layer-use,.sg-layer-using{display:flex;align-items:center;justify-content:center;min-width:0;max-width:10rem;padding:7px 10px;border:0;border-left:1px solid var(--sg-border);border-radius:0 6px 6px 0;background:transparent;color:var(--sg-accent);font:inherit;font-size:12px;line-height:1.45;white-space:normal;text-align:center}.sg-layer-use{cursor:pointer}.sg-layer-use:hover:not(:disabled){background:color-mix(in srgb,var(--sg-accent) 10%,transparent)}.sg-layer-use:focus-visible{outline:2px solid var(--sg-accent);outline-offset:-3px}.sg-layer-use:disabled{cursor:wait;opacity:.6}.sg-layer-using{color:var(--sg-muted)}.sg-layer-hint{margin:0 0 10px;color:var(--sg-muted);font-size:12px;line-height:1.6}.sg-selection-feedback{margin:0 12px 10px;padding:8px 10px;border-radius:6px;background:var(--sg-soft);color:var(--sg-muted);font-size:12px;line-height:1.6;overflow-wrap:anywhere}.sg-selection-feedback .sg-quiet-button{margin-left:6px;padding:2px 6px;color:var(--sg-accent);font-weight:500}.sg-selection-feedback.applied{background:var(--sg-good-soft);color:var(--sg-good)}.sg-selection-feedback.error{background:var(--sg-danger-soft);color:var(--sg-danger)}.sg-ss-side .sg-selection-feedback{margin:10px 0 0}
       ${eventDetailCss}
       ${topicDirectoryCss}
     `
@@ -709,6 +709,9 @@ window.__ModuleLoader__.load({
       .sg-pg-title{display:inline-flex;align-items:center;gap:10px;min-width:0}
       .sg-pg-end .sg-conversation{font-size:12px;gap:6px}
       .sg-pg-end .sg-conversation select{padding:4px 24px 4px 10px;border-radius:6px;background:var(--sg-page);color:var(--sg-text);font-size:12px}
+      .sg-pg-end .sg-conversation-jump{flex:0 0 auto;padding:4px 9px;border:1px solid var(--sg-border);border-radius:6px;background:var(--sg-page);color:var(--sg-accent);font-size:12px;line-height:1.4;white-space:nowrap;cursor:pointer}
+      .sg-pg-end .sg-conversation-jump:hover:not(:disabled){border-color:var(--sg-accent);background:color-mix(in srgb,var(--sg-accent) 8%,var(--sg-page))}
+      .sg-pg-end .sg-conversation-jump:disabled{cursor:wait;opacity:.55}
       .sg-pg-tag{display:inline-flex;align-items:center;gap:6px;color:var(--sg-muted);font-size:12px}
       .sg-pg-end{margin-left:auto;display:flex;align-items:center;gap:8px;min-width:0;max-width:100%}
       .sg-sw{width:10px;height:10px;flex:none;border-radius:2px;background:var(--sg-text)}
@@ -5219,7 +5222,7 @@ window.__ModuleLoader__.load({
       return block.hostCompacted === true || block.surfaceLevelKnown === false || !Number.isInteger(block.currentLevel) ? null : block.currentLevel
     }
 
-    function BlockSelectionFeedback({ block, feedback, onRefresh }) {
+    function BlockSelectionFeedback({ block, feedback, onRefresh, onOpenConversation }) {
       const value = feedback || block.surfaceSync
       if (!value || value.status === 'applied' && !feedback) return null
       if ((block.hostCompacted === true || value.reason === 'host-compacted') && !feedback) {
@@ -5233,7 +5236,9 @@ window.__ModuleLoader__.load({
       const selected = Number.isInteger(level) ? 'L' + level : '所选内容'
       const message = value.status === 'applied' ? value.message
         : ((value.status === 'pending' ? '已选择 ' + selected + '。' : '暂时无法应用 ' + selected + '。') + value.message + (current ? ' ' + current : ''))
+      const canOpen = value.status === 'pending' && value.reason === 'session-unloaded' && typeof onOpenConversation === 'function' && Boolean(block.threadId)
       return h('div', { className: 'sg-selection-feedback' + (value.status === 'blocked' ? ' error' : value.status === 'applied' ? ' applied' : ''), role: value.status === 'blocked' ? 'alert' : 'status' }, message,
+        canOpen ? h('button', { type: 'button', className: 'sg-quiet-button', onClick: () => void onOpenConversation(block.threadId) }, '打开这段对话 →') : null,
         value.uncertain && onRefresh ? h('button', { type: 'button', className: 'sg-quiet-button', onClick: onRefresh }, '刷新状态') : null)
     }
 
@@ -5531,7 +5536,7 @@ window.__ModuleLoader__.load({
             : h('div', { className: 'sg-daily-state' }, h('span', { className: 'sg-daily-icon-wrap' }, h(DailyIcon, { name: 'notebook' })), h('h3', null, '还没有笔记'), h('p', null, 'Agent 推进工作时会自动记录。'))))
     }
 
-    function ShortTermPage({ blocks, blockPage, openBlock, conversations, activeThreadId, namespace, onConversationChange, refresh, blockTurnSize = 6, usePluginSettings, sessionMemoryEnabled: serverSessionMemoryEnabled }) {
+    function ShortTermPage({ blocks, blockPage, openBlock, conversations, activeThreadId, namespace, onConversationChange, onOpenConversation, refresh, blockTurnSize = 6, usePluginSettings, sessionMemoryEnabled: serverSessionMemoryEnabled }) {
       const pluginSettings = usePluginSettings ? usePluginSettings((state) => state) : null
       const liveSessionMemoryEnabled = pluginSettings?.value?.sessionMemoryEnabled
       const sessionMemoryEnabled = liveSessionMemoryEnabled !== undefined ? liveSessionMemoryEnabled !== false : serverSessionMemoryEnabled !== false
@@ -5644,11 +5649,19 @@ window.__ModuleLoader__.load({
         ? (previewState.blockId === selectedBlock.id && previewState.level !== null ? previewState.level : levelOf(selectedBlock))
         : 0
       const showPagination = pagedBlocks.page.total > pagedBlocks.page.limit || pagedBlocks.page.offset > 0
+      const openTargetConversation = typeof onOpenConversation === 'function'
+        ? (sessionId) => {
+            if (!sessionId) return
+            void Promise.resolve(onOpenConversation(sessionId)).catch(() => {})
+          }
+        : null
       return h(React.Fragment, null,
         h('div', { className: 'sg-pg-head' },
           h('div', { className: 'sg-pg-title' }, h('i', { className: 'sg-sw water', 'aria-hidden': 'true' }), h('h2', null, '会话记忆')),
           !sessionMemoryEnabled ? h('span', { className: 'sg-pg-tag' }, '已关闭 · 由宿主原生管理上下文') : null,
-          conversations.length ? h('span', { className: 'sg-pg-end' }, h('label', { className: 'sg-conversation' }, h('span', null, '当前对话'), h('select', { value: activeThreadId || '', onChange: (event) => onConversationChange(event.target.value), 'aria-label': '当前对话' }, conversations.map((conversation) => h('option', { key: conversation.id, value: conversation.id }, conversation.label))))) : null),
+          conversations.length ? h('span', { className: 'sg-pg-end' },
+            h('label', { className: 'sg-conversation' }, h('span', null, '当前对话'), h('select', { value: activeThreadId || '', onChange: (event) => onConversationChange(event.target.value), 'aria-label': '当前对话' }, conversations.map((conversation) => h('option', { key: conversation.id, value: conversation.id }, conversation.label)))),
+            activeThreadId && openTargetConversation ? h('button', { type: 'button', className: 'sg-conversation-jump', onClick: () => openTargetConversation(activeThreadId), title: '直接跳转到当前选中的对话' }, '前往对话 →') : null) : null),
         !sessionMemoryEnabled ? h('div', { className: 'sg-daily-off', 'data-testid': 'stratagate-session-memory-off' }, h(DailyIcon, { name: 'pause' }), '会话记忆已关闭，不再压缩新对话，历史上下文交由宿主原生管理。下方保留已有记录。') : null,
         !sessionMemoryEnabled && visible.length === 0
           ? h(Empty, { title: '还没有会话记忆记录', copy: '当前已关闭会话记忆，新对话由宿主原生管理；长期记忆仍会每 ' + openCapacity + ' 轮自动提取。' })
@@ -5684,7 +5697,7 @@ window.__ModuleLoader__.load({
                       h('span', { className: 'sg-ss-tail' },
                         h('span', { className: 'sg-ss-meter', 'aria-hidden': 'true' }, [0, 1, 2, 3, 4, 5].map((index) => h('i', { key: index, className: !hostCompacted && index <= level ? 'on' : '' }))),
                         h('span', { className: 'sg-ss-cost' }, hostCompacted ? '已压缩' : formatShortTokens(rowTokens)))),
-                    !isSelected && !hostCompacted ? h(BlockSelectionFeedback, { block, feedback: selectionFeedback[block.id]?.scope === scope ? selectionFeedback[block.id] : null, onRefresh: () => refreshBlockStatus(block.id) }) : null,
+                    !isSelected && !hostCompacted ? h(BlockSelectionFeedback, { block, feedback: selectionFeedback[block.id]?.scope === scope ? selectionFeedback[block.id] : null, onRefresh: () => refreshBlockStatus(block.id), onOpenConversation: openTargetConversation }) : null,
                     summaryUnavailable(block) ? h(SummaryUnavailable, { key: namespace + ':' + block.id, namespace, block }) : null)
                 }),
                 sessionMemoryEnabled ? h('div', { className: 'sg-block-unit' }, h('div', { className: 'sg-ss-open' },
@@ -5718,6 +5731,7 @@ window.__ModuleLoader__.load({
                 block: selectedBlock,
                 feedback: selectionFeedback[selectedBlock.id]?.scope === scope ? selectionFeedback[selectedBlock.id] : null,
                 onRefresh: () => refreshBlockStatus(selectedBlock.id),
+                onOpenConversation: openTargetConversation,
               })) : null)),
         showPagination ? h(Pagination, { page: pagedBlocks.page, loading: pagedBlocks.loading, error: pagedBlocks.error, onOffset: pagedBlocks.loadOffset }) : null)
     }
@@ -8446,7 +8460,7 @@ window.__ModuleLoader__.load({
           h('div', { className: 'sg-heat-scale' }, h('span', null, heatmap.length > 14 ? '4 周前' : '2 周前'), h('span', null, '今天'))))
     }
 
-    function MemoryPage({ useWorkspaces, useSessions, navigationState, usePluginSettings, setSessionMemoryEnabled, setMemoryModel, setEffort, resetEffort, setStrataGateStatus, setShortTermStatus, setRetrievalStatus, setSidebarEntry, onOpenDreamingSession, setDailyEnabled, setDailyScope, setDailyTimeZone, setDailyInjectionDays, setDefaultSearchScope }) {
+    function MemoryPage({ useWorkspaces, useSessions, navigationState, usePluginSettings, setSessionMemoryEnabled, setMemoryModel, setEffort, resetEffort, setStrataGateStatus, setShortTermStatus, setRetrievalStatus, setSidebarEntry, onOpenDreamingSession, onOpenConversation, setDailyEnabled, setDailyScope, setDailyTimeZone, setDailyInjectionDays, setDefaultSearchScope }) {
       const TAB_SWATCH = { profile: 'ink', short: 'water', daily: 'sand', long: 'lib' }
       const workspaceItems = useWorkspaces((state) => state.items)
       const sessionById = useSessions((state) => state.byId || {})
@@ -8806,7 +8820,7 @@ window.__ModuleLoader__.load({
       else if (view.name === 'display') content = h(DisplayPage, { onBack: moreBack, usePluginSettings, setStrataGateStatus, setShortTermStatus, setRetrievalStatus, setSidebarEntry })
       else if (view.name === 'support') content = h(SupportPage, { key: namespace, namespace, overview, selected, data, recentError, onBack: moreBack })
       else content = h(React.Fragment, null,
-        loading ? h(Loading) : section === 'short' ? h(ShortTermPage, { key: namespace + ':' + (conversationId || data.activeThreadId || ''), blockTurnSize: selected?.blockTurnSize || 6, blocks: data.blocks, blockPage: data.pagination?.blocks, openBlock: data.openBlock, conversations, activeThreadId: conversationId || data.activeThreadId || '', namespace, onConversationChange: selectConversation, refresh, usePluginSettings, sessionMemoryEnabled: overview.sessionMemoryEnabled })
+        loading ? h(Loading) : section === 'short' ? h(ShortTermPage, { key: namespace + ':' + (conversationId || data.activeThreadId || ''), blockTurnSize: selected?.blockTurnSize || 6, blocks: data.blocks, blockPage: data.pagination?.blocks, openBlock: data.openBlock, conversations, activeThreadId: conversationId || data.activeThreadId || '', namespace, onConversationChange: selectConversation, onOpenConversation: onOpenConversation || (onOpenDreamingSession ? (sessionId) => onOpenDreamingSession(sessionId, false) : null), refresh, usePluginSettings, sessionMemoryEnabled: overview.sessionMemoryEnabled })
           : section === 'long' ? null
             : h(MoreHome, { setView, selected, workspaceTitles, overview, graphSettings: overview.graphSettings, refresh, namespace, dataDirectory: overview.dataDirectory, updateSettings, savingSettings, usePluginSettings, setSessionMemoryEnabled, setStrataGateStatus, setShortTermStatus, setRetrievalStatus, setSidebarEntry, setDailyEnabled, setDailyScope, setDailyTimeZone, setDailyInjectionDays, setDefaultSearchScope }))
 
@@ -8905,6 +8919,11 @@ window.__ModuleLoader__.load({
         }
         await navigation.openSession(sessionId)
         props.close?.()
+      }, onOpenConversation: async (sessionId) => {
+        const navigation = ctx.get('uiWorkspace')
+        if (typeof navigation?.openSession !== 'function') throw new Error('当前 DSH 未提供会话导航，请升级宿主后重试')
+        await navigation.openSession(sessionId)
+        props.close?.()
       } })))
       const memoryPanelInject = () => ({
         setSessionMemoryEnabled: pluginSettingsScope ? enabled => pluginSettingsScope.set('sessionMemoryEnabled', enabled) : null,
@@ -8928,6 +8947,11 @@ window.__ModuleLoader__.load({
             if (typeof navigation.unarchiveSession !== 'function') throw new Error('当前 DSH 无法打开已归档会话')
             await navigation.unarchiveSession(sessionId)
           }
+          return navigation.openSession(sessionId)
+        },
+        onOpenConversation: async (sessionId) => {
+          const navigation = ctx.get('uiWorkspace')
+          if (typeof navigation?.openSession !== 'function') throw new Error('当前 DSH 未提供会话导航，请升级宿主后重试')
           return navigation.openSession(sessionId)
         },
       })

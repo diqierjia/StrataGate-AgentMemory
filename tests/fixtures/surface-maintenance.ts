@@ -19,11 +19,12 @@ export function surfaceRuntime(
   flush: (session: Session) => Promise<void> = async () => {},
   onError: (error: unknown) => void = () => {},
   findLiveSession: (sessionId: string) => Session | undefined = () => undefined,
+  resumeLiveSession?: (sessionId: string) => Promise<Session | undefined>,
 ) {
   return new StrataGateRuntime({
     database, namespaceMode: 'session', namespacePrefix: 'dsh', globalNamespace: 'global',
     blockTurnSize: 1, blockDecayLambda: 0.3, ingestSubagents: false, maxOutputTokens: 2048,
-  }, models, onError, flush, () => undefined, undefined, findLiveSession)
+  }, models, onError, flush, () => undefined, undefined, findLiveSession, resumeLiveSession)
 }
 
 export interface SurfaceInternals {

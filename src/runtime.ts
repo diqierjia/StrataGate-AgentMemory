@@ -495,6 +495,20 @@ export class StrataGateRuntime {
     if (hostSession) this.knownSessions.set(sessionId, new WeakRef(hostSession))
     return live
   }
+  private async ensureLiveSession(sessionId: string, expectedNamespace?: string): Promise<Session | undefined> {
+    const existing = this.resolveLiveSession(sessionId, expectedNamespace)
+    if (existing) return existing
+    if (!this.resumeLiveSession) return undefined
+    try {
+      const resumed = await this.resumeLiveSession(sessionId)
+      if (!resumed) return this.resolveLiveSession(sessionId, expectedNamespace)
+      if (expectedNamespace !== undefined && this.namespaceFor(resumed) !== expectedNamespace) return undefined
+      this.knownSessions.set(sessionId, new WeakRef(resumed))
+      return resumed
+    } catch {
+      return this.resolveLiveSession(sessionId, expectedNamespace)
+    }
+  }
   buildDailyContext(session: Session): Promise<string> {
     if (!this.dailyNotesEnabled || this.isDreamingSession(session)) return Promise.resolve('')
     const namespace = this.namespaceFor(session)
@@ -710,6 +724,7 @@ export class StrataGateRuntime {
     private readonly feedbackOrigin: () => string | undefined = () => undefined,
     private readonly openPath: (path: string, signal: AbortSignal) => Promise<void> = openNativePath,
     private readonly findLiveSession: (sessionId: string) => Session | undefined = () => undefined,
+    private readonly resumeLiveSession?: (sessionId: string) => Promise<Session | undefined>,
   ) {
     this.dailyNotes = new DailyNotes(config.database, config.dailyNotesTimeZone, config.dailyNotesContextMaxChars, config.dailyNotesInjectionDays, config.dailyNotesScope)
     this.diagnostics = new DiagnosticsRecorder(config.database)
@@ -2529,7 +2544,17 @@ export class StrataGateRuntime {
   }
 
   private async commitSurfaceLevels(memory: StrataGate, levels: ReadonlyMap<string, BlockLevel>): Promise<void> {
-    if (levels.size > 0) await memory.setBlockSurfaceLevels([...levels].map(([id, level]) => ({ id, level })))
+    if (levels.size === 0) return
+    const entries = [...levels].map(([id, level]) => ({ id, level }))
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      try {
+        await memory.setBlockSurfaceLevels(entries)
+        return
+      } catch (error) {
+        if (!(error instanceof StorageConflictError) || attempt === 2) throw error
+        await memory.reloadFromStorage()
+      }
+    }
   }
 
   private async flushSurface(session: Session): Promise<void> {
@@ -5037,33 +5062,73 @@ export class StrataGateRuntime {
     if (!key) throw new TypeError('StrataGate admin namespace must not be empty')
     const update = this.settingsTail.catch(() => {}).then(async () => {
       await this.flush()
-      const { memory, owned } = await this.openAdminMemory(key)
+      let { memory, owned } = await this.openAdminMemory(key)
       try {
-        const block = memory.listBlocks().find((candidate) => candidate.id === id)
+        let block = memory.listBlocks().find((candidate) => candidate.id === id)
         if (!block) throw new Error(`Unknown block: ${id}`)
         if (!isBlockLayeredReady(block)) {
           throw Object.assign(new Error('这段对话的摘要尚未生成完成，暂时无法切换层级。'), { code: 'BLOCK_SELECTION_REJECTED' })
         }
-        if (memory.listSummaryJobs().some((job) => job.blockId === block.id && job.status === 'skipped')) {
+        if (memory.listSummaryJobs().some((job) => job.blockId === id && job.status === 'skipped')) {
           throw Object.assign(new Error('该记忆块未启用会话记忆压缩，无法切换对话层级。'), { code: 'BLOCK_SELECTION_REJECTED' })
         }
         if (!block.threadId) {
           throw Object.assign(new Error('无法确认这段历史所属的对话，暂时不能应用。可以让助手查找这段历史。'), { code: 'BLOCK_SELECTION_REJECTED' })
         }
-        const session = this.resolveLiveSession(block.threadId, key)
-        if (session) {
-          const skippedSummaries = new Set(memory.listSummaryJobs().filter((job) => job.status === 'skipped').map((job) => job.blockId))
-          const position = buildBlockTimeline(memory.listBlocks().filter((candidate) => !skippedSummaries.has(candidate.id))).get(id)!
-          const current = getBlockDecayView(block, position, memory.blockDecayLambda)
-          const level = normalizeBlockLevel(target, current.level)
-          const plan = this.expandedSurfacePlan(session, memory, block, {
-            id, threadId: block.threadId, turnRange: [block.startTurn, block.endTurn],
-            age: current.age, level, label: blockLevelLabel(level), content: renderBlock(block, level),
-          })
-          // A known impossible selection must not mutate the durable pointer.
-          if (plan.status === 'blocked') throw Object.assign(new Error(plan.message), { code: 'BLOCK_SELECTION_REJECTED' })
+        let session = this.resolveLiveSession(block.threadId, key)
+        if (!session && this.resumeLiveSession) {
+          // Release any temporary admin handle before resuming the live session so
+          // session/created -> space(session) owns the single shared StrataGate instance.
+          if (owned) {
+            await memory.close()
+            owned = false
+          }
+          session = await this.ensureLiveSession(block.threadId, key)
+          await this.flush()
+          if (session) {
+            memory = await this.space(session)
+          } else {
+            const reopened = await this.openAdminMemory(key)
+            memory = reopened.memory
+            owned = reopened.owned
+          }
+          block = memory.listBlocks().find((candidate) => candidate.id === id)
+          if (!block) throw new Error(`Unknown block: ${id}`)
+          if (!isBlockLayeredReady(block)) {
+            throw Object.assign(new Error('这段对话的摘要尚未生成完成，暂时无法切换层级。'), { code: 'BLOCK_SELECTION_REJECTED' })
+          }
+          if (memory.listSummaryJobs().some((job) => job.blockId === id && job.status === 'skipped')) {
+            throw Object.assign(new Error('该记忆块未启用会话记忆压缩，无法切换对话层级。'), { code: 'BLOCK_SELECTION_REJECTED' })
+          }
+          if (!block.threadId) {
+            throw Object.assign(new Error('无法确认这段历史所属的对话，暂时不能应用。可以让助手查找这段历史。'), { code: 'BLOCK_SELECTION_REJECTED' })
+          }
         }
-        const result = await memory.expandBlock(id, target, 'user')
+        let result: Awaited<ReturnType<StrataGate['expandBlock']>> | undefined
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+          const activeBlock = memory.listBlocks().find((candidate) => candidate.id === id)
+          if (!activeBlock) throw new Error(`Unknown block: ${id}`)
+          if (session) {
+            const skippedSummaries = new Set(memory.listSummaryJobs().filter((job) => job.status === 'skipped').map((job) => job.blockId))
+            const position = buildBlockTimeline(memory.listBlocks().filter((candidate) => !skippedSummaries.has(candidate.id))).get(id)!
+            const current = getBlockDecayView(activeBlock, position, memory.blockDecayLambda)
+            const level = normalizeBlockLevel(target, current.level)
+            const plan = this.expandedSurfacePlan(session, memory, activeBlock, {
+              id, threadId: activeBlock.threadId!, turnRange: [activeBlock.startTurn, activeBlock.endTurn],
+              age: current.age, level, label: blockLevelLabel(level), content: renderBlock(activeBlock, level),
+            })
+            // A known impossible selection must not mutate the durable pointer.
+            if (plan.status === 'blocked') throw Object.assign(new Error(plan.message), { code: 'BLOCK_SELECTION_REJECTED' })
+          }
+          try {
+            result = await memory.expandBlock(id, target, 'user')
+            break
+          } catch (error) {
+            if (!(error instanceof StorageConflictError) || attempt === 2) throw error
+            await memory.reloadFromStorage()
+          }
+        }
+        if (!result) throw new Error(`Failed to expand block: ${id}`)
         if (session) this.clearSurfaceFailure(session, memory)
         this.pendingSurfaceSync.delete(`${key}\u0000${id}`)
         this.queueSurfaceSync(key, id, 'user-expansion')

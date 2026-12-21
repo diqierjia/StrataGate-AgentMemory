@@ -281,6 +281,38 @@ describe('StrataGate Web client contract', () => {
     expect(JSON.stringify(compacted)).toContain('已由 DeepSeek Harness 自动压缩')
     expect(JSON.stringify(compacted)).not.toContain('助手当前可见 L5')
     expect(JSON.stringify(compacted)).not.toContain('助手可见的层级尚未确认')
+    const onOpenConversation = vi.fn()
+    const unloaded = BlockSelectionFeedback({
+      block: { ...block, threadId: 'session-abc', surfaceSync: { status: 'pending', reason: 'session-unloaded', message: '已保存选择，打开这段对话后生效。' } },
+      onOpenConversation,
+    })
+    const jumpBtn = buttonProps(unloaded, '打开这段对话 →')
+    expect(jumpBtn).toBeDefined()
+    jumpBtn!.onClick()
+    expect(onOpenConversation).toHaveBeenCalledWith('session-abc')
+  })
+
+  it('renders a direct jump button beside the conversation selector in ShortTermPage', () => {
+    const { ShortTermPage } = loadSupportHelpers([], { react: {
+      createContext: (value: unknown) => ({ value }), createElement: (...args: unknown[]) => args, Fragment: 'fragment',
+      useState: (initial: any) => [typeof initial === 'function' ? initial() : initial, () => {}],
+      useRef: (initial: unknown) => ({ current: initial }),
+      useEffect: () => {},
+    } })
+    const onOpenConversation = vi.fn()
+    const tree = ShortTermPage({
+      blocks: [],
+      conversations: [{ id: 'session-xyz', label: '测试会话' }],
+      activeThreadId: 'session-xyz',
+      namespace: 'test',
+      onConversationChange: () => {},
+      onOpenConversation,
+      refresh: async () => {},
+    })
+    const jump = buttonProps(tree, '前往对话 →')
+    expect(jump).toBeDefined()
+    jump!.onClick()
+    expect(onOpenConversation).toHaveBeenCalledWith('session-xyz')
   })
 
   it.each(['applied', 'pending', 'blocked', 'rejected', 'interrupted', 'refresh-failed'])('refreshes the actual state and reports a %s expansion response', async (status) => {
@@ -1769,7 +1801,7 @@ describe('StrataGate Web client contract', () => {
 
   it('uses the user-defined DSH Workspace title and keeps the compact header collision-free', () => {
     const source = readFileSync(new URL('../src/client.js', import.meta.url), 'utf8')
-    expect(source).toContain('function MemoryPage({ useWorkspaces, useSessions, navigationState, usePluginSettings, setSessionMemoryEnabled, setMemoryModel, setEffort, resetEffort, setStrataGateStatus, setShortTermStatus, setRetrievalStatus, setSidebarEntry, onOpenDreamingSession, setDailyEnabled, setDailyScope, setDailyTimeZone, setDailyInjectionDays, setDefaultSearchScope })')
+    expect(source).toContain('function MemoryPage({ useWorkspaces, useSessions, navigationState, usePluginSettings, setSessionMemoryEnabled, setMemoryModel, setEffort, resetEffort, setStrataGateStatus, setShortTermStatus, setRetrievalStatus, setSidebarEntry, onOpenDreamingSession, onOpenConversation, setDailyEnabled, setDailyScope, setDailyTimeZone, setDailyInjectionDays, setDefaultSearchScope })')
     expect(source).toContain("settingsScope.bind({ namespace: 'stratagate-memory' })")
     expect(source).toContain("pluginSettingsScope.set('structuredReasoningEffort', mode)")
     expect(source).toContain("pluginSettingsScope.unset('structuredReasoningEffort')")

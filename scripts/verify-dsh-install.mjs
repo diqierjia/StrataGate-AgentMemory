@@ -257,8 +257,7 @@ async function smokeWeb(cli, root, env, version, sidebarCheck, surfaceCheck) {
 
     if (surfaceCheck) {
       const { namespace, surfaceBlockId, compactedBlockId } = surfaceCheck
-      await call('session/rename', { request: { sessionId: 'fixture-dsh03-surface', title: 'DSH 0.3 Surface Fixture' } })
-      await call('session/rename', { request: { sessionId: 'fixture-dsh03-compacted', title: 'DSH 0.3 Compacted Fixture' } })
+      // Do NOT pre-open fixture-dsh03-surface: verify StrataGate resumes unloaded DSH 0.3 sessions on demand!
       for (const level of ['L3', 'L0', 'L5', 'L3']) {
         const res = await fetch(`${origin}/api/stratagate/blocks/expand?namespace=${encodeURIComponent(namespace)}&blockId=${encodeURIComponent(surfaceBlockId)}&level=${level}`, {
           method: 'PATCH', headers: { cookie },
@@ -267,6 +266,13 @@ async function smokeWeb(cli, root, env, version, sidebarCheck, surfaceCheck) {
         assert(res.status === 200, `${version}: DSH 0.3 surface block switch to ${level} failed (${res.status}): ${JSON.stringify(body)}`)
         assert(body.surfaceSync?.status === 'applied', `${version}: DSH 0.3 surface block switch to ${level} was not applied: ${JSON.stringify(body.surfaceSync)}`)
       }
+      // Verify unloaded compacted block rejects immediately via on-demand resume, then exposes hostCompacted=true in list.
+      const rejectRes = await fetch(`${origin}/api/stratagate/blocks/expand?namespace=${encodeURIComponent(namespace)}&blockId=${encodeURIComponent(compactedBlockId)}&level=L3`, {
+        method: 'PATCH', headers: { cookie },
+      })
+      const rejectBody = await rejectRes.json()
+      assert(rejectRes.status === 409, `${version}: expected 409 for host-compacted block, got ${rejectRes.status}`)
+      assert(String(rejectBody.error || '').includes('DeepSeek Harness 自动压缩'), `${version}: unexpected compacted rejection message: ${JSON.stringify(rejectBody)}`)
       const listRes = await fetch(`${origin}/api/stratagate/memories?namespace=${encodeURIComponent(namespace)}&kind=blocks&threadId=fixture-dsh03-compacted`, {
         headers: { cookie },
       })
@@ -277,13 +283,7 @@ async function smokeWeb(cli, root, env, version, sidebarCheck, surfaceCheck) {
       assert(compactedRow.hostCompacted === true, `${version}: expected hostCompacted=true, got ${JSON.stringify(compactedRow)}`)
       assert(compactedRow.surfaceLevelKnown === false, `${version}: expected surfaceLevelKnown=false for compacted block`)
       assert(compactedRow.surfaceSync?.reason === 'host-compacted', `${version}: expected host-compacted surfaceSync reason, got ${JSON.stringify(compactedRow.surfaceSync)}`)
-      const rejectRes = await fetch(`${origin}/api/stratagate/blocks/expand?namespace=${encodeURIComponent(namespace)}&blockId=${encodeURIComponent(compactedBlockId)}&level=L3`, {
-        method: 'PATCH', headers: { cookie },
-      })
-      const rejectBody = await rejectRes.json()
-      assert(rejectRes.status === 409, `${version}: expected 409 for host-compacted block, got ${rejectRes.status}`)
-      assert(String(rejectBody.error || '').includes('DeepSeek Harness 自动压缩'), `${version}: unexpected compacted rejection message: ${JSON.stringify(rejectBody)}`)
-      console.log(`Verified DSH ${version} surface switching (L5->L3->L0->L5 with DSH 0.3 events) and host-compacted detection.`)
+      console.log(`Verified DSH ${version} on-demand cold resume + surface switching (L5->L3->L0->L5 with DSH 0.3 events) and host-compacted detection.`)
     }
   } finally {
     clearTimeout(timer)

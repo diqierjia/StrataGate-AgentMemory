@@ -111,7 +111,7 @@
       return block.hostCompacted === true || block.surfaceLevelKnown === false || !Number.isInteger(block.currentLevel) ? null : block.currentLevel
     }
 
-    function BlockSelectionFeedback({ block, feedback, onRefresh }) {
+    function BlockSelectionFeedback({ block, feedback, onRefresh, onOpenConversation }) {
       const value = feedback || block.surfaceSync
       if (!value || value.status === 'applied' && !feedback) return null
       if ((block.hostCompacted === true || value.reason === 'host-compacted') && !feedback) {
@@ -125,7 +125,9 @@
       const selected = Number.isInteger(level) ? 'L' + level : '所选内容'
       const message = value.status === 'applied' ? value.message
         : ((value.status === 'pending' ? '已选择 ' + selected + '。' : '暂时无法应用 ' + selected + '。') + value.message + (current ? ' ' + current : ''))
+      const canOpen = value.status === 'pending' && value.reason === 'session-unloaded' && typeof onOpenConversation === 'function' && Boolean(block.threadId)
       return h('div', { className: 'sg-selection-feedback' + (value.status === 'blocked' ? ' error' : value.status === 'applied' ? ' applied' : ''), role: value.status === 'blocked' ? 'alert' : 'status' }, message,
+        canOpen ? h('button', { type: 'button', className: 'sg-quiet-button', onClick: () => void onOpenConversation(block.threadId) }, '打开这段对话 →') : null,
         value.uncertain && onRefresh ? h('button', { type: 'button', className: 'sg-quiet-button', onClick: onRefresh }, '刷新状态') : null)
     }
 
@@ -423,7 +425,7 @@
             : h('div', { className: 'sg-daily-state' }, h('span', { className: 'sg-daily-icon-wrap' }, h(DailyIcon, { name: 'notebook' })), h('h3', null, '还没有笔记'), h('p', null, 'Agent 推进工作时会自动记录。'))))
     }
 
-    function ShortTermPage({ blocks, blockPage, openBlock, conversations, activeThreadId, namespace, onConversationChange, refresh, blockTurnSize = 6, usePluginSettings, sessionMemoryEnabled: serverSessionMemoryEnabled }) {
+    function ShortTermPage({ blocks, blockPage, openBlock, conversations, activeThreadId, namespace, onConversationChange, onOpenConversation, refresh, blockTurnSize = 6, usePluginSettings, sessionMemoryEnabled: serverSessionMemoryEnabled }) {
       const pluginSettings = usePluginSettings ? usePluginSettings((state) => state) : null
       const liveSessionMemoryEnabled = pluginSettings?.value?.sessionMemoryEnabled
       const sessionMemoryEnabled = liveSessionMemoryEnabled !== undefined ? liveSessionMemoryEnabled !== false : serverSessionMemoryEnabled !== false
@@ -536,11 +538,19 @@
         ? (previewState.blockId === selectedBlock.id && previewState.level !== null ? previewState.level : levelOf(selectedBlock))
         : 0
       const showPagination = pagedBlocks.page.total > pagedBlocks.page.limit || pagedBlocks.page.offset > 0
+      const openTargetConversation = typeof onOpenConversation === 'function'
+        ? (sessionId) => {
+            if (!sessionId) return
+            void Promise.resolve(onOpenConversation(sessionId)).catch(() => {})
+          }
+        : null
       return h(React.Fragment, null,
         h('div', { className: 'sg-pg-head' },
           h('div', { className: 'sg-pg-title' }, h('i', { className: 'sg-sw water', 'aria-hidden': 'true' }), h('h2', null, '会话记忆')),
           !sessionMemoryEnabled ? h('span', { className: 'sg-pg-tag' }, '已关闭 · 由宿主原生管理上下文') : null,
-          conversations.length ? h('span', { className: 'sg-pg-end' }, h('label', { className: 'sg-conversation' }, h('span', null, '当前对话'), h('select', { value: activeThreadId || '', onChange: (event) => onConversationChange(event.target.value), 'aria-label': '当前对话' }, conversations.map((conversation) => h('option', { key: conversation.id, value: conversation.id }, conversation.label))))) : null),
+          conversations.length ? h('span', { className: 'sg-pg-end' },
+            h('label', { className: 'sg-conversation' }, h('span', null, '当前对话'), h('select', { value: activeThreadId || '', onChange: (event) => onConversationChange(event.target.value), 'aria-label': '当前对话' }, conversations.map((conversation) => h('option', { key: conversation.id, value: conversation.id }, conversation.label)))),
+            activeThreadId && openTargetConversation ? h('button', { type: 'button', className: 'sg-conversation-jump', onClick: () => openTargetConversation(activeThreadId), title: '直接跳转到当前选中的对话' }, '前往对话 →') : null) : null),
         !sessionMemoryEnabled ? h('div', { className: 'sg-daily-off', 'data-testid': 'stratagate-session-memory-off' }, h(DailyIcon, { name: 'pause' }), '会话记忆已关闭，不再压缩新对话，历史上下文交由宿主原生管理。下方保留已有记录。') : null,
         !sessionMemoryEnabled && visible.length === 0
           ? h(Empty, { title: '还没有会话记忆记录', copy: '当前已关闭会话记忆，新对话由宿主原生管理；长期记忆仍会每 ' + openCapacity + ' 轮自动提取。' })
@@ -576,7 +586,7 @@
                       h('span', { className: 'sg-ss-tail' },
                         h('span', { className: 'sg-ss-meter', 'aria-hidden': 'true' }, [0, 1, 2, 3, 4, 5].map((index) => h('i', { key: index, className: !hostCompacted && index <= level ? 'on' : '' }))),
                         h('span', { className: 'sg-ss-cost' }, hostCompacted ? '已压缩' : formatShortTokens(rowTokens)))),
-                    !isSelected && !hostCompacted ? h(BlockSelectionFeedback, { block, feedback: selectionFeedback[block.id]?.scope === scope ? selectionFeedback[block.id] : null, onRefresh: () => refreshBlockStatus(block.id) }) : null,
+                    !isSelected && !hostCompacted ? h(BlockSelectionFeedback, { block, feedback: selectionFeedback[block.id]?.scope === scope ? selectionFeedback[block.id] : null, onRefresh: () => refreshBlockStatus(block.id), onOpenConversation: openTargetConversation }) : null,
                     summaryUnavailable(block) ? h(SummaryUnavailable, { key: namespace + ':' + block.id, namespace, block }) : null)
                 }),
                 sessionMemoryEnabled ? h('div', { className: 'sg-block-unit' }, h('div', { className: 'sg-ss-open' },
@@ -610,6 +620,7 @@
                 block: selectedBlock,
                 feedback: selectionFeedback[selectedBlock.id]?.scope === scope ? selectionFeedback[selectedBlock.id] : null,
                 onRefresh: () => refreshBlockStatus(selectedBlock.id),
+                onOpenConversation: openTargetConversation,
               })) : null)),
         showPagination ? h(Pagination, { page: pagedBlocks.page, loading: pagedBlocks.loading, error: pagedBlocks.error, onOffset: pagedBlocks.loadOffset }) : null)
     }
