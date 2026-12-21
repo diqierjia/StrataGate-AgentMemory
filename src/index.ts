@@ -110,6 +110,9 @@ function feedbackWebOrigin(ctx: Context): string | undefined {
 
 export async function apply(ctx: Context, config: StrataGateConfig): Promise<() => Promise<void>> {
   const compatibility = assertCompatibleDshRuntime()
+  for (const warning of compatibility.warnings ?? []) {
+    ctx.logger.warn(warning)
+  }
   assertDshHostContract(ctx)
   const resolved = resolveConfig(config)
   try {

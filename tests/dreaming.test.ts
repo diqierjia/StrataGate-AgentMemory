@@ -2549,7 +2549,7 @@ describe('Dreaming Agent orchestration and admin API', () => {
     await ctx.agents.get(status.sessionId)!.whenIdle()
     expect(requests).toHaveBeenCalledTimes(1)
     const history = JSON.stringify(ctx.agents.get(status.sessionId)!.session.deriveMessages())
-    expect(history).toContain('请从目录页终止本轮后重新开始')
+    expect(history).toContain('请从总览或 Dreaming 页面终止本轮后重新开始')
     expect(await runtime.adminDreamingControl(f.namespace, 'terminate', status.id)).toMatchObject({ run: { status: 'terminated' } })
     expect((await f.reopen()).getMemoryTopic(f.topicId)?.title).toBe('并发改名')
   })
@@ -3192,7 +3192,7 @@ describe('Dreaming Agent orchestration and admin API', () => {
     await vi.waitFor(async () => {
       const statusA = await runtime.adminDreamingStatus('workspace-a') as { run?: { id?: string; status?: string; reason?: string } }
       expect(statusA.run?.status).toBe('paused')
-      expect(statusA.run?.reason).toContain('已关闭自动整理')
+      expect(statusA.run?.reason).toContain('已关闭自动 Dreaming')
     }, { timeout: 3000 })
     expect(requests).toBe(1)
     await wsA.memory.reloadFromStorage()
@@ -3357,7 +3357,7 @@ describe('Dreaming Agent orchestration and admin API', () => {
     await vi.waitFor(async () => {
       const status = await runtimeA.adminDreamingStatus('workspace-cross-a') as { run?: { status?: string; reason?: string } }
       expect(status.run?.status).toBe('paused')
-      expect(status.run?.reason).toContain('已关闭自动整理')
+      expect(status.run?.reason).toContain('已关闭自动 Dreaming')
     }, { timeout: 3000 })
     expect(requests).toBe(1)
   })
@@ -3407,7 +3407,7 @@ describe('Dreaming Agent orchestration and admin API', () => {
     await vi.waitFor(async () => {
       const status = await runtimeA.adminDreamingStatus('workspace-ext-a') as { run?: { status?: string; reason?: string } }
       expect(status.run?.status).toBe('paused')
-      expect(status.run?.reason).toContain('已关闭自动整理')
+      expect(status.run?.reason).toContain('已关闭自动 Dreaming')
     }, { timeout: 4000 })
     expect(requests).toBe(1)
   })

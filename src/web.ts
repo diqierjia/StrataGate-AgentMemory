@@ -596,6 +596,13 @@ async function memories(runtime: StrataGateRuntime, url: URL): Promise<unknown> 
       const hostCompacted = liveSurface?.hostCompacted === true
       const effectiveSurfaceLevel = hostCompacted ? undefined : liveSurface?.surfaceLevel ?? source.surfaceCurrentLevel
       const currentLevel = effectiveSurfaceLevel ?? targetLevel
+      const surfaceState = hostCompacted
+        ? 'host-compacted' as const
+        : effectiveSurfaceLevel === undefined
+          ? 'unconfirmed' as const
+          : effectiveSurfaceLevel === 5
+            ? 'verbatim' as const
+            : 'compressed' as const
       const currentMetrics = layerTokens.find(({ level }) => level === currentLevel)
       const l5Tokens = layerTokens.find(({ level }) => level === 5)?.tokens ?? 0
       const pendingSync = runtime.adminBlockSurfaceSync?.(namespace, source.id)
@@ -624,6 +631,7 @@ async function memories(runtime: StrataGateRuntime, url: URL): Promise<unknown> 
         summary: source.l1Summary,
         keypoints: source.l2Keypoints,
         currentLevel,
+        surfaceState,
         surfaceLevelKnown: !hostCompacted && effectiveSurfaceLevel !== undefined,
         hostCompacted,
         targetLevel,

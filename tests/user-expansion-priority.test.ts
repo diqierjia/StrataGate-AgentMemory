@@ -132,7 +132,7 @@ describe('explicit user Block selections', () => {
     try {
       await f.plugin.adminExpandBlock(f.namespace, f.ids[0]!, 0)
       f.session.append('compaction/start', { compactionId: 'manual-selection' as never, turn: null })
-      expect(await f.plugin.adminExpandBlock(f.namespace, f.ids[0]!, 5)).toMatchObject({ surfaceSync: { status: 'pending', reason: 'compaction', message: expect.stringContaining('正在整理这段对话') } })
+      expect(await f.plugin.adminExpandBlock(f.namespace, f.ids[0]!, 5)).toMatchObject({ surfaceSync: { status: 'pending', reason: 'compaction', message: expect.stringContaining('DSH 正在自动压缩这段对话') } })
       expect(f.level()).toBeLessThan(5)
       const end = f.session.append('compaction/end', { compactionId: 'manual-selection' as never, turn: null, error: 'cancelled' })
       f.plugin.acceptEvent(f.session, end)

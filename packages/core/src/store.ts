@@ -3471,7 +3471,10 @@ export class StrataGate {
         const event = this.findEvent(id);
         return event ? [event] : [];
       });
-      if (events.length !== job.sourceEventIds.length) throw new Error(`Graph projection ${job.id} has unavailable source events`);
+      if (events.length === 0) throw new Error(`Graph projection ${job.id} has unavailable source events`);
+      if (events.length !== job.sourceEventIds.length) {
+        job.sourceEventIds = events.map((event) => event.id);
+      }
       job.nameProvenanceRecoveryVersion = 1;
       job.claimEpoch = epoch;
       job.claimToken = randomUUID();

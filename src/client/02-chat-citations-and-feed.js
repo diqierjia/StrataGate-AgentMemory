@@ -413,12 +413,23 @@
       return '第 ' + Number(range[0]) + '–' + Number(range[1]) + ' 轮'
     }
 
+    function blockSurfaceState(block) {
+      if (block?.surfaceState) return block.surfaceState
+      if (block?.hostCompacted === true || block?.surfaceSync?.reason === 'host-compacted') return 'host-compacted'
+      if (block?.surfaceLevelKnown === false || !Number.isInteger(Number(block?.currentLevel))) return 'unconfirmed'
+      return Number(block.currentLevel) === 5 ? 'verbatim' : 'compressed'
+    }
+
     function shortTermDisplayLabel(display) {
       if (display.kind === 'progress') return '会话记忆 · ' + display.current + '/' + display.capacity
       if (display.kind === 'processing') return '已封块 ' + display.current + '/' + display.capacity + ' · 正在压缩…'
       if (display.kind === 'failed') return shortTermTurnRangeText(display.block.turnRange) + ' · 压缩暂不可用'
-      return 'Block ' + shortTermBlockNumber(display.block) + ' · ' + shortTermTurnRangeText(display.block.turnRange)
-        + ' · 已压缩为 L' + Number(display.block.currentLevel) + ' · ' + Number(display.block.compressionPercent ?? 0) + '%'
+      const prefix = 'Block ' + shortTermBlockNumber(display.block) + ' · ' + shortTermTurnRangeText(display.block.turnRange)
+      const state = blockSurfaceState(display.block)
+      if (state === 'host-compacted') return prefix + ' · 已由 DSH 自动压缩'
+      if (state === 'unconfirmed') return prefix + ' · 层级待打开对话确认'
+      if (state === 'verbatim') return prefix + ' · 保留完整原文（L5）'
+      return prefix + ' · 已压缩为 L' + Number(display.block.currentLevel) + ' · ' + Number(display.block.compressionPercent ?? 0) + '%'
     }
 
     function strataGateStatusVisible(settingsSnapshot) {
@@ -578,13 +589,16 @@
     }
 
     function ShortTermMemoryBlockDetail({ namespace, block }) {
-      const actualLayer = Number(block.currentLevel)
-      const [selectedPreviewLayer, setSelectedPreviewLayer] = React.useState(actualLayer)
+      const surfaceState = blockSurfaceState(block)
+      const hasConfirmedLevel = surfaceState === 'verbatim' || surfaceState === 'compressed'
+      const actualLayer = hasConfirmedLevel ? Number(block.currentLevel) : null
+      const initialPreviewLayer = actualLayer !== null ? actualLayer : (surfaceState === 'host-compacted' ? 3 : 5)
+      const [selectedPreviewLayer, setSelectedPreviewLayer] = React.useState(initialPreviewLayer)
       const [detail, setDetail] = React.useState(null)
       const [loading, setLoading] = React.useState(true)
       const [error, setError] = React.useState('')
       React.useEffect(() => {
-        setSelectedPreviewLayer(actualLayer)
+        setSelectedPreviewLayer(initialPreviewLayer)
         setDetail(null)
         setLoading(true)
         setError('')
@@ -605,17 +619,31 @@
           h('strong', null, 'Block ' + Number(block.blockIndex || block.sequence || 1) + ' · ' + shortTermTurnRangeText(block.turnRange)),
           h('span', null, '原文一直保留；选择层级只切换预览')),
         h('div', { className: 'sg-stm-facts' },
-          h('span', null, '当前使用：', h('strong', null, 'L' + actualLayer)),
-          h('span', null, '压缩至：', h('strong', null, Number(block.compressionPercent ?? 0) + '%')),
-          h('span', null, h('strong', null, Number(block.currentTokens || 0) + ' / ' + Number(block.l5Tokens || 0)), ' tokens')),
+          surfaceState === 'host-compacted'
+            ? h(React.Fragment, null,
+                h('span', null, '当前状态：', h('strong', null, '已由 DSH 自动压缩')),
+                h('span', null, '原文与 L0–L5 仍保存在记忆库，可切换预览或让助手查找'))
+            : surfaceState === 'unconfirmed'
+              ? h(React.Fragment, null,
+                  h('span', null, '当前状态：', h('strong', null, '层级待打开对话确认')),
+                  h('span', null, 'L5 原文约 ', h('strong', null, Number(block.l5Tokens || 0)), ' tokens'))
+              : surfaceState === 'verbatim'
+                ? h(React.Fragment, null,
+                    h('span', null, '当前使用：', h('strong', null, 'L5 完整原文')),
+                    h('span', null, h('strong', null, Number(block.currentTokens || block.l5Tokens || 0)), ' tokens'))
+                : h(React.Fragment, null,
+                    h('span', null, '当前使用：', h('strong', null, 'L' + actualLayer)),
+                    h('span', null, '压缩至：', h('strong', null, Number(block.compressionPercent ?? 0) + '%')),
+                    h('span', null, h('strong', null, Number(block.currentTokens || 0) + ' / ' + Number(block.l5Tokens || 0)), ' tokens'))),
         h('div', { className: 'sg-stm-layers', role: 'tablist', 'aria-label': '同一会话块的六层压缩视图' }, [5, 4, 3, 2, 1, 0].map((level) => {
           const metrics = layerMetrics.get(level) || { tokens: 0, percentOfL5: level === 5 ? 100 : 0 }
           const available = !loading && layers.has(level)
+          const isActual = actualLayer !== null && level === actualLayer
           return h('button', {
             key: level,
             type: 'button',
             role: 'tab',
-            className: 'sg-stm-layer ' + (level === actualLayer ? 'actual ' : '') + (level === selectedPreviewLayer ? 'selected' : ''),
+            className: 'sg-stm-layer ' + (isActual ? 'actual ' : '') + (level === selectedPreviewLayer ? 'selected' : ''),
             'aria-selected': level === selectedPreviewLayer,
             disabled: !available,
             title: 'L' + level + ' · ' + shortTermLayerName(level) + ' · ' + Number(metrics.tokens || 0) + ' tokens · L5 的 ' + Number(metrics.percentOfL5 ?? 0) + '%',
@@ -624,7 +652,7 @@
           h('span', { className: 'sg-stm-layer-level' }, 'L' + level),
           h('span', { className: 'sg-stm-layer-name' }, shortTermLayerName(level)),
           h('span', { className: 'sg-stm-layer-size' }, Number(metrics.tokens || 0) + 't · ' + Number(metrics.percentOfL5 ?? 0) + '%'),
-          h('span', { className: 'sg-stm-layer-current' }, level === actualLayer ? '当前使用' : ''))
+          h('span', { className: 'sg-stm-layer-current' }, isActual ? '当前使用' : ''))
         })),
         loading ? h('div', { className: 'sg-stm-loading', role: 'status' }, '正在读取 L0–L5…')
           : error ? h('div', { className: 'sg-stm-error' }, '暂时无法读取会话压缩视图：' + error)

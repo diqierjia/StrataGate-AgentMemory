@@ -127,8 +127,8 @@ function formatTokenWan(tokens: number): string {
   }
   return `${tokens}`
 }
-const DREAMING_REPLAN_REASON = '目录或来源在整理期间发生变化，请终止本轮后重新开始；已保存的修改会保留，继续本轮无法解除冲突'
-const DREAMING_AUTO_DISABLED_REASON = '已关闭自动整理，已暂停并保留断点。'
+const DREAMING_REPLAN_REASON = '目录或来源在 Dreaming 期间发生变化，请终止本轮后重新开始；已保存的修改会保留，继续本轮无法解除冲突'
+const DREAMING_AUTO_DISABLED_REASON = '已关闭自动 Dreaming，已暂停并保留断点。'
 const DREAMING_AUTO_WATCH_MS = 1_000
 
 export { estimateTokens }
@@ -398,6 +398,8 @@ interface SurfaceMaintenance {
   checkpointLimit: number
   capacityKey?: string
   blockedAt?: string
+  blockedBlocks: Map<string, string>
+  blockFailures: Map<string, number>
 }
 
 /**
@@ -2294,15 +2296,24 @@ export class StrataGateRuntime {
       if (currentLevel >= 0) levels.set(context.id, currentLevel as BlockLevel)
       // Explicit selections own the surface until natural decay advances.
       const userSelection = block.lastLiftedBy === 'user' && context.level === block.pointerAnchorLevel
+      if (this.isBlockSurfaceBlocked(session, memory, block.id)) continue
       if (userSelection) {
         // Until natural decay advances, an explicit selection owns both upward
         // and downward changes. Automatic checkpoint limits cannot undo it.
         if (context.level !== currentLevel) {
           this.queueSurfaceSync(this.namespaceFor(session), block.id, 'user-expansion')
-          const applied = this.applyExpandedSurface(session, memory, block, context, levels)
-          changed = applied || changed
-          // Capacity relief may replace checkpoints visited later in this loop.
-          if (applied) current = currentBlockSurfaceMessages(session)
+          try {
+            const applied = this.applyExpandedSurface(session, memory, block, context, levels)
+            if (applied) {
+              this.clearBlockSurfaceFailure(session, memory, block.id)
+              changed = true
+              // Capacity relief may replace checkpoints visited later in this loop.
+              current = currentBlockSurfaceMessages(session)
+            }
+          } catch (error) {
+            this.recordBlockSurfaceFailure(session, memory, block.id, error)
+            current = currentBlockSurfaceMessages(session)
+          }
         }
         continue
       }
@@ -2317,9 +2328,19 @@ export class StrataGateRuntime {
         : selectCompressedBlockSurfaceText(node!.text, context, block, highestLevel, sourceTokens, checkpointLimit, node!.form === 'snapshot')
       if (!text) continue
       if (native || node!.text !== text) {
-        appendBlockSurface(session, block, text, seqs)
-        this.surfaceFlushPending.add(session)
-        changed = true
+        try {
+          appendBlockSurface(session, block, text, seqs)
+          this.clearBlockSurfaceFailure(session, memory, block.id)
+          this.surfaceFlushPending.add(session)
+          changed = true
+          current = currentBlockSurfaceMessages(session)
+        } catch (error) {
+          // Isolate single-block surface replacement errors so healthy blocks
+          // in the same session still compress, decay, and commit normally.
+          this.recordBlockSurfaceFailure(session, memory, block.id, error)
+          current = currentBlockSurfaceMessages(session)
+          continue
+        }
       }
       levels.set(context.id, footerLevel(text) ?? (currentLevel as BlockLevel))
     }
@@ -2335,7 +2356,7 @@ export class StrataGateRuntime {
   }
 
   private expandedSurfacePlan(session: Session, memory: StrataGate, block: MemoryBlock, context: BlockContextEntry): ExpandedSurfacePlan {
-    if (hostCompactionActive(session)) return { status: 'pending', reason: 'compaction', message: '正在整理这段对话，完成后会应用你的选择。' }
+    if (hostCompactionActive(session)) return { status: 'pending', reason: 'compaction', message: 'DSH 正在自动压缩这段对话，完成后会应用你的选择。' }
     if (block.threadId !== String(session.id)) return { status: 'pending', reason: 'session-unloaded', message: '已保存选择，打开这段对话后生效。' }
     const text = renderBlockSurfaceMessage(context)
     const current = currentBlockSurfaceMessages(session)
@@ -2479,7 +2500,7 @@ export class StrataGateRuntime {
     return request.blocked
       ? { status: 'blocked', reason: request.blocked.reason, message: request.blocked.message }
       : { status: 'pending', reason: request.waitingFor ?? 'session-unloaded', message: request.waitingFor === 'compaction'
-        ? '正在整理这段对话，完成后会应用你的选择。'
+        ? 'DSH 正在自动压缩这段对话，完成后会应用你的选择。'
         : request.waitingFor === 'saving' ? '正在保存这段对话，完成后可供助手参考。'
           : '已保存选择，打开这段对话后生效。' }
   }
@@ -2583,9 +2604,9 @@ export class StrataGateRuntime {
   private async syncPendingRetrySurface(session: Session, memory: StrataGate, userOnly = false, force = false): Promise<void> {
     if (!force && this.surfaceRetryBlocked(session, memory)) return
     const levels = new Map<string, BlockLevel>()
+    const completed = this.applyPendingRetrySurface(session, memory, levels, userOnly, undefined, !force)
+    if (completed.length === 0) return
     try {
-      const completed = this.applyPendingRetrySurface(session, memory, levels, userOnly)
-      if (completed.length === 0) return
       await this.commitSurfaceLevels(memory, levels)
       await this.flushSurface(session)
       this.completeSurfaceRequests(completed)
@@ -2598,6 +2619,7 @@ export class StrataGateRuntime {
   private applyPendingRetrySurface(
     session: Session, memory: StrataGate, levels: Map<string, BlockLevel>, userOnly = false,
     recoverable?: SealedSurfaceRecovery,
+    isolateBlockErrors = true,
   ): [string, SurfaceSyncRequest][] {
     const namespace = this.namespaceFor(session)
     const threadId = String(session.id)
@@ -2634,21 +2656,39 @@ export class StrataGateRuntime {
     for (const [key, item] of pending) {
       if (item.blocked) continue
       const { blockId } = item
+      if (isolateBlockErrors && this.isBlockSurfaceBlocked(session, memory, blockId)) continue
       const block = blocks.get(blockId)
       const context = contexts.get(blockId)
       if (!block || !isBlockLayeredReady(block) || !context) continue
-      if (item.reason === 'user-expansion') {
-        if (!this.applyExpandedSurface(session, memory, block, context, levels)) continue
-        changed = true
-      } else if (!existing.has(blockId)) {
-        const source = recovery.sources.get(blockId)!
-        if (!this.applySealedSurface(session, block, context, source.endTurn, levels, source.seqs)) continue
-        changed = true
-      } else {
-        const level = existing.get(blockId)!.level
-        if (level !== undefined) levels.set(blockId, level)
+      try {
+        if (item.reason === 'user-expansion') {
+          if (!this.applyExpandedSurface(session, memory, block, context, levels)) continue
+          changed = true
+        } else if (!existing.has(blockId)) {
+          const source = recovery.sources.get(blockId)!
+          if (!this.applySealedSurface(session, block, context, source.endTurn, levels, source.seqs)) continue
+          changed = true
+        } else {
+          const level = existing.get(blockId)!.level
+          if (level !== undefined) levels.set(blockId, level)
+        }
+        this.clearBlockSurfaceFailure(session, memory, blockId)
+        completed.push([key, item])
+      } catch (error) {
+        if (!isolateBlockErrors) {
+          if (surfaceFailureIsPermanent(error)) this.recordBlockSurfaceFailure(session, memory, blockId, error)
+          throw error
+        }
+        this.recordBlockSurfaceFailure(session, memory, blockId, error)
+        if (item.reason === 'user-expansion' && surfaceFailureIsPermanent(error)) {
+          item.blocked = {
+            reason: 'protected-content',
+            message: '这段对话的宿主上下文边界已变化，暂无法在这里切换层级。可以让助手查找这段历史。',
+            sessionId: String(session.id),
+            capacityKey: surfaceCapacityKey(session),
+          }
+        }
       }
-      completed.push([key, item])
     }
     if (changed) this.surfaceFlushPending.add(session)
     return completed
@@ -2711,9 +2751,16 @@ export class StrataGateRuntime {
     const state = this.ensureSurfaceMaintenanceState(session, memory)
     state.dirty = true
     state.generation += 1
-    if (state.blockedAt !== undefined && state.blockedAt !== surfaceMaintenanceInput(state)) {
+    const currentInput = surfaceMaintenanceInput(state)
+    if (state.blockedAt !== undefined && state.blockedAt !== currentInput) {
       delete state.blockedAt
       state.failures = 0
+    }
+    for (const [blockId, blockedInput] of state.blockedBlocks) {
+      if (blockedInput !== currentInput) {
+        state.blockedBlocks.delete(blockId)
+        state.blockFailures.delete(blockId)
+      }
     }
     this.scheduleSurfaceMaintenance(state)
   }
@@ -2727,17 +2774,56 @@ export class StrataGateRuntime {
       state = {
         session, memory, dirty: true, generation: 0, busy: hostTurnActive(session), failures: 0,
         checkpointLimit: surfaceCheckpointLimit(session),
+        blockedBlocks: new Map(),
+        blockFailures: new Map(),
       }
       this.surfaceMaintenance.set(key, state)
     }
     return state
   }
 
-  private clearSurfaceFailure(session: Session, memory: StrataGate): void {
+  private clearSurfaceFailure(session: Session, memory: StrataGate, blockId?: string): void {
     const state = this.surfaceMaintenance.get(String(session.id))
     if (state?.session !== session || state.memory !== memory) return
     delete state.blockedAt
     state.failures = 0
+    if (blockId) {
+      state.blockedBlocks.delete(blockId)
+      state.blockFailures.delete(blockId)
+    } else {
+      state.blockedBlocks.clear()
+      state.blockFailures.clear()
+    }
+  }
+
+  private isBlockSurfaceBlocked(session: Session, memory: StrataGate, blockId: string): boolean {
+    const state = this.surfaceMaintenance.get(String(session.id))
+    if (state?.session !== session || state.memory !== memory) return false
+    const blockedAt = state.blockedBlocks.get(blockId)
+    if (blockedAt === undefined) return false
+    if (blockedAt !== surfaceMaintenanceInput(state)) {
+      state.blockedBlocks.delete(blockId)
+      state.blockFailures.delete(blockId)
+      return false
+    }
+    return true
+  }
+
+  private clearBlockSurfaceFailure(session: Session, memory: StrataGate, blockId: string): void {
+    const state = this.surfaceMaintenance.get(String(session.id))
+    if (state?.session !== session || state.memory !== memory) return
+    state.blockedBlocks.delete(blockId)
+    state.blockFailures.delete(blockId)
+  }
+
+  private recordBlockSurfaceFailure(session: Session, memory: StrataGate, blockId: string, error: unknown): void {
+    const state = this.ensureSurfaceMaintenanceState(session, memory)
+    const failures = (state.blockFailures.get(blockId) ?? 0) + 1
+    state.blockFailures.set(blockId, failures)
+    if (surfaceFailureIsPermanent(error) || failures >= SURFACE_MAINTENANCE_MAX_ATTEMPTS) {
+      state.blockedBlocks.set(blockId, surfaceMaintenanceInput(state))
+    }
+    this.onIngestError(error)
   }
 
   private surfaceRetryBlocked(session: Session, memory: StrataGate): boolean {
@@ -3653,7 +3739,7 @@ export class StrataGateRuntime {
     if (run.trigger === 'automatic' && !this.dreamingSettings().autoEnabled) {
       return DREAMING_AUTO_DISABLED_REASON
     }
-    if (run.trigger === 'automatic' && namespace && !this.isWorkspaceAutoDreamingEnabled(namespace)) return '本工作区已关闭自动整理，已暂停并保留断点。'
+    if (run.trigger === 'automatic' && namespace && !this.isWorkspaceAutoDreamingEnabled(namespace)) return '本工作区已关闭自动 Dreaming，已暂停并保留断点。'
     return null
   }
 
@@ -3676,7 +3762,7 @@ export class StrataGateRuntime {
     for (const namespace of settings.disabledNamespaces) {
       if (this.dreamingRunTriggers.get(namespace) !== 'automatic') continue
       const controller = this.dreamingControllers.get(namespace)
-      if (controller && !controller.signal.aborted) controller.abort(new Error('本工作区已关闭自动整理，已暂停并保留断点。'))
+      if (controller && !controller.signal.aborted) controller.abort(new Error('本工作区已关闭自动 Dreaming，已暂停并保留断点。'))
     }
     if (!settings.dailyLettersEnabled) {
       this.dailyLetterController?.abort(new Error('已关闭每日自动来信'))
@@ -3779,7 +3865,7 @@ export class StrataGateRuntime {
     if (patch.workspaceAutoEnabled === false) {
       const current = (await this.adminSnapshot(namespace))?.memoryTopicState?.dreaming
       if (current?.trigger === 'automatic' && ['running', 'pausing'].includes(current.status)) {
-        const reason = '本工作区已关闭自动整理，已暂停并保留断点。'
+        const reason = '本工作区已关闭自动 Dreaming，已暂停并保留断点。'
         await this.retryExternalImportWrite(namespace, memory => memory.dreaming({ kind: 'pause', id: current.id, reason, pauseReason: 'auto_disabled' }))
         this.dreamingControllers.get(namespace)?.abort(new Error(reason))
       }
@@ -4091,7 +4177,7 @@ export class StrataGateRuntime {
     try {
       const sessionId = await this.dreamingHost.open(namespace, run)
       const archived = this.dreamingHost.isSessionArchived?.(sessionId) === true
-      if (archived && run.status !== 'completed') throw new Error('整理会话已归档，请先在侧栏取消归档再打开。')
+      if (archived && run.status !== 'completed') throw new Error('Dreaming 会话已归档，请先在侧栏取消归档再打开。')
       return { sessionId, ...(archived ? { archived: true } : {}) }
     } catch (error) {
       if (error instanceof MissingDreamingSession) return { available: false, reason: error.message }
@@ -4209,17 +4295,17 @@ export class StrataGateRuntime {
     if (this.closed) throw new Error('Runtime is closed')
     if (action === 'start') {
       const workspace = await this.dreamingHost?.checkWorkspace?.(namespace)
-      if (workspace?.available === false) throw new Error(workspace.reason ?? '工作区目录不存在，无法整理。请先重新打开对应目录。')
+      if (workspace?.available === false) throw new Error(workspace.reason ?? '工作区目录不存在，无法运行 Dreaming。请先重新打开对应目录。')
     }
     if (action === 'resume' && id) {
       const current = await this.dreamingRun(namespace, id)
       if (current.sessionId && this.dreamingHost?.isSessionArchived?.(current.sessionId) === true) {
         await this.dreamingHost.open(namespace, current)
-        await this.retryExternalImportWrite(namespace, memory => memory.dreaming({ kind: 'pause', id, pauseReason: 'archived', reason: '整理会话已归档，请先在侧栏取消归档再继续，或终止本轮。' }))
+        await this.retryExternalImportWrite(namespace, memory => memory.dreaming({ kind: 'pause', id, pauseReason: 'archived', reason: 'Dreaming 会话已归档，请先在侧栏取消归档再继续，或终止本轮。' }))
         return this.adminDreamingStatus(namespace)
       }
       const workspace = await this.dreamingHost?.checkWorkspace?.(namespace)
-      if (workspace?.available === false) throw new Error(workspace.reason ?? '工作区目录不存在，无法整理。请先重新打开对应目录。')
+      if (workspace?.available === false) throw new Error(workspace.reason ?? '工作区目录不存在，无法运行 Dreaming。请先重新打开对应目录。')
     }
     if (this.dreamingScope === 'directory' && (action === 'start' || action === 'resume') && [...this.dreamingRuns.keys()].some(key => key !== namespace)) {
       throw new Error('另一个记忆空间正在 Dreaming，请等待完成或先暂停它')
@@ -4286,7 +4372,7 @@ export class StrataGateRuntime {
     const suspendIfActive = async (reason: string, interrupted = false): Promise<void> => {
       const latest = await this.dreamingRun(namespace, initial.id).catch(() => undefined)
       if (!latest || latest.epoch !== claim.epoch || !['running', 'pausing'].includes(latest.status)) return
-      const pauseReason = /已达上限/.test(reason) ? 'budget' : /关闭自动整理/.test(reason) ? 'auto_disabled' : latest.pauseReason
+      const pauseReason = /已达上限/.test(reason) ? 'budget' : /关闭自动(?:整理| Dreaming)/.test(reason) ? 'auto_disabled' : latest.pauseReason
       await mutate({ kind: 'suspend', ...claim, reason, ...(pauseReason ? { pauseReason } : {}), ...(interrupted ? { interrupted: true } : {}) }).catch(() => {})
     }
     let renewing = false

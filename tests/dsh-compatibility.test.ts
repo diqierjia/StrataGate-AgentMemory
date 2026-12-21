@@ -277,4 +277,36 @@ describe('DSH tool schema compatibility', () => {
     expect(dshToolSchemas({ schemas }, {})).toEqual([{ name: 'memory_assess', description: undefined, parameters: undefined }])
     expect(() => dshToolSchemas({}, {})).toThrow(/missing tools.schemas and tools.getAll/)
   })
+
+  it('allows coherent newer DSH generations and compatible minor vendor bumps with warnings instead of bricking startup', () => {
+    const coherent040: DshRuntimePackageVersions = {
+      ...versions('0.4.0-rc.1'),
+      '@deepseek-ai/cordis': '4.3.0',
+      '@deepseek-ai/schemastery': '3.21.0',
+    }
+    const classified040 = classifyDshRuntime(coherent040)
+    expect(classified040.cliVersion).toBe('0.4.0-rc.1')
+    expect(classified040.warnings?.length).toBeGreaterThan(0)
+
+    const newerVendorOn03: DshRuntimePackageVersions = {
+      ...versions('0.3.0-rc.4'),
+      '@deepseek-ai/cordis': '4.3.2',
+      '@deepseek-ai/schemastery': '3.22.0',
+    }
+    const classifiedVendor = classifyDshRuntime(newerVendorOn03)
+    expect(classifiedVendor.cliVersion).toBe('0.3.0-rc.4')
+    expect(classifiedVendor.warnings?.length).toBeGreaterThan(0)
+
+    // Still rejects mixed DSH core packages even on newer versions.
+    expect(() => classifyDshRuntime({
+      ...coherent040,
+      '@deepseek-ai/dsh-tools': '0.3.0-rc.4',
+    })).toThrow(/unsupported or mixed core runtime/)
+
+    // Still rejects incompatible vendor major versions.
+    expect(() => classifyDshRuntime({
+      ...coherent040,
+      '@deepseek-ai/cordis': '5.0.0',
+    })).toThrow(/unsupported or mixed core runtime/)
+  })
 })

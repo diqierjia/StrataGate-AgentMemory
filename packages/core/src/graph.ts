@@ -289,8 +289,12 @@ export function applyGraphProjection(options: ApplyGraphProjectionOptions): { no
   const eventById = new Map(options.events.map((event) => [event.id, event]));
   const validSources = (value: unknown): string[] => {
     const requested = strings(value, 64);
-    return requested.length > 0 && requested.every((id) => options.allowedEventIds.has(id)
-      && EXPOSED_EVENT_STATUSES.has(eventById.get(id)?.status ?? 'forgotten')) ? requested : [];
+    const valid = requested.filter((id) => options.allowedEventIds.has(id)
+      && EXPOSED_EVENT_STATUSES.has(eventById.get(id)?.status ?? 'forgotten'));
+    if (valid.length > 0 && valid.length < requested.length) {
+      warnings.push(`Dropped ${requested.length - valid.length} unsupported source Event ID(s) while retaining valid batch provenance.`);
+    }
+    return valid;
   };
   const activeSources = (ids: readonly string[]): string[] => ids.filter((id) => eventById.get(id)?.status === 'active');
   const metadataEntriesFromProjection = (
@@ -307,31 +311,39 @@ export function applyGraphProjection(options: ApplyGraphProjectionOptions): { no
     });
   };
 
-  // Validate canonical-name provenance before mutating any node. This keeps an
-  // invalid custom/model projection observable and prevents partial in-memory
-  // writes when the batch must be rejected.
-  for (const proposal of Array.isArray(options.result.nodes) ? options.result.nodes : []) {
+  // Validate node provenance before mutating any node. If every proposed node is
+  // invalid, reject the batch cleanly so broken/forgotten projections remain
+  // observable. If valid nodes exist alongside a bad node, isolate and skip only
+  // the bad node with a warning instead of discarding the entire healthy batch.
+  const rawProposals = Array.isArray(options.result.nodes) ? options.result.nodes : [];
+  const validProposals: Array<{ proposal: GraphNodeProjection; ref: string; name: string; sources: string[]; projectedNameSources: string[] }> = [];
+  const rejectedReasons: string[] = [];
+  for (const proposal of rawProposals) {
     const ref = text(proposal.ref, 120);
     const name = text(proposal.name, 160);
-    const sources = validSources(proposal.sourceEventIds);
     if (!ref || !name || !NODE_TYPES.has(proposal.type)) continue;
+    const sources = validSources(proposal.sourceEventIds);
     if (sources.length === 0) {
-      throw new Error(`Graph projection validation failed: node "${ref}" has no valid exposable source Event.`);
+      rejectedReasons.push(`Graph projection validation failed: node "${ref}" has no valid exposable source Event.`);
+      continue;
     }
-    if (validSources(proposal.metadataProvenance?.name).length === 0) {
-      throw new Error(`Graph projection validation failed: node "${ref}" name "${name}" lacks valid metadata provenance.`);
+    const projectedNameSources = validSources(proposal.metadataProvenance?.name);
+    if (projectedNameSources.length === 0) {
+      rejectedReasons.push(`Graph projection validation failed: node "${ref}" name "${name}" lacks valid metadata provenance.`);
+      continue;
     }
+    validProposals.push({ proposal, ref, name, sources, projectedNameSources });
+  }
+  if (validProposals.length === 0 && rejectedReasons.length > 0) {
+    throw new Error(rejectedReasons[0]!);
+  }
+  for (const reason of rejectedReasons) {
+    warnings.push(`Skipped invalid node: ${reason}`);
   }
 
-  for (const proposal of Array.isArray(options.result.nodes) ? options.result.nodes : []) {
-    const ref = text(proposal.ref, 120);
-    const name = text(proposal.name, 160);
-    const sources = validSources(proposal.sourceEventIds);
-    if (!ref || !name || !NODE_TYPES.has(proposal.type) || sources.length === 0) continue;
+  for (const { proposal, ref, name, sources, projectedNameSources } of validProposals) {
     const aliases = strings(proposal.aliases, 20).filter((alias) => normalizeSearchText(alias) !== normalizeSearchText(name));
     const tags = strings(proposal.tags, 12);
-    const projectedNameSources = validSources(proposal.metadataProvenance?.name);
-    if (projectedNameSources.length === 0) continue;
     const projectedMetadata = {
       name: projectedNameSources,
       aliases: metadataEntriesFromProjection(proposal.metadataProvenance?.aliases, aliases),

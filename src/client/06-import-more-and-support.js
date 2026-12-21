@@ -163,9 +163,9 @@
             h('div', { className: 'sg-import-card' }, h('textarea', { value: text, disabled: restoring || busy || Boolean(result) || (Boolean(job) && job.status !== 'failed'), onChange: (event) => setText(event.target.value), placeholder: '粘贴 JSON；格式不合格时会自动尝试恢复', 'aria-label': '外部 AI 记忆 JSON' })),
             !job && !result ? h('div', { className: 'sg-import-hint' }, restoring ? '正在检查已有导入任务…' : '关闭后可继续编辑；草稿仅在当前浏览器页面保留，刷新后清空。') : null),
           running ? h('div', { className: 'sg-import-step' },
-            h('div', { className: 'sg-import-step-head' }, h('span', { className: 'sg-import-step-num' }, '3'), h('span', { className: 'sg-import-step-title' }, job.status === 'extracting' ? '正在修复并提取候选记忆' : '正在检测重复与冲突')),
+            h('div', { className: 'sg-import-step-head' }, h('span', { className: 'sg-import-step-num' }, '3'), h('span', { className: 'sg-import-step-title' }, job.status === 'extracting' ? '正在修复并提取候选记忆' : '正在过滤完全重复项')),
             h('div', { role: 'progressbar', 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': percent, style: { height: '9px', overflow: 'hidden', borderRadius: '999px', background: 'var(--sg-border)' } }, h('div', { style: { width: percent + '%', height: '100%', background: 'var(--sg-accent)', transition: 'width .25s ease' } })),
-            h('div', { className: 'sg-import-hint', style: { marginTop: '8px' } }, job.status === 'extracting' ? '原 JSON 不合格，正在使用模型兜底。可以关闭页面，任务会继续。' : '已完成 ' + job.processedCount + '/' + job.totalCount + '，正在判断第 ' + Math.min(job.processedCount + 1, job.totalCount) + ' 条；可以关闭页面，稍后重新打开查看。')) : null,
+            h('div', { className: 'sg-import-hint', style: { marginTop: '8px' } }, job.status === 'extracting' ? '原 JSON 不合格，正在使用模型兜底。可以关闭页面，任务会继续。' : '已完成 ' + job.processedCount + '/' + job.totalCount + '，正在核对第 ' + Math.min(job.processedCount + 1, job.totalCount) + ' 条；可以关闭页面，稍后重新打开查看。')) : null,
           reviewable ? h('div', { className: 'sg-import-step' },
             h('div', { className: 'sg-import-step-head' }, h('span', { className: 'sg-import-step-num' }, '3'), h('span', { className: 'sg-import-step-title' }, '导入预览')),
             h('div', { className: 'sg-import-hint' }, emptyJob ? '没有发现可导入的长期记忆。' : job.recoveredFromInvalidJson ? '这些候选由兜底模型恢复，请逐条确认是否导入；完全重复项已自动跳过。' : '共 ' + job.totalCount + ' 条候选：将新增 ' + addCount + ' 条，自动跳过 ' + skipCount + ' 条完全重复；语义相似去重与目录归类将在导入后交给 Dreaming 完成。'),
@@ -185,12 +185,12 @@
           result ? h('div', { className: 'sg-import-result' },
             h('div', null, '导入完成：新增 ' + Number(result.importedCount || 0) + ' 条记忆。' + (Number(result.importedCount || 0) > 0
               ? (result.dreaming?.started || dreamingStarted
-                ? '已自动启动 Dreaming 在后台整理去重与归类。'
+                ? '已自动启动 Dreaming 在后台去重与归类。'
                 : (result.dreaming?.reason ? result.dreaming.reason + '，' : '') + '记忆已安全入库并立即可搜。')
               : '可立即撤销本批次。')),
             Number(result.importedCount || 0) > 0 && !(result.dreaming?.started || dreamingStarted)
               ? h('div', { style: { marginTop: '8px', display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' } },
-                h('button', { type: 'button', className: 'sg-import-cancel', disabled: dreamingBusy || busy, onClick: startDreamingNow }, dreamingBusy ? '正在启动 Dreaming…' : '用 Dreaming 整理去重'),
+                h('button', { type: 'button', className: 'sg-import-cancel', disabled: dreamingBusy || busy, onClick: startDreamingNow }, dreamingBusy ? '正在启动 Dreaming…' : '启动 Dreaming 去重与归类'),
                 dreamingError ? h('span', { className: 'sg-import-error', style: { margin: 0 } }, dreamingError) : null)
               : null) : null,
           h('footer', { className: 'sg-import-dialog-foot' },
@@ -461,7 +461,7 @@
             h('option', { value: 'current' }, '仅当前工作区'))),
         h('li', { key: 'graph', className: 'sg-more-embed' }, h(GraphSettingsPanel, { state: graphSettings, refresh })),
         ...renderParamRows(longTermParams, longTermChangedKeys),
-        goRow('dreaming', 'Dreaming 记忆整理', '自动整理开关、每日来信与 Token 上限', 'dreaming'),
+        goRow('dreaming', 'Dreaming', '自动 Dreaming 开关、每日来信与 Token 上限', 'dreaming'),
       ]
       return h(React.Fragment, null,
         h('div', { className: 'sg-pg-head' }, h('h2', null, '更多')),
@@ -514,7 +514,7 @@
           setting({ title: '在左侧栏显示 StrataGate', description: '关闭后隐藏侧栏入口，仍可从设置打开；记忆、检索和后台处理不受影响。', checked: pluginSettings?.value?.showSidebarEntry !== false, disabled: sidebarSaving || !setSidebarEntry, onChange: changeSidebar }),
           sidebarError ? h('p', { role: 'alert', className: 'sg-error-note' }, sidebarError) : null,
           setting({ title: '显示 StrataGate 状态提示', description: '关闭后隐藏聊天界面中的 StrataGate 状态信息，不影响记忆、检索和后台处理。', checked: showStrataGateStatus, onChange: setStrataGateStatus }),
-          setting({ title: '会话记忆状态', description: sessionMemoryEnabled ? '显示 Block 进度、封存结果和正在整理会话记忆等状态。' : '会话记忆已关闭，聊天界面不显示压缩进度。', checked: showShortTermStatus, disabled: !showStrataGateStatus || !sessionMemoryEnabled, onChange: setShortTermStatus, child: true }),
+          setting({ title: '会话记忆状态', description: sessionMemoryEnabled ? '显示 Block 进度、封存结果和会话记忆压缩等状态。' : '会话记忆已关闭，聊天界面不显示压缩进度。', checked: showShortTermStatus, disabled: !showStrataGateStatus || !sessionMemoryEnabled, onChange: setShortTermStatus, child: true }),
           setting({ title: '记忆检索状态', description: '显示检索次数、返回数量，以及回答下方的记忆采用信息。', checked: showRetrievalStatus, disabled: !showStrataGateStatus, onChange: setRetrievalStatus, child: true })))
     }
 
@@ -1511,7 +1511,7 @@
         }).finally(() => setRefreshing(false))
       }
       return h(React.Fragment, null, h(BackBar, { label: backLabel, onBack }), h('div', { className: 'sg-intro' }, h('h2', null, '系统状态'), h('p', null, '仅在这里展示记忆处理的工程状态')), h('div', { className: 'sg-pipeline' },
-        [['Block 数量', selected.blocks], ['待处理任务', processing], ['失败任务', selected.failedJobs], ['最近整理时间', formatTime(selected.lastActivityAt)], ...[['Block 摘要', 'block-summary'], ['Event 提取', 'event-extraction'], ['图谱投影', 'graph-projection'], ['主题目录', 'topic-projection']].map(([label, kind]) => [label, selected.failedJobDetails?.some((item) => item.kind === kind) ? '有失败' : selected.processingJobDetails?.some((item) => item.kind === kind) ? '处理中' : '正常'])].map(([label, value]) => h('div', { key: label, className: 'sg-stage' }, h('span', null, label), h('span', { className: 'sg-stage-value ' + (label === '失败任务' && value ? 'failed' : 'waiting') }, String(value))))),
+        [['Block 数量', selected.blocks], ['待处理任务', processing], ['失败任务', selected.failedJobs], ['最近后台处理时间', formatTime(selected.lastActivityAt)], ...[['Block 摘要', 'block-summary'], ['Event 提取', 'event-extraction'], ['图谱投影', 'graph-projection'], ['主题目录', 'topic-projection']].map(([label, kind]) => [label, selected.failedJobDetails?.some((item) => item.kind === kind) ? '有失败' : selected.processingJobDetails?.some((item) => item.kind === kind) ? '处理中' : '正常'])].map(([label, value]) => h('div', { key: label, className: 'sg-stage' }, h('span', null, label), h('span', { className: 'sg-stage-value ' + (label === '失败任务' && value ? 'failed' : 'waiting') }, String(value))))),
         selected.failedJobs > 0 ? h('details', { className: 'sg-raw-group' },
           h('summary', null, '查看失败任务（' + selected.failedJobs + '）'),
           selected.failedJobs > 1 ? h('div', { className: 'sg-audit-body' }, h('button', { type: 'button', className: 'sg-quiet-button', disabled: Boolean(retryingJob), onClick: () => void dismissFailedJob() }, '忽略全部失败提示'), h('p', { className: 'sg-setting-note' }, '仅清理失败提示，不删除记忆内容')) : null,
@@ -1521,7 +1521,9 @@
             const scope = job.threadIds?.length ? '会话：' + job.threadIds.join('、') : job.eventCount ? '涉及 ' + job.eventCount + ' 条 Event' : job.blockIds?.length ? 'Block：' + job.blockIds.join('、') : '任务：' + job.id
             return h('div', { key, className: 'sg-audit-body' },
               h('strong', null, labels[job.kind] || job.kind),
-              h('div', null, scope), h('div', null, '原因：' + (job.lastError || '未记录')),
+              h('div', null, scope),
+              h('div', { className: 'sg-setting-note' }, '自动重试未成功，原始对话与已有记忆不受影响，可手动重试或忽略提示。'),
+              h('details', { className: 'sg-tech' }, h('summary', null, '查看技术原因'), h('div', { className: 'sg-code' }, job.lastError || '未记录')),
               h('div', null, '更新时间：' + formatTime(job.updatedAt)),
               h('button', { type: 'button', className: 'sg-quiet-button', disabled: Boolean(retryingJob), onClick: () => void retryFailedJob(job) }, retryingJob === key ? '正在重试…' : '重试'),
               h('button', { type: 'button', className: 'sg-quiet-button', disabled: Boolean(retryingJob), onClick: () => void dismissFailedJob(job) }, '忽略'),

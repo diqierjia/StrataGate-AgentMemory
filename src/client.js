@@ -2318,12 +2318,23 @@ window.__ModuleLoader__.load({
       return '第 ' + Number(range[0]) + '–' + Number(range[1]) + ' 轮'
     }
 
+    function blockSurfaceState(block) {
+      if (block?.surfaceState) return block.surfaceState
+      if (block?.hostCompacted === true || block?.surfaceSync?.reason === 'host-compacted') return 'host-compacted'
+      if (block?.surfaceLevelKnown === false || !Number.isInteger(Number(block?.currentLevel))) return 'unconfirmed'
+      return Number(block.currentLevel) === 5 ? 'verbatim' : 'compressed'
+    }
+
     function shortTermDisplayLabel(display) {
       if (display.kind === 'progress') return '会话记忆 · ' + display.current + '/' + display.capacity
       if (display.kind === 'processing') return '已封块 ' + display.current + '/' + display.capacity + ' · 正在压缩…'
       if (display.kind === 'failed') return shortTermTurnRangeText(display.block.turnRange) + ' · 压缩暂不可用'
-      return 'Block ' + shortTermBlockNumber(display.block) + ' · ' + shortTermTurnRangeText(display.block.turnRange)
-        + ' · 已压缩为 L' + Number(display.block.currentLevel) + ' · ' + Number(display.block.compressionPercent ?? 0) + '%'
+      const prefix = 'Block ' + shortTermBlockNumber(display.block) + ' · ' + shortTermTurnRangeText(display.block.turnRange)
+      const state = blockSurfaceState(display.block)
+      if (state === 'host-compacted') return prefix + ' · 已由 DSH 自动压缩'
+      if (state === 'unconfirmed') return prefix + ' · 层级待打开对话确认'
+      if (state === 'verbatim') return prefix + ' · 保留完整原文（L5）'
+      return prefix + ' · 已压缩为 L' + Number(display.block.currentLevel) + ' · ' + Number(display.block.compressionPercent ?? 0) + '%'
     }
 
     function strataGateStatusVisible(settingsSnapshot) {
@@ -2483,13 +2494,16 @@ window.__ModuleLoader__.load({
     }
 
     function ShortTermMemoryBlockDetail({ namespace, block }) {
-      const actualLayer = Number(block.currentLevel)
-      const [selectedPreviewLayer, setSelectedPreviewLayer] = React.useState(actualLayer)
+      const surfaceState = blockSurfaceState(block)
+      const hasConfirmedLevel = surfaceState === 'verbatim' || surfaceState === 'compressed'
+      const actualLayer = hasConfirmedLevel ? Number(block.currentLevel) : null
+      const initialPreviewLayer = actualLayer !== null ? actualLayer : (surfaceState === 'host-compacted' ? 3 : 5)
+      const [selectedPreviewLayer, setSelectedPreviewLayer] = React.useState(initialPreviewLayer)
       const [detail, setDetail] = React.useState(null)
       const [loading, setLoading] = React.useState(true)
       const [error, setError] = React.useState('')
       React.useEffect(() => {
-        setSelectedPreviewLayer(actualLayer)
+        setSelectedPreviewLayer(initialPreviewLayer)
         setDetail(null)
         setLoading(true)
         setError('')
@@ -2510,17 +2524,31 @@ window.__ModuleLoader__.load({
           h('strong', null, 'Block ' + Number(block.blockIndex || block.sequence || 1) + ' · ' + shortTermTurnRangeText(block.turnRange)),
           h('span', null, '原文一直保留；选择层级只切换预览')),
         h('div', { className: 'sg-stm-facts' },
-          h('span', null, '当前使用：', h('strong', null, 'L' + actualLayer)),
-          h('span', null, '压缩至：', h('strong', null, Number(block.compressionPercent ?? 0) + '%')),
-          h('span', null, h('strong', null, Number(block.currentTokens || 0) + ' / ' + Number(block.l5Tokens || 0)), ' tokens')),
+          surfaceState === 'host-compacted'
+            ? h(React.Fragment, null,
+                h('span', null, '当前状态：', h('strong', null, '已由 DSH 自动压缩')),
+                h('span', null, '原文与 L0–L5 仍保存在记忆库，可切换预览或让助手查找'))
+            : surfaceState === 'unconfirmed'
+              ? h(React.Fragment, null,
+                  h('span', null, '当前状态：', h('strong', null, '层级待打开对话确认')),
+                  h('span', null, 'L5 原文约 ', h('strong', null, Number(block.l5Tokens || 0)), ' tokens'))
+              : surfaceState === 'verbatim'
+                ? h(React.Fragment, null,
+                    h('span', null, '当前使用：', h('strong', null, 'L5 完整原文')),
+                    h('span', null, h('strong', null, Number(block.currentTokens || block.l5Tokens || 0)), ' tokens'))
+                : h(React.Fragment, null,
+                    h('span', null, '当前使用：', h('strong', null, 'L' + actualLayer)),
+                    h('span', null, '压缩至：', h('strong', null, Number(block.compressionPercent ?? 0) + '%')),
+                    h('span', null, h('strong', null, Number(block.currentTokens || 0) + ' / ' + Number(block.l5Tokens || 0)), ' tokens'))),
         h('div', { className: 'sg-stm-layers', role: 'tablist', 'aria-label': '同一会话块的六层压缩视图' }, [5, 4, 3, 2, 1, 0].map((level) => {
           const metrics = layerMetrics.get(level) || { tokens: 0, percentOfL5: level === 5 ? 100 : 0 }
           const available = !loading && layers.has(level)
+          const isActual = actualLayer !== null && level === actualLayer
           return h('button', {
             key: level,
             type: 'button',
             role: 'tab',
-            className: 'sg-stm-layer ' + (level === actualLayer ? 'actual ' : '') + (level === selectedPreviewLayer ? 'selected' : ''),
+            className: 'sg-stm-layer ' + (isActual ? 'actual ' : '') + (level === selectedPreviewLayer ? 'selected' : ''),
             'aria-selected': level === selectedPreviewLayer,
             disabled: !available,
             title: 'L' + level + ' · ' + shortTermLayerName(level) + ' · ' + Number(metrics.tokens || 0) + ' tokens · L5 的 ' + Number(metrics.percentOfL5 ?? 0) + '%',
@@ -2529,7 +2557,7 @@ window.__ModuleLoader__.load({
           h('span', { className: 'sg-stm-layer-level' }, 'L' + level),
           h('span', { className: 'sg-stm-layer-name' }, shortTermLayerName(level)),
           h('span', { className: 'sg-stm-layer-size' }, Number(metrics.tokens || 0) + 't · ' + Number(metrics.percentOfL5 ?? 0) + '%'),
-          h('span', { className: 'sg-stm-layer-current' }, level === actualLayer ? '当前使用' : ''))
+          h('span', { className: 'sg-stm-layer-current' }, isActual ? '当前使用' : ''))
         })),
         loading ? h('div', { className: 'sg-stm-loading', role: 'status' }, '正在读取 L0–L5…')
           : error ? h('div', { className: 'sg-stm-error' }, '暂时无法读取会话压缩视图：' + error)
@@ -2832,10 +2860,10 @@ window.__ModuleLoader__.load({
     }
 
     function statusText(status) {
-      if (status === 'organized') return '已整理'
-      if (status === 'failed') return '整理失败'
-      if (status === 'waiting') return '等待整理'
-      return '整理中'
+      if (status === 'organized') return '已完成'
+      if (status === 'failed') return '处理失败'
+      if (status === 'waiting') return '等待处理'
+      return '处理中'
     }
 
     function UsedMark({ count, title }) {
@@ -3933,13 +3961,13 @@ window.__ModuleLoader__.load({
       // One thin strip sits after the day whose events it rewrote; nothing is
       // repeated at the top, so the strip always belongs to a real day group.
       const dreamDay = dreamRun ? eventDayKey(dreamRun.updatedAt) : ''
-      const dreamStrip = kind => h('div', { className: 'sg-tl-day sg-tl-dream', 'aria-label': 'Dreaming 整理记录' },
+      const dreamStrip = kind => h('div', { className: 'sg-tl-day sg-tl-dream', 'aria-label': 'Dreaming 记录' },
         h('div', { className: 'sg-tl-date' }), h('div', { className: 'sg-tl-axis', 'aria-hidden': 'true' }),
         h('div', { className: 'sg-tl-items' }, h('div', { className: 'sg-dream' },
-          h('span', null, kind === 'terminated' ? '整理已终止' : '整理过'),
+          h('span', null, kind === 'terminated' ? 'Dreaming 已终止' : '已完成 Dreaming'),
           h('span', { className: 'sg-m', 'aria-hidden': 'true' }, Array.from({ length: 4 }, (_, index) => h('i', { key: index })), h('span', null, '→'), Array.from({ length: 2 }, (_, index) => h('i', { key: 'n' + index, className: 'o' }))),
           h('span', { className: 'sg-dream-note' }, kind === 'terminated' ? '改过的章节已保留' : '章节已合并'),
-          h('button', { type: 'button', className: 'sg-dream-close', 'aria-label': '关闭这次整理记录', onClick: () => { dismissDream(dreaming?.id); setDreamHidden(true) } }, '×'))))
+          h('button', { type: 'button', className: 'sg-dream-close', 'aria-label': '关闭这条 Dreaming 记录', onClick: () => { dismissDream(dreaming?.id); setDreamHidden(true) } }, '×'))))
       return h('div', { className: 'sg-timeline sg-tl' },
         dreamRun && !days.some((group) => group.key === dreamDay) ? dreamStrip(dreamRun.status) : null,
         days.map((group) => h(React.Fragment, { key: group.key },
@@ -4216,7 +4244,7 @@ window.__ModuleLoader__.load({
         }
       }
       return h('div', { className: 'sg-topic-retry' },
-        h('button', { type: 'button', className: 'sg-topic-status-details', disabled: current.busy || !revision, onClick: retry }, current.busy ? '正在提交…' : '重新整理这 ' + Number(failure.eventCount || 0) + ' 条'),
+        h('button', { type: 'button', className: 'sg-topic-status-details', disabled: current.busy || !revision, onClick: retry }, current.busy ? '正在提交…' : '重新归类这 ' + Number(failure.eventCount || 0) + ' 条'),
         current.error ? h('p', { role: 'alert' }, current.error) : null)
     }
 
@@ -4233,8 +4261,8 @@ window.__ModuleLoader__.load({
       // Only a run in flight deserves a standing notice. Unclassified memory
       // now lives at the end of the directory as an actionable section.
       if (!working || bootstrap?.total === 0) return null
-      return h('aside', { className: 'sg-topic-bootstrap', 'aria-label': '历史记忆整理状态' },
-        h('p', { className: 'sg-muted' }, '历史记忆整理中' + (counted ? ' · 已处理 ' + completed + ' / ' + total + ' 条事件' : '')))
+      return h('aside', { className: 'sg-topic-bootstrap', 'aria-label': '主题目录构建状态' },
+        h('p', { className: 'sg-muted' }, '正在构建历史主题目录' + (counted ? ' · 已处理 ' + completed + ' / ' + total + ' 条事件' : '')))
     }
 
     const DREAMING_STYLES = `.sg-dreaming{margin:0 0 20px;padding:14px 16px;border:1px solid var(--sg-border);border-radius:12px;background:var(--sg-surface)}.sg-dreaming-row{display:flex;align-items:center;gap:14px;flex-wrap:wrap}.sg-dreaming-animation{position:relative;width:48px;height:48px;flex:0 0 48px;color:var(--sg-accent)}.sg-dreaming-moon{display:block;font-size:43px;line-height:48px;animation:sg-dream-breathe 4s ease-in-out infinite}.sg-dreaming-star{position:absolute;right:0;top:1px;font-size:12px;animation:sg-dream-twinkle 3s ease-in-out infinite}.sg-dreaming-sleep{position:absolute;right:4px;bottom:1px;font-size:13px;animation:sg-dream-float 3s ease-in-out infinite}.sg-dreaming.resting .sg-dreaming-animation span{animation-play-state:paused}.sg-dreaming-copy{display:grid;gap:5px;flex:1;min-width:150px}.sg-dreaming-copy strong{font-size:14px;color:var(--sg-text)}.sg-dreaming-copy>span,.sg-dreaming p{font-size:12px;color:var(--sg-muted);line-height:1.6}.sg-dreaming-actions{display:flex;gap:8px;flex-wrap:wrap}.sg-dreaming button{padding:7px 12px;border:1px solid var(--sg-border);border-radius:7px;background:var(--sg-page);color:var(--sg-text);cursor:pointer}.sg-dreaming button:hover{border-color:var(--sg-accent)}.sg-dreaming button:disabled{opacity:.5;cursor:default}.sg-dreaming .sg-dreaming-stop{color:var(--sg-danger)}.sg-dreaming-state-pill{display:inline-flex;align-items:center;gap:5px;padding:2px 9px;border-radius:999px;font-size:11.5px;font-weight:600;width:fit-content}.sg-dreaming-state-pill.running{background:color-mix(in srgb,var(--sg-accent) 13%,transparent);color:var(--sg-accent)}.sg-dreaming-state-pill.paused{background:color-mix(in srgb,var(--sg-sand) 16%,transparent);color:var(--sg-sand)}.sg-dreaming-state-pill.done{background:color-mix(in srgb,var(--sg-good) 14%,transparent);color:var(--sg-good)}.sg-dreaming-state-dot{width:6px;height:6px;border-radius:50%;background:currentColor}.sg-dreaming-nums{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:10px;font:600 12px var(--sg-mono)}.sg-dreaming-num{display:inline-flex;align-items:center;gap:5px;padding:3px 9px;border-radius:7px;border:1px solid var(--sg-hair);background:var(--sg-page);color:var(--sg-text)}.sg-dreaming-num.edit .sg-dreaming-ico{color:var(--sg-water)}.sg-dreaming-num.del .sg-dreaming-ico{color:var(--sg-danger)}.sg-dreaming-num.exp .sg-dreaming-ico{color:var(--sg-sand)}.sg-dreaming-num small{font-family:var(--sg-sans);font-size:11.5px;font-weight:500;color:var(--sg-muted)}.sg-dlg .sg-dreaming-nums{margin:4px 0 10px}.sg-letter-overlay{position:fixed;inset:0;z-index:2147483040;display:grid;place-items:center;padding:24px 18px;overflow-y:auto;background:color-mix(in srgb,var(--sg-page) 58%,transparent);backdrop-filter:blur(11px);-webkit-backdrop-filter:blur(11px);animation:sg-r6-pop .2s both}.sg-letter-envelope{--letter-line:32px;--sg-hand:"KaiTi","STKaiti","DFKai-SB","BiauKai","Lucida Handwriting",cursive,serif;--sg-sign:"STXingkai","FZShuTi","KaiTi","Lucida Handwriting",cursive,serif;--sg-letter-paper:color-mix(in srgb,var(--sg-sand) 6%,var(--sg-page));--sg-letter-ink:color-mix(in srgb,var(--sg-text) 92%,var(--sg-sand));position:relative;width:min(580px,100%);padding:26px 28px 22px;border:1px solid color-mix(in srgb,var(--sg-sand) 28%,var(--sg-border));border-radius:14px;background:var(--sg-letter-paper);color:var(--sg-letter-ink);box-shadow:0 24px 60px rgba(0,0,0,.18),0 4px 14px rgba(0,0,0,.06)}.sg-wax-seal{position:absolute;top:18px;right:22px;width:44px;height:44px;border-radius:50%;display:grid;place-items:center;background:color-mix(in srgb,var(--sg-sand) 14%,var(--sg-page));border:1.5px dashed color-mix(in srgb,var(--sg-sand) 55%,transparent);color:var(--sg-sand);transform:rotate(-8deg)}.sg-letter-header{padding-right:58px;margin-bottom:10px}.sg-letter-heading{margin:0;font:400 22px/1.3 var(--sg-sign);color:var(--sg-letter-ink);letter-spacing:.03em}.sg-letter-meta{display:inline-flex;align-items:center;gap:6px;margin-top:6px;margin-right:6px;padding:2px 8px;border-radius:6px;background:color-mix(in srgb,var(--sg-sand) 15%,transparent);color:var(--sg-sand);font:600 11px var(--sg-sans)}.sg-letter-meta.profile{background:color-mix(in srgb,var(--sg-accent) 13%,transparent);color:var(--sg-accent)}.sg-letter-body{background-image:linear-gradient(to bottom,transparent 0,transparent calc(var(--letter-line) - 6px),color-mix(in srgb,var(--sg-sand) 18%,transparent) calc(var(--letter-line) - 6px),color-mix(in srgb,var(--sg-sand) 18%,transparent) calc(var(--letter-line) - 5px),transparent calc(var(--letter-line) - 5px),transparent var(--letter-line));background-size:100% var(--letter-line);background-repeat:repeat-y}.sg-hand-prose{margin:0;font-family:var(--sg-hand);font-size:16.5px;line-height:var(--letter-line);color:var(--sg-letter-ink);letter-spacing:.015em}.sg-hand-prose p{margin:0}.sg-hand-prose p+p{text-indent:2em}.sg-letter-sign-row{display:flex;align-items:baseline;justify-content:flex-end;height:var(--letter-line);line-height:var(--letter-line);margin-top:var(--letter-line);font-family:var(--sg-sign);font-size:20px;color:var(--sg-letter-ink)}.sg-letter-footer{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-top:16px;padding-top:12px;border-top:1px dashed var(--sg-border)}.sg-letter-chips{display:flex;align-items:center;gap:6px;flex-wrap:wrap}.sg-ps-chip{display:inline-flex;align-items:center;gap:4px;padding:3px 8px;border:1px solid var(--sg-border);border-radius:6px;background:var(--sg-page);color:var(--sg-text);font-size:11.5px;cursor:pointer}.sg-ps-chip:hover:not(:disabled){border-color:var(--sg-accent)}.sg-ps-chip:disabled{opacity:.7;cursor:default}.sg-ps-chip.del{color:var(--sg-muted);text-decoration:line-through;cursor:default}.sg-ps-tag{font-weight:700}.sg-ps-tag.edit{color:var(--sg-water)}.sg-ps-tag.del{color:var(--sg-danger)}.sg-ps-tag.exp{color:var(--sg-sand)}.sg-ps-tag.daily{color:var(--sg-good)}.sg-letter-acts{display:inline-flex;align-items:center;gap:6px;margin-left:auto}.sg-letter-acts .sg-btn{height:30px;padding:0 13px;border:1px solid var(--sg-border);border-radius:7px;background:var(--sg-page);color:var(--sg-text);font-size:12px;font-weight:550;cursor:pointer;white-space:nowrap}.sg-letter-acts .sg-btn.primary{border-color:var(--sg-text);background:var(--sg-text);color:var(--sg-page)}.sg-letter-acts .sg-btn.ghost{border-color:transparent;background:transparent;color:var(--sg-muted)}@media(max-width:600px){.sg-letter-envelope{--letter-line:28px;padding:20px 18px 18px}.sg-hand-prose{font-size:15px}.sg-letter-sign-row{font-size:18px}}@keyframes sg-dream-breathe{50%{opacity:.6;transform:translateY(-2px)}}@keyframes sg-dream-twinkle{50%{opacity:.25;transform:scale(.7)}}@keyframes sg-dream-float{50%{opacity:.4;transform:translate(2px,-5px)}}@media(prefers-reduced-motion:reduce){.sg-dreaming-animation span{animation:none!important}}`
@@ -4305,7 +4333,7 @@ window.__ModuleLoader__.load({
     function DreamingPhaseBar({ phase }) {
       const activeIndex = DREAMING_PHASES.findIndex(step => step.key === phase)
       if (activeIndex < 0) return null
-      return h('div', { className: 'sg-dreaming-phases', role: 'list', 'aria-label': '整理阶段', 'data-testid': 'stratagate-dreaming-phases' },
+      return h('div', { className: 'sg-dreaming-phases', role: 'list', 'aria-label': 'Dreaming 阶段', 'data-testid': 'stratagate-dreaming-phases' },
         DREAMING_PHASES.map((step, index) => {
           const state = index < activeIndex ? 'done' : index === activeIndex ? 'active' : 'pending'
           return h('div', { key: step.key, role: 'listitem', className: 'sg-dreaming-phase ' + state, 'aria-current': state === 'active' ? 'step' : undefined },
@@ -4351,7 +4379,7 @@ window.__ModuleLoader__.load({
               const runBusy = busyKey === group.runId
               return h('section', { key: group.runId, className: 'sg-dreaming-run-card', 'data-testid': 'dreaming-snapshot-run' },
                 h('div', { className: 'sg-dreaming-run-head' },
-                  h('span', { className: 'sg-dreaming-run-time' }, (formatTime(group.createdAt) || '近期整理') + ' · 共 ' + group.totalCount + ' 项事件改动'),
+                  h('span', { className: 'sg-dreaming-run-time' }, (formatTime(group.createdAt) || '近期 Dreaming') + ' · 共 ' + group.totalCount + ' 项事件改动'),
                   group.revertibleCount > 0
                     ? h('button', { type: 'button', className: 'sg-dreaming-revert-btn', 'data-testid': 'dreaming-revert-run', disabled: Boolean(busyKey), onClick: () => revert(group.runId) },
                       runBusy ? '正在撤销…' : '撤销整轮事件改动')
@@ -4419,7 +4447,7 @@ window.__ModuleLoader__.load({
       const deleted = runs.reduce((sum, run) => sum + run.deletedEvents, 0)
       const experiences = runs.reduce((sum, run) => sum + run.experiences, 0)
       const groups = [
-        ['event-edit', '修改的事件', edited], ['event-delete', '删除的事件', deleted], ['experience', '整理出的经验', experiences],
+        ['event-edit', '修改的事件', edited], ['event-delete', '删除的事件', deleted], ['experience', '提炼出的经验', experiences],
       ]
       const counts = `修改 ${edited} 个事件 · 删除 ${deleted} 个事件 · 提取 ${experiences} 条经验`
       const revertibleRunIds = [...new Set(items.filter(item => item.canRevert && item.runId).map(item => item.runId))]
@@ -4511,7 +4539,7 @@ window.__ModuleLoader__.load({
       React.useEffect(() => {
         if (initialRun && (!run || initialRun.updatedAt > run.updatedAt)) {
           if (initialRun.status === 'completed' && previousStatus.current && previousStatus.current !== 'completed') {
-            setToast(initialRun.scope === 'memory' ? '本轮记忆整理完成' : '目录已整理好')
+            setToast('本轮 Dreaming 已完成')
             previousStatus.current = 'completed'
           }
           setRun(initialRun)
@@ -4527,7 +4555,7 @@ window.__ModuleLoader__.load({
         const next = value?.run || null
         const changed = previousRunId.current !== next?.id || previousStatus.current !== next?.status
         if (next && changed && (settings || ['completed', 'paused', 'terminated'].includes(next.status))) void onDirectoryChanged?.()
-        if (announce && next?.status === 'completed' && changed) setToast(next.scope === 'memory' ? '本轮记忆整理完成' : '目录已整理好')
+        if (announce && next?.status === 'completed' && changed) setToast('本轮 Dreaming 已完成')
         previousRunId.current = next?.id
         previousStatus.current = next?.status
         setLetterDates(Array.isArray(value?.letterDates) ? value.letterDates : [])
@@ -4608,7 +4636,7 @@ window.__ModuleLoader__.load({
           else await onOpenDreamingSession(response.sessionId)
         } catch (reason) {
           const message = reason?.message || '无法打开会话，请稍后重试。'
-          setError(/sessions\.retain:\s*unknown session\b/i.test(message) ? '该次整理的宿主会话记录已不在当前宿主列表中，已保存的记忆改动仍保留；可查看「改动记录」或开启新一轮整理。' : message)
+          setError(/sessions\.retain:\s*unknown session\b/i.test(message) ? '该次 Dreaming 的宿主会话记录已不在当前宿主列表中，已保存的记忆改动仍保留；可查看「改动记录」或开启新一轮 Dreaming。' : message)
         }
         finally { setBusy(false) }
       }
@@ -4662,7 +4690,7 @@ window.__ModuleLoader__.load({
         void savePrefs('budget', { dailyTokenBudget: tokens }, tokens === 0 ? '已关闭每日 Token 上限' : '每日上限已保存为 ' + Math.round(tokens / 10_000) + ' 万 Token')
       }
       const sessionArchived = Boolean(run?.sessionArchived) || run?.pauseReason === 'archived'
-      const archivedReason = '整理会话已归档，请先在侧栏取消归档再继续，或终止本轮。'
+      const archivedReason = 'Dreaming 会话已归档，请先在侧栏取消归档再继续，或终止本轮。'
       const effectiveReason = paused && sessionArchived
         ? (run?.reason && /归档/.test(run.reason) ? run.reason : archivedReason)
         : run?.reason
@@ -4676,43 +4704,43 @@ window.__ModuleLoader__.load({
         if (usage.cacheReadTokens > 0) usageNotes.push('缓存命中 ' + formatWan(usage.cacheReadTokens) + '已按 ' + usage.cacheReadWeight + ' 倍折算')
         if (usage.estimatedTokens > 0) usageNotes.push('含估算用量约 ' + formatWan(usage.estimatedTokens))
         const workspaceAutoDesc = !workspaceAvailable
-          ? (workspaceUnavailableReason || '当前工作区暂不支持自动整理。')
+          ? (workspaceUnavailableReason || '当前工作区暂不支持自动 Dreaming。')
           : !prefs.autoEnabled
-            ? '全局自动整理已关闭，需先开启上方全局开关。'
+            ? '全局自动 Dreaming 已关闭，需先开启上方全局开关。'
             : workspaceUnavailableReason
-              ? '本地项目目录暂不可用，自动整理将仅基于记忆库内容运行（不读取本地代码）。'
+              ? '本地项目目录暂不可用，自动 Dreaming 将仅基于记忆库内容运行（不读取本地代码）。'
               : '关闭后仅跳过当前工作区，不影响其他项目。'
         return h('div', { className: 'sg-dreaming-prefs', 'data-testid': 'stratagate-dreaming-settings' },
           h('div', { className: 'sg-dreaming-pref-row' },
             h('div', { className: 'sg-dreaming-pref-copy' },
-              h('span', { className: 'sg-dreaming-pref-label' }, '自动整理（全局）'),
-              h('span', { className: 'sg-dreaming-pref-desc' }, '关闭后所有工作区都不再自动整理，仍可随时手动点「立即整理」。')),
+              h('span', { className: 'sg-dreaming-pref-label' }, '自动 Dreaming（全局）'),
+              h('span', { className: 'sg-dreaming-pref-desc' }, '关闭后所有工作区都不再自动运行 Dreaming，仍可随时手动点「启动 Dreaming」。')),
             h('button', {
               type: 'button',
               className: 'sg-setting-switch',
               role: 'switch',
-              'aria-label': '自动整理（全局）',
+              'aria-label': '自动 Dreaming（全局）',
               'aria-checked': prefs.autoEnabled,
               disabled: !statusReady || Boolean(prefBusy),
-              onClick: () => void savePrefs('auto', { autoEnabled: !prefs.autoEnabled }, !prefs.autoEnabled ? '已开启全局自动整理' : '已关闭全局自动整理'),
+              onClick: () => void savePrefs('auto', { autoEnabled: !prefs.autoEnabled }, !prefs.autoEnabled ? '已开启全局自动 Dreaming' : '已关闭全局自动 Dreaming'),
             })),
           h('div', { className: 'sg-dreaming-pref-row' },
             h('div', { className: 'sg-dreaming-pref-copy' },
-              h('span', { className: 'sg-dreaming-pref-label' }, '本工作区自动整理'),
+              h('span', { className: 'sg-dreaming-pref-label' }, '本工作区自动 Dreaming'),
               h('span', { className: 'sg-dreaming-pref-desc' }, workspaceAutoDesc)),
             h('button', {
               type: 'button',
               className: 'sg-setting-switch',
               role: 'switch',
-              'aria-label': '本工作区自动整理',
+              'aria-label': '本工作区自动 Dreaming',
               'aria-checked': prefs.workspaceAutoEnabled,
               disabled: !statusReady || Boolean(prefBusy),
-              onClick: () => void savePrefs('workspaceAuto', { workspaceAutoEnabled: !prefs.workspaceAutoEnabled }, !prefs.workspaceAutoEnabled ? '已开启本工作区自动整理' : '已关闭本工作区自动整理'),
+              onClick: () => void savePrefs('workspaceAuto', { workspaceAutoEnabled: !prefs.workspaceAutoEnabled }, !prefs.workspaceAutoEnabled ? '已开启本工作区自动 Dreaming' : '已关闭本工作区自动 Dreaming'),
             })),
           h('div', { className: 'sg-dreaming-pref-row' },
             h('div', { className: 'sg-dreaming-pref-copy' },
               h('span', { className: 'sg-dreaming-pref-label' }, '每日自动来信'),
-              h('span', { className: 'sg-dreaming-pref-desc' }, '每天首次自动整理后写一封，手动整理结果在会话内汇报。')),
+              h('span', { className: 'sg-dreaming-pref-desc' }, '每天首次自动 Dreaming 后写一封，手动 Dreaming 结果在会话内汇报。')),
             h('button', {
               type: 'button',
               className: 'sg-setting-switch',
@@ -4760,14 +4788,14 @@ window.__ModuleLoader__.load({
                 : null),
           prefStatus.text ? h('p', { className: 'sg-dreaming-pref-status ' + prefStatus.kind, role: prefStatus.kind === 'failed' ? 'alert' : 'status', 'aria-live': 'polite' }, prefStatus.text) : null)
       }
-      const renderChangesNums = (compact = false) => h('div', { className: 'sg-dreaming-nums', 'aria-label': '本次整理改动' },
+      const renderChangesNums = (compact = false) => h('div', { className: 'sg-dreaming-nums', 'aria-label': '本次 Dreaming 改动' },
         h('span', { className: 'sg-dreaming-num edit', title: '修改 Event' }, h('span', { className: 'sg-dreaming-ico', 'aria-hidden': 'true' }, '✎'), h('b', null, changes.editedEvents), compact ? null : h('small', null, '修改 Event')),
         h('span', { className: 'sg-dreaming-num del', title: '删除 Event' }, h('span', { className: 'sg-dreaming-ico', 'aria-hidden': 'true' }, '✕'), h('b', null, changes.deletedEvents), compact ? null : h('small', null, '删除 Event')),
         h('span', { className: 'sg-dreaming-num exp', title: '提取经验' }, h('span', { className: 'sg-dreaming-ico', 'aria-hidden': 'true' }, '✦'), h('b', null, changes.experiences), compact ? null : h('small', null, '提取经验')))
-      const renderSettings = (content, action = null) => h('section', { className: 'sg-settings-panel sg-dreaming-setting', 'aria-label': 'Dreaming 记忆整理' },
+      const renderSettings = (content, action = null) => h('section', { className: 'sg-settings-panel sg-dreaming-setting', 'aria-label': 'Dreaming' },
         h('div', { className: 'sg-dreaming-setting-head' },
           h('span', { className: 'sg-dreaming-setting-icon', 'aria-hidden': 'true' }, '☾'),
-          h('h3', { className: 'sg-dreaming-setting-title' }, 'Dreaming 记忆整理'), action),
+          h('h3', { className: 'sg-dreaming-setting-title' }, 'Dreaming'), action),
         content,
         renderPrefsSection())
       const feedback = error ? h('p', { className: 'sg-dreaming-failure', role: 'alert' }, error,
@@ -4776,15 +4804,15 @@ window.__ModuleLoader__.load({
       const styles = h('style', null, DREAMING_STYLES)
       const showStopDialog = (event) => { stopTrigger.current = event.currentTarget; setConfirmStop(true) }
       const stopConfirmation = confirmStop ? h('div', { className: 'sg-import-overlay', role: 'presentation' }, h('section', { ref: stopDialog, className: 'sg-dlg', role: 'alertdialog', 'aria-modal': 'true', 'aria-labelledby': 'sg-stop-title', 'aria-describedby': 'sg-stop-copy' },
-        h('h3', { id: 'sg-stop-title' }, '终止这次整理？'),
+        h('h3', { id: 'sg-stop-title' }, '终止本轮 Dreaming？'),
         renderChangesNums(true),
-        h('p', { id: 'sg-stop-copy' }, '已修改的事件与经验会保留；未整理部分下次继续。'),
-        h('div', { className: 'sg-dlg-acts' }, h('button', { type: 'button', className: 'sg-btn ghost', disabled: busy, onClick: () => setConfirmStop(false) }, '继续整理'), h('button', { type: 'button', className: 'sg-btn danger', disabled: busy, onClick: async () => { await control('terminate'); setConfirmStop(false) } }, '终止')))) : null
+        h('p', { id: 'sg-stop-copy' }, '已修改的事件与经验会保留；未处理部分下次继续。'),
+        h('div', { className: 'sg-dlg-acts' }, h('button', { type: 'button', className: 'sg-btn ghost', disabled: busy, onClick: () => setConfirmStop(false) }, '继续 Dreaming'), h('button', { type: 'button', className: 'sg-btn danger', disabled: busy, onClick: async () => { await control('terminate'); setConfirmStop(false) } }, '终止')))) : null
       if (!settings) {
         const quiet = (name, label, onClick, options = {}) => h('button', { type: 'button', className: 'sg-dreaming-quiet' + (options.iconOnly ? ' sg-dreaming-icon' : options.read ? ' sg-dreaming-read' : ''),
           disabled: Boolean(busy && !options.read) || options.disabled, onClick, 'aria-label': label, title: options.title || (options.iconOnly ? label : undefined) },
         h(DreamingMark, { name }), options.iconOnly ? null : label)
-        const state = running ? (phaseShort ? '正在整理 · ' + phaseShort : '正在整理') : pausing ? '正在暂停' : sessionArchived ? '会话已归档' : '已暂停'
+        const state = running ? (phaseShort ? 'Dreaming · ' + phaseShort : 'Dreaming 运行中') : pausing ? '正在暂停' : sessionArchived ? '会话已归档' : 'Dreaming 已暂停'
         const letterButton = letterDates.length ? quiet('mail', '读来信', () => setLetterDate(letterDates[0]), { read: true }) : null
         const changesButton = hasSnapshots ? quiet('undo', changesLabel, () => setChangesOpen(true), { read: true }) : null
         const inlineSecondary = !outstanding ? (letterButton || changesButton) : null
@@ -4798,29 +4826,33 @@ window.__ModuleLoader__.load({
                 outstanding ? h(React.Fragment, null,
                   quiet('moon', state, openSession, { disabled: !run.sessionId || !onOpenDreamingSession }),
                   h('span', { className: 'sg-ov-dreaming-btns' },
-                    running ? quiet('pause', '暂停整理', () => control('pause'), { iconOnly: true }) : null,
-                    paused && !run.replanRequired ? quiet('resume', '继续整理', () => control('resume'), {
+                    running ? quiet('pause', '暂停 Dreaming', () => control('pause'), { iconOnly: true }) : null,
+                    paused && !run.replanRequired ? quiet('resume', '继续 Dreaming', () => control('resume'), {
                       iconOnly: true,
                       disabled: sessionArchived || !workspaceAvailable,
-                      title: sessionArchived ? '会话已归档，请先在侧栏取消归档' : !workspaceAvailable ? '工作区目录不存在' : '继续整理',
+                      title: sessionArchived ? '会话已归档，请先在侧栏取消归档' : !workspaceAvailable ? '工作区目录不存在' : '继续 Dreaming',
                     }) : null,
-                    quiet('stop', '终止整理', showStopDialog, { iconOnly: true })))
-                  : quiet('moon', busy === 'start' ? '正在启动…' : '整理记忆', () => control('start'), {
+                    quiet('stop', '终止 Dreaming', showStopDialog, { iconOnly: true })))
+                  : quiet('moon', busy === 'start' ? '正在启动…' : '启动 Dreaming', () => control('start'), {
                     disabled: !available || !statusReady || !workspaceAvailable,
                     title: !workspaceAvailable ? (workspaceUnavailableReason || '工作区目录不存在') : undefined,
                   })),
               inlineSecondary),
             stackedLinks.length ? h('div', { className: 'sg-ov-dreaming-links' }, ...stackedLinks) : null,
-            run?.replanRequired ? h('p', { className: 'sg-dreaming-failure' }, '请终止这次整理后重新开始。') : null,
+            run?.replanRequired ? h('p', { className: 'sg-dreaming-failure' }, '请终止本轮 Dreaming 后重新开始。') : null,
             paused && sessionArchived ? h('p', { className: 'sg-dreaming-failure' }, effectiveReason) : null,
-            !workspaceAvailable ? h('p', { className: 'sg-dreaming-failure' }, workspaceUnavailableReason || '工作区目录不存在，无法整理。请先重新打开对应目录。') : null,
+            !workspaceAvailable ? h('p', { className: 'sg-dreaming-failure' }, workspaceUnavailableReason || '工作区目录不存在，无法运行 Dreaming。请先重新打开对应目录。') : null,
             toastMessage, feedback),
           letterDate ? h(DreamingLetterModal, { namespace, dates: letterDates, date: letterDate, onDate: setLetterDate, onClose: () => setLetterDate(''), onDirectoryChanged }) : null,
           changesModal,
           stopConfirmation)
       }
       if (!outstanding) return renderSettings(h(React.Fragment, null, styles,
-        !workspaceAvailable || workspaceUnavailableReason ? h('p', { className: 'sg-dreaming-workspace-warn', role: 'status' }, workspaceUnavailableReason || '工作区目录不存在，无法整理。请先重新打开对应目录。') : null,
+        !workspaceAvailable
+          ? h('p', { className: 'sg-dreaming-workspace-warn', role: 'status' }, workspaceUnavailableReason || '工作区目录不存在，无法运行 Dreaming。请先重新打开对应目录。')
+          : workspaceUnavailableReason
+            ? h('p', { className: 'sg-dreaming-reason', role: 'status' }, workspaceUnavailableReason)
+            : null,
         run?.sessionId || hasSnapshots ? h('div', { className: 'sg-dreaming-done-actions' },
           run?.sessionId ? h('button', { type: 'button', className: 'sg-dreaming-open-letter', disabled: Boolean(busy), onClick: openSession }, '上次记录') : null,
           hasSnapshots ? h('button', { type: 'button', className: 'sg-dreaming-open-letter', 'data-testid': 'stratagate-dreaming-changes-btn', disabled: Boolean(busy), onClick: () => setChangesOpen(true) }, changesLabel) : null) : null,
@@ -4828,16 +4860,16 @@ window.__ModuleLoader__.load({
         toastMessage, feedback),
         h('div', { className: 'sg-dreaming-setting-actions' },
           h('button', { type: 'button', className: 'sg-save-button sg-dreaming-setting-start', disabled: !!busy || !available || !statusReady || !workspaceAvailable, onClick: () => control('start') },
-            busy === 'start' ? '正在启动…' : '立即整理', h('span', { 'aria-hidden': 'true' }, '→'))))
+            busy === 'start' ? '正在启动…' : '启动 Dreaming', h('span', { 'aria-hidden': 'true' }, '→'))))
       const warnReason = sessionArchived || run?.pauseReason === 'blocked' || run?.pauseReason === 'workspace_missing'
-      const progressCard = h('aside', { className: 'sg-dreaming ' + (running ? 'running' : 'resting'), 'aria-label': 'Dreaming 记忆整理', 'data-testid': 'stratagate-dreaming' },
+      const progressCard = h('aside', { className: 'sg-dreaming ' + (running ? 'running' : 'resting'), 'aria-label': 'Dreaming', 'data-testid': 'stratagate-dreaming' },
         styles,
         toastMessage,
         h('div', { className: 'sg-dreaming-row' },
           h('div', { className: 'sg-dreaming-copy', role: 'status', 'aria-live': 'polite' },
             h('span', { className: 'sg-dreaming-state-pill ' + (running ? 'running' : 'paused') },
               h('i', { className: 'sg-dreaming-state-dot', 'aria-hidden': 'true' }),
-              running ? run.waitingForProjection ? 'Dreaming 正在准备…' : '☾ 正在整理' : pausing ? '⏸ 正在暂停…' : sessionArchived ? '⏸ 会话已归档' : '⏸ 已暂停'),
+              running ? run.waitingForProjection ? 'Dreaming 正在准备…' : '☾ Dreaming 运行中' : pausing ? '⏸ 正在暂停…' : sessionArchived ? '⏸ 会话已归档' : '⏸ 已暂停'),
             run.activity ? h('span', null, run.activity) : null),
           h('div', { className: 'sg-dreaming-actions' },
             running || pausing ? h('button', { type: 'button', disabled: busy || pausing, onClick: () => control('pause') }, pausing ? '正在暂停…' : '暂停') : null,
@@ -4854,7 +4886,7 @@ window.__ModuleLoader__.load({
           h('button', { type: 'button', className: 'sg-dreaming-session', disabled: busy || !run.sessionId, onClick: openSession }, run.sessionId ? '打开会话 ↗' : running || pausing ? '会话准备中…' : '未创建会话'),
           hasSnapshots ? h('button', { type: 'button', className: 'sg-dreaming-open-letter', 'data-testid': 'stratagate-dreaming-changes-btn', disabled: Boolean(busy), onClick: () => setChangesOpen(true) }, changesLabel) : null),
         effectiveReason ? h('p', { className: 'sg-dreaming-reason' + (warnReason ? ' is-warn' : '') }, effectiveReason) : null,
-        paused && !workspaceAvailable ? h('p', { className: 'sg-dreaming-reason is-warn' }, workspaceUnavailableReason || '工作区目录不存在，无法整理。请先重新打开对应目录。') : null,
+        paused && !workspaceAvailable ? h('p', { className: 'sg-dreaming-reason is-warn' }, workspaceUnavailableReason || '工作区目录不存在，无法运行 Dreaming。请先重新打开对应目录。') : null,
         feedback, changesModal, stopConfirmation)
       return renderSettings(progressCard)
     }
@@ -4948,7 +4980,7 @@ window.__ModuleLoader__.load({
       return h('section', { className: 'sg-topic-directory', 'data-testid': 'stratagate-topic-directory', 'aria-label': '主题目录' },
         blocked ? h('p', { className: 'sg-topic-read-error', role: 'status' }, '目录已有更新，正在重新读取。', h('button', { type: 'button', onClick: onDirectoryChanged }, '重新读取目录')) : null,
         h('div', { hidden: blocked }, h(TopicBootstrapNotice, { directory }),
-          !directory ? h('p', { className: 'sg-topic-empty', role: 'status' }, '暂时无法读取主题目录，请稍后重新打开。') : !topics.length && !pendingTotal ? h('div', { className: 'sg-topic-empty' }, h('h3', null, '还没有长期记忆'), h('p', null, '产生长期事件后，主题会在这里逐步整理成目录。')) : null,
+          !directory ? h('p', { className: 'sg-topic-empty', role: 'status' }, '暂时无法读取主题目录，请稍后重新打开。') : !topics.length && !pendingTotal ? h('div', { className: 'sg-topic-empty' }, h('h3', null, '还没有长期记忆'), h('p', null, '产生长期事件后，主题会在这里逐步归类成目录。')) : null,
           topics.length || pendingTotal ? h('div', { className: 'sg-how' }, h('i', { className: 'sg-sw moss', 'aria-hidden': 'true' }), '目录一直带着', h('span', { 'aria-hidden': 'true' }, '→'), h('i', { className: 'sg-sw lib', 'aria-hidden': 'true' }), '需要时翻到具体事件') : null,
           h('div', { className: 'sg-book' },
             topics.length || pendingTotal ? h('span', { className: 'sg-book-ribbon', 'aria-hidden': 'true' },
@@ -4976,12 +5008,12 @@ window.__ModuleLoader__.load({
                 h('div', { className: 'sg-leaf-folio', 'aria-hidden': 'true' }, '— 第一章 · 1.1 —')) : null),
             // Pending events stay reachable through the existing lightweight
             // disclosure; CSS hides the old "待整理 N 条" label in the book.
-            unassignedTotal ? h('section', { className: 'sg-topic-pending', 'aria-label': '待整理事件' },
+            unassignedTotal ? h('section', { className: 'sg-topic-pending', 'aria-label': '待归类事件' },
               h('div', { className: 'sg-topic-pending-heading' },
-                h('button', { type: 'button', className: 'sg-topic-pending-toggle', 'aria-expanded': pendingOpen, 'aria-controls': 'sg-topic-pending-events', onClick: () => setPendingOpen((value) => !value) }, h('span', { className: 'sg-topic-pending-label' }, '待整理'), h('span', null, unassignedTotal + ' 条'), h('span', { className: 'sg-directory-chevron', 'aria-hidden': 'true' }, '›'))),
-              h(DirectoryFold, { open: pendingOpen, id: 'sg-topic-pending-events' }, h('p', null, '这些记忆尚未形成稳定主题，仍可直接查看原事件。'), h(TopicEventList, { namespace, revision: pageRevision, topicId: 'pending', total: pendingTotal, active: active && !blocked && pendingOpen, openEvent, onDirectoryChanged: invalidate, expandLabel: '查看全部待整理', collapseLabel: '收起待整理事件' }))) : null,
+                h('button', { type: 'button', className: 'sg-topic-pending-toggle', 'aria-expanded': pendingOpen, 'aria-controls': 'sg-topic-pending-events', onClick: () => setPendingOpen((value) => !value) }, h('span', { className: 'sg-topic-pending-label' }, '待归类'), h('span', null, unassignedTotal + ' 条'), h('span', { className: 'sg-directory-chevron', 'aria-hidden': 'true' }, '›'))),
+              h(DirectoryFold, { open: pendingOpen, id: 'sg-topic-pending-events' }, h('p', null, '这些记忆尚未形成稳定主题，仍可直接查看原事件。'), h(TopicEventList, { namespace, revision: pageRevision, topicId: 'pending', total: pendingTotal, active: active && !blocked && pendingOpen, openEvent, onDirectoryChanged: invalidate, expandLabel: '查看全部待归类', collapseLabel: '收起待归类事件' }))) : null,
             h('div', { className: 'sg-toc-foot sg-leaf-foot' },
-              topics.length ? h('span', { className: 'sg-toc-foot-meta' }, directory?.dreaming?.status === 'completed' && directory?.dreaming?.updatedAt ? '最近整理 ' + eventDayKey(directory.dreaming.updatedAt) : '共 ' + topics.length + ' 章') : null,
+              topics.length ? h('span', { className: 'sg-toc-foot-meta' }, directory?.dreaming?.status === 'completed' && directory?.dreaming?.updatedAt ? '最近 Dreaming ' + eventDayKey(directory.dreaming.updatedAt) : '共 ' + topics.length + ' 章') : null,
               h('style', null, DIRECTORY_PREVIEW_STYLES), h(DirectoryContextPreview, { context: blocked ? '' : directory?.context, active }))))))
     }
 
@@ -5085,7 +5117,7 @@ window.__ModuleLoader__.load({
         h('div', { className: 'sg-pg-head' },
           h('div', { className: 'sg-pg-title' },
             h('h2', null, '长期记忆'),
-            mode === 'topics' && (topicDirectory?.topics?.length || 0) > 0 ? h('span', { className: 'sg-pg-tag' }, topicDirectory.topics.length + ' 个主题' + (Number(topicDirectory?.pending?.total || 0) > 0 ? ' · ' + Number(topicDirectory.pending.total) + ' 条待整理' : '')) : null),
+            mode === 'topics' && (topicDirectory?.topics?.length || 0) > 0 ? h('span', { className: 'sg-pg-tag' }, topicDirectory.topics.length + ' 个主题' + (Number(topicDirectory?.pending?.total || 0) > 0 ? ' · ' + Number(topicDirectory.pending.total) + ' 条待归类' : '')) : null),
           h('span', { className: 'sg-pg-end' }, h('nav', { className: 'sg-long-tabs sg-seg', 'aria-label': '长期记忆视角' }, tabChildren))),
         h('div', { hidden: mode !== 'topics' }, h(TopicDirectory, { directory: topicDirectory, namespace, active: active && mode === 'topics', openEvent, onDirectoryChanged })),
         mode === 'topics' ? null : h(React.Fragment, null,
@@ -5619,7 +5651,11 @@ window.__ModuleLoader__.load({
               ? { scope, level, status: 'applied', message: '已应用 L' + level + '，供助手后续回复参考。' }
               : null }))
           } catch {
-            if (isCurrent()) setSelectionFeedback((current) => ({ ...current, [block.id]: { scope, level, status: 'pending', uncertain: true, message: '暂时无法确认应用结果，请刷新后查看。' } }))
+            if (isCurrent()) setSelectionFeedback((current) => ({ ...current, [block.id]: result?.surfaceSync?.status === 'applied'
+              ? { scope, level, status: 'applied', message: '已应用 L' + level + '，列表状态稍后同步。' }
+              : result?.surfaceSync
+                ? { scope, level, status: result.surfaceSync.status, reason: result.surfaceSync.reason, message: result.surfaceSync.message }
+                : { scope, level, status: 'pending', uncertain: true, message: '暂时无法确认应用结果，请刷新后查看。' } }))
           }
         }
         if (selectionRequest.current === request) {
@@ -5738,16 +5774,18 @@ window.__ModuleLoader__.load({
 
     function SourceDetails({ item, source, kind }) {
       const messages = source?.messages || []
+      const isExternalImport = Boolean(item?.sourceBlockId?.startsWith?.('external:') || source?.block?.id?.startsWith?.('external:') || item?.origin === 'import')
+      const sourceLabel = isExternalImport ? '外部导入记忆' : kind === 'block' ? 'DeepSeek 历史对话' : 'DeepSeek 对话记忆'
       return h('div', { className: 'sg-detail-section' },
         h('h3', { className: 'sg-section-title' }, '来源'),
-        h('div', { className: 'sg-source-label' }, h('span', { className: 'sg-source-icon', 'aria-hidden': 'true' }, '▣'), h('span', null, '当前 DeepSeek 对话')),
+        h('div', { className: 'sg-source-label' }, h('span', { className: 'sg-source-icon', 'aria-hidden': 'true' }, '▣'), h('span', null, sourceLabel)),
         h('details', { className: 'sg-tech' }, h('summary', null, '技术详情'), h('div', { className: 'sg-tech-body' },
           h('div', { className: 'sg-tech-row' }, h('span', { className: 'sg-muted' }, kind === 'block' ? 'Block ID' : 'Event ID'), h('span', { className: 'sg-code' }, item.id)),
           kind === 'block' && item.turnRange ? h('div', { className: 'sg-tech-row' }, h('span', { className: 'sg-muted' }, 'Turn'), h('span', null, item.turnRange.join(' - '))) : null,
           messages.length ? messages.map((message) => h('div', { key: message.id, className: 'sg-raw-message' }, h('div', { className: 'sg-muted' }, String(message.role || '') + ' · ' + formatTime(message.createdAt)), h('div', { className: 'sg-code' }, String(message.content || '')))) : h('div', { className: 'sg-muted' }, '当前数据中没有可显示的来源消息。'))))
     }
 
-    function EventDetail({ event, project, source, onBack, backLabel, onNode, onOpenEvent, onOpenSession }) {
+    function EventDetail({ event, project, source, sourceError, onRetrySource, onBack, backLabel, onNode, onOpenEvent, onOpenSession }) {
       const detailedEvent = source?.events?.find((item) => item.id === event.id) || event
       const temporal = detailedEvent?.temporal || {}
       const statusText = temporal.status && temporal.status !== 'unknown' ? EVENT_STATUS_TEXT[temporal.status] : ''
@@ -5787,6 +5825,9 @@ window.__ModuleLoader__.load({
                 h('span', { className: 'sg-event-crumb-sep', 'aria-hidden': 'true' }, '/'),
                 h('span', { className: 'sg-event-crumb-sec', title: topicContext.sectionTitle }, (topicContext.sectionNumber ? topicContext.sectionNumber + ' ' : '') + topicContext.sectionTitle)) : null) : null),
           topSummaryParts.length ? h('div', { className: 'sg-event-top-meta' }, topSummaryParts.join(' · ')) : null),
+        sourceError ? h('div', { className: 'sg-selection-feedback error', role: 'alert', style: { marginBottom: '12px' } },
+          '暂时无法读取这条记忆的原始来源（已有档案内容不受影响）。',
+          onRetrySource ? h('button', { type: 'button', className: 'sg-quiet-button', onClick: onRetrySource }, '重新读取来源') : null) : null,
         h(EventMemoryDetails, { event: detailedEvent, headerSlot,
           sourceMessages: source?.messages || [],
           sourceBlocks: source?.blocks || [],
@@ -5882,10 +5923,10 @@ window.__ModuleLoader__.load({
           if (!found) addLegacyJob(block, 'event-extraction', 'running')
         }
       }
-      const taskLabel = (kind) => kind === 'block-summary' ? '会话记忆压缩' : kind === 'event-extraction' ? '长期记忆提取' : kind === 'topic-projection' ? '主题整理' : '知识图谱更新'
+      const taskLabel = (kind) => kind === 'block-summary' ? '会话记忆压缩' : kind === 'event-extraction' ? '长期记忆提取' : kind === 'topic-projection' ? '主题目录更新' : '知识图谱更新'
       const retryKey = statusJobKey
       const technicalStatusText = (status, job) => job?.state === 'terminal-failed'
-        ? '终态失败'
+        ? '已达重试上限'
         : job?.state === 'retryable'
           ? '计划自动重试'
           : status === 'running' ? '运行中' : status === 'pending' ? '排队中' : status === 'failed' ? '失败' : status === 'succeeded' || status === 'completed' ? '已完成' : String(status || '未知')
@@ -5913,10 +5954,10 @@ window.__ModuleLoader__.load({
         return Number(left.turnRange?.[0] || left.sequence || 0) - Number(right.turnRange?.[0] || right.sequence || 0)
       })
       const itemState = (item) => {
-        if (item.jobs.some((job) => terminalFailedKeys.has(statusJobKey(job)))) return { kind: 'failed', label: '终态失败，可重试', mark: '!' }
-        if (item.jobs.some((job) => job.status === 'running')) return { kind: 'processing', label: '正在整理', mark: '●' }
+        if (item.jobs.some((job) => terminalFailedKeys.has(statusJobKey(job)))) return { kind: 'failed', label: '自动重试未成功，可手动重试', mark: '!' }
+        if (item.jobs.some((job) => job.status === 'running')) return { kind: 'processing', label: '处理中', mark: '●' }
         if (item.jobs.some((job) => job.state === 'retryable' || (failedKeys.has(statusJobKey(job)) && job.nextRetryAt))) return { kind: 'processing', label: '计划自动重试', mark: '↻' }
-        return { kind: 'waiting', label: '等待整理', mark: '○' }
+        return { kind: 'waiting', label: '等待处理', mark: '○' }
       }
       const itemStages = (item) => {
         const summaryJob = item.jobs.find((job) => job.kind === 'block-summary')
@@ -5927,7 +5968,7 @@ window.__ModuleLoader__.load({
         const extractionFailed = extractionJobs.some((job) => terminalFailedKeys.has(statusJobKey(job)))
         const graphFailed = graphJobs.some((job) => terminalFailedKeys.has(statusJobKey(job)))
         const shortStage = summaryFailed
-          ? { kind: 'failed', mark: '!', label: '终态失败，可重试' }
+          ? { kind: 'failed', mark: '!', label: '自动重试未成功，可手动重试' }
             : summaryJob?.status === 'skipped'
               ? { kind: 'skipped', mark: '–', label: '已关闭（跳过）' }
             : summaryJob?.status === 'running'
@@ -5937,15 +5978,15 @@ window.__ModuleLoader__.load({
             : summaryJob
               ? { kind: 'waiting', mark: '○', label: '排队中' }
               : { kind: 'done', mark: '✓', label: '已完成' }
-        const stageForJobs = (jobs, failed, emptyLabel, failedLabel = '终态失败，可重试') => {
+        const stageForJobs = (jobs, failed, emptyLabel, failedLabel = '自动重试未成功，可手动重试') => {
           if (failed) return { kind: 'failed', mark: '!', label: failedLabel }
           if (jobs.some((job) => job.status === 'running')) return { kind: 'processing', mark: '●', label: '处理中' }
           if (jobs.some((job) => job.state === 'retryable')) return { kind: 'processing', mark: '↻', label: '计划自动重试' }
           if (jobs.length) return { kind: 'waiting', mark: '○', label: '排队中' }
           return { kind: 'waiting', mark: '○', label: emptyLabel }
         }
-        if (topicJobs.length === item.jobs.length) return [['主题整理', stageForJobs(topicJobs,
-          topicJobs.some((job) => terminalFailedKeys.has(statusJobKey(job))), '等待整理')]]
+        if (topicJobs.length === item.jobs.length) return [['主题目录更新', stageForJobs(topicJobs,
+          topicJobs.some((job) => terminalFailedKeys.has(statusJobKey(job))), '等待更新')]]
         const extractionStage = extractionFailed
           ? stageForJobs(extractionJobs, true, '等待提取')
           : extractionJobs.length
@@ -6005,7 +6046,7 @@ window.__ModuleLoader__.load({
         setFeedback({ kind: '', text: taskLabel(job.kind) + ' 正在处理…' })
         return api('jobs/retry', { namespace, kind: job.kind, jobId: job.id }, { method: 'POST' })
           .then(() => refresh({ propagateError: true }))
-          .then(() => setFeedback({ kind: 'done', text: job.kind === 'topic-projection' ? '已重新排队，按历史额度继续整理' : '任务已完成，状态已更新' }))
+          .then(() => setFeedback({ kind: 'done', text: job.kind === 'topic-projection' ? '已重新排队，按历史额度继续更新目录' : '任务已完成，状态已更新' }))
           .catch(async (reason) => {
             const message = String(reason?.message || reason)
             setRetryErrors((current) => ({ ...current, [key]: message }))
@@ -6020,14 +6061,14 @@ window.__ModuleLoader__.load({
       const detailsUnavailable = !hasProcessingDetails && rawProcessingCount > 0
       const versionMismatch = Boolean(serverVersion && serverVersion !== STRATAGATE_CLIENT_VERSION)
       const summary = items.length
-        ? groups.length + ' 个会话 · ' + (activeItems ? activeItems + ' 个正在整理' : '') + (activeItems && failedItems ? ' · ' : '') + (failedItems ? failedItems + ' 个需要重试' : '') + (unresolvedProcessingCount ? ' · 另有 ' + unresolvedProcessingCount + ' 个详情暂不可用' : '')
+        ? groups.length + ' 个会话 · ' + (activeItems ? activeItems + ' 个正在处理' : '') + (activeItems && failedItems ? ' · ' : '') + (failedItems ? failedItems + ' 个需要重试' : '') + (unresolvedProcessingCount ? ' · 另有 ' + unresolvedProcessingCount + ' 个详情暂不可用' : '')
         : detailsUnavailable
-          ? '仍有 ' + rawProcessingCount + ' 个后台任务正在整理'
+          ? '仍有 ' + rawProcessingCount + ' 个后台任务正在处理'
           : hasProcessingDetails ? '当前没有待处理或失败的任务' : '暂时无法确认后台任务状态'
       return h(React.Fragment, null,
         h(BackBar, { label: backLabel, onBack }),
         h('div', { className: 'sg-intro' }, h('h2', null, '后台任务'), h('p', null, summary)),
-        h('div', { className: 'sg-process-summary' }, h('strong', null, '后台整理状态'), h('span', null, '已有记忆可继续查看；具体来源以实际可读取内容为准。')),
+        h('div', { className: 'sg-process-summary' }, h('strong', null, '后台处理状态'), h('span', null, '原始对话与已有记忆均安全保留；单条后台任务失败不影响正常对话和查看已有记忆。')),
         detailsUnavailable ? h('div', { className: 'sg-process-notice', role: 'status' },
           h('strong', null, versionMismatch ? '前后端版本尚未同步' : '暂时无法读取完整任务详情'),
           h('span', null, versionMismatch
@@ -6050,7 +6091,7 @@ window.__ModuleLoader__.load({
                   h('div', { className: 'sg-process-job-head' }, h('strong', null, taskLabel(job.kind)), h('span', { className: 'sg-stage-value ' + (terminalFailedKeys.has(key) ? 'failed' : job.status === 'running' || job.state === 'retryable' ? 'processing' : 'waiting') }, technicalStatusText(job.status, job))),
                   h('div', { className: 'sg-process-job-meta sg-code' }, '任务 ' + job.id + ' · 已尝试 ' + String(job.attempts ?? 0) + ' 次 · 更新于 ' + formatTime(job.updatedAt)),
                   job.nextRetryAt ? h('div', { className: 'sg-process-job-meta' }, '计划重试：' + formatTime(job.nextRetryAt)) : null,
-                  failed && !job.nextRetryAt ? h('div', { className: 'sg-process-job-meta' }, '自动重试已停止') : null,
+                  failed && !job.nextRetryAt ? h('div', { className: 'sg-process-job-meta' }, '自动重试已暂停，原始对话与已有记忆不受影响，可随时手动重试') : null,
                   failed ? h('pre', { className: 'sg-job-error sg-code' }, job.lastErrorFull || job.lastError || '没有记录技术错误。') : null,
                   job.kind === 'topic-projection' && job.diagnostics ? h('pre', { className: 'sg-code' }, JSON.stringify(job.diagnostics, null, 2)) : null,
                   job.kind === 'topic-projection' && overview.topicDirectoryReadError ? h('p', { className: 'sg-muted' }, '暂时无法读取目录状态，请重新检查状态。') : null,
@@ -6059,7 +6100,7 @@ window.__ModuleLoader__.load({
             )
           })
         ))) : detailsUnavailable
-          ? h('div', { className: 'sg-process-unavailable' }, h('strong', null, '任务仍在整理，具体会话暂不可用'), h('span', null, '这不代表对话丢失；重启并加载同一版本后即可显示详情。'))
+          ? h('div', { className: 'sg-process-unavailable' }, h('strong', null, '任务仍在后台处理，具体会话暂不可用'), h('span', null, '这不代表对话丢失；重启并加载同一版本后即可显示详情。'))
           : h(Empty, { title: hasProcessingDetails ? '当前没有待处理或失败的任务' : '暂时无法读取任务详情', copy: '目录与图谱的覆盖情况请以对应页面为准。' }),
         h('div', { className: 'sg-process-footer' }, h('button', { type: 'button', className: 'sg-quiet-button', disabled: refreshing, onClick: () => void checkStatus() }, refreshing ? '正在读取…' : '↻ 重新检查状态'), h('span', { className: 'sg-muted' }, '只读取最新状态，不会触发模型调用。'), feedback.text ? h('span', { className: 'sg-status-feedback ' + feedback.kind, role: feedback.kind === 'failed' ? 'alert' : 'status' }, feedback.text) : null)
       )
@@ -6235,9 +6276,9 @@ window.__ModuleLoader__.load({
             h('div', { className: 'sg-import-card' }, h('textarea', { value: text, disabled: restoring || busy || Boolean(result) || (Boolean(job) && job.status !== 'failed'), onChange: (event) => setText(event.target.value), placeholder: '粘贴 JSON；格式不合格时会自动尝试恢复', 'aria-label': '外部 AI 记忆 JSON' })),
             !job && !result ? h('div', { className: 'sg-import-hint' }, restoring ? '正在检查已有导入任务…' : '关闭后可继续编辑；草稿仅在当前浏览器页面保留，刷新后清空。') : null),
           running ? h('div', { className: 'sg-import-step' },
-            h('div', { className: 'sg-import-step-head' }, h('span', { className: 'sg-import-step-num' }, '3'), h('span', { className: 'sg-import-step-title' }, job.status === 'extracting' ? '正在修复并提取候选记忆' : '正在检测重复与冲突')),
+            h('div', { className: 'sg-import-step-head' }, h('span', { className: 'sg-import-step-num' }, '3'), h('span', { className: 'sg-import-step-title' }, job.status === 'extracting' ? '正在修复并提取候选记忆' : '正在过滤完全重复项')),
             h('div', { role: 'progressbar', 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': percent, style: { height: '9px', overflow: 'hidden', borderRadius: '999px', background: 'var(--sg-border)' } }, h('div', { style: { width: percent + '%', height: '100%', background: 'var(--sg-accent)', transition: 'width .25s ease' } })),
-            h('div', { className: 'sg-import-hint', style: { marginTop: '8px' } }, job.status === 'extracting' ? '原 JSON 不合格，正在使用模型兜底。可以关闭页面，任务会继续。' : '已完成 ' + job.processedCount + '/' + job.totalCount + '，正在判断第 ' + Math.min(job.processedCount + 1, job.totalCount) + ' 条；可以关闭页面，稍后重新打开查看。')) : null,
+            h('div', { className: 'sg-import-hint', style: { marginTop: '8px' } }, job.status === 'extracting' ? '原 JSON 不合格，正在使用模型兜底。可以关闭页面，任务会继续。' : '已完成 ' + job.processedCount + '/' + job.totalCount + '，正在核对第 ' + Math.min(job.processedCount + 1, job.totalCount) + ' 条；可以关闭页面，稍后重新打开查看。')) : null,
           reviewable ? h('div', { className: 'sg-import-step' },
             h('div', { className: 'sg-import-step-head' }, h('span', { className: 'sg-import-step-num' }, '3'), h('span', { className: 'sg-import-step-title' }, '导入预览')),
             h('div', { className: 'sg-import-hint' }, emptyJob ? '没有发现可导入的长期记忆。' : job.recoveredFromInvalidJson ? '这些候选由兜底模型恢复，请逐条确认是否导入；完全重复项已自动跳过。' : '共 ' + job.totalCount + ' 条候选：将新增 ' + addCount + ' 条，自动跳过 ' + skipCount + ' 条完全重复；语义相似去重与目录归类将在导入后交给 Dreaming 完成。'),
@@ -6257,12 +6298,12 @@ window.__ModuleLoader__.load({
           result ? h('div', { className: 'sg-import-result' },
             h('div', null, '导入完成：新增 ' + Number(result.importedCount || 0) + ' 条记忆。' + (Number(result.importedCount || 0) > 0
               ? (result.dreaming?.started || dreamingStarted
-                ? '已自动启动 Dreaming 在后台整理去重与归类。'
+                ? '已自动启动 Dreaming 在后台去重与归类。'
                 : (result.dreaming?.reason ? result.dreaming.reason + '，' : '') + '记忆已安全入库并立即可搜。')
               : '可立即撤销本批次。')),
             Number(result.importedCount || 0) > 0 && !(result.dreaming?.started || dreamingStarted)
               ? h('div', { style: { marginTop: '8px', display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' } },
-                h('button', { type: 'button', className: 'sg-import-cancel', disabled: dreamingBusy || busy, onClick: startDreamingNow }, dreamingBusy ? '正在启动 Dreaming…' : '用 Dreaming 整理去重'),
+                h('button', { type: 'button', className: 'sg-import-cancel', disabled: dreamingBusy || busy, onClick: startDreamingNow }, dreamingBusy ? '正在启动 Dreaming…' : '启动 Dreaming 去重与归类'),
                 dreamingError ? h('span', { className: 'sg-import-error', style: { margin: 0 } }, dreamingError) : null)
               : null) : null,
           h('footer', { className: 'sg-import-dialog-foot' },
@@ -6533,7 +6574,7 @@ window.__ModuleLoader__.load({
             h('option', { value: 'current' }, '仅当前工作区'))),
         h('li', { key: 'graph', className: 'sg-more-embed' }, h(GraphSettingsPanel, { state: graphSettings, refresh })),
         ...renderParamRows(longTermParams, longTermChangedKeys),
-        goRow('dreaming', 'Dreaming 记忆整理', '自动整理开关、每日来信与 Token 上限', 'dreaming'),
+        goRow('dreaming', 'Dreaming', '自动 Dreaming 开关、每日来信与 Token 上限', 'dreaming'),
       ]
       return h(React.Fragment, null,
         h('div', { className: 'sg-pg-head' }, h('h2', null, '更多')),
@@ -6586,7 +6627,7 @@ window.__ModuleLoader__.load({
           setting({ title: '在左侧栏显示 StrataGate', description: '关闭后隐藏侧栏入口，仍可从设置打开；记忆、检索和后台处理不受影响。', checked: pluginSettings?.value?.showSidebarEntry !== false, disabled: sidebarSaving || !setSidebarEntry, onChange: changeSidebar }),
           sidebarError ? h('p', { role: 'alert', className: 'sg-error-note' }, sidebarError) : null,
           setting({ title: '显示 StrataGate 状态提示', description: '关闭后隐藏聊天界面中的 StrataGate 状态信息，不影响记忆、检索和后台处理。', checked: showStrataGateStatus, onChange: setStrataGateStatus }),
-          setting({ title: '会话记忆状态', description: sessionMemoryEnabled ? '显示 Block 进度、封存结果和正在整理会话记忆等状态。' : '会话记忆已关闭，聊天界面不显示压缩进度。', checked: showShortTermStatus, disabled: !showStrataGateStatus || !sessionMemoryEnabled, onChange: setShortTermStatus, child: true }),
+          setting({ title: '会话记忆状态', description: sessionMemoryEnabled ? '显示 Block 进度、封存结果和会话记忆压缩等状态。' : '会话记忆已关闭，聊天界面不显示压缩进度。', checked: showShortTermStatus, disabled: !showStrataGateStatus || !sessionMemoryEnabled, onChange: setShortTermStatus, child: true }),
           setting({ title: '记忆检索状态', description: '显示检索次数、返回数量，以及回答下方的记忆采用信息。', checked: showRetrievalStatus, disabled: !showStrataGateStatus, onChange: setRetrievalStatus, child: true })))
     }
 
@@ -7583,7 +7624,7 @@ window.__ModuleLoader__.load({
         }).finally(() => setRefreshing(false))
       }
       return h(React.Fragment, null, h(BackBar, { label: backLabel, onBack }), h('div', { className: 'sg-intro' }, h('h2', null, '系统状态'), h('p', null, '仅在这里展示记忆处理的工程状态')), h('div', { className: 'sg-pipeline' },
-        [['Block 数量', selected.blocks], ['待处理任务', processing], ['失败任务', selected.failedJobs], ['最近整理时间', formatTime(selected.lastActivityAt)], ...[['Block 摘要', 'block-summary'], ['Event 提取', 'event-extraction'], ['图谱投影', 'graph-projection'], ['主题目录', 'topic-projection']].map(([label, kind]) => [label, selected.failedJobDetails?.some((item) => item.kind === kind) ? '有失败' : selected.processingJobDetails?.some((item) => item.kind === kind) ? '处理中' : '正常'])].map(([label, value]) => h('div', { key: label, className: 'sg-stage' }, h('span', null, label), h('span', { className: 'sg-stage-value ' + (label === '失败任务' && value ? 'failed' : 'waiting') }, String(value))))),
+        [['Block 数量', selected.blocks], ['待处理任务', processing], ['失败任务', selected.failedJobs], ['最近后台处理时间', formatTime(selected.lastActivityAt)], ...[['Block 摘要', 'block-summary'], ['Event 提取', 'event-extraction'], ['图谱投影', 'graph-projection'], ['主题目录', 'topic-projection']].map(([label, kind]) => [label, selected.failedJobDetails?.some((item) => item.kind === kind) ? '有失败' : selected.processingJobDetails?.some((item) => item.kind === kind) ? '处理中' : '正常'])].map(([label, value]) => h('div', { key: label, className: 'sg-stage' }, h('span', null, label), h('span', { className: 'sg-stage-value ' + (label === '失败任务' && value ? 'failed' : 'waiting') }, String(value))))),
         selected.failedJobs > 0 ? h('details', { className: 'sg-raw-group' },
           h('summary', null, '查看失败任务（' + selected.failedJobs + '）'),
           selected.failedJobs > 1 ? h('div', { className: 'sg-audit-body' }, h('button', { type: 'button', className: 'sg-quiet-button', disabled: Boolean(retryingJob), onClick: () => void dismissFailedJob() }, '忽略全部失败提示'), h('p', { className: 'sg-setting-note' }, '仅清理失败提示，不删除记忆内容')) : null,
@@ -7593,7 +7634,9 @@ window.__ModuleLoader__.load({
             const scope = job.threadIds?.length ? '会话：' + job.threadIds.join('、') : job.eventCount ? '涉及 ' + job.eventCount + ' 条 Event' : job.blockIds?.length ? 'Block：' + job.blockIds.join('、') : '任务：' + job.id
             return h('div', { key, className: 'sg-audit-body' },
               h('strong', null, labels[job.kind] || job.kind),
-              h('div', null, scope), h('div', null, '原因：' + (job.lastError || '未记录')),
+              h('div', null, scope),
+              h('div', { className: 'sg-setting-note' }, '自动重试未成功，原始对话与已有记忆不受影响，可手动重试或忽略提示。'),
+              h('details', { className: 'sg-tech' }, h('summary', null, '查看技术原因'), h('div', { className: 'sg-code' }, job.lastError || '未记录')),
               h('div', null, '更新时间：' + formatTime(job.updatedAt)),
               h('button', { type: 'button', className: 'sg-quiet-button', disabled: Boolean(retryingJob), onClick: () => void retryFailedJob(job) }, retryingJob === key ? '正在重试…' : '重试'),
               h('button', { type: 'button', className: 'sg-quiet-button', disabled: Boolean(retryingJob), onClick: () => void dismissFailedJob(job) }, '忽略'),
@@ -8391,7 +8434,7 @@ window.__ModuleLoader__.load({
       if (selected.topicDirectoryReadError || !layers?.profile || !layers.directory || !layers.session || !layers.shortTerm || !layers.longTerm) {
         return { state: 'warning', text: '部分记忆暂时无法读取' }
       }
-      if (selected.processingJobs > 0) return { state: 'processing', text: '正在整理记忆' }
+      if (selected.processingJobs > 0) return { state: 'processing', text: '后台处理中' }
       return { state: 'ok', text: '运行正常' }
     }
 
@@ -8497,6 +8540,7 @@ window.__ModuleLoader__.load({
       const hostSignatureRef = React.useRef(workspaceSignature)
       const conversationIdRef = React.useRef(conversationId)
       conversationIdRef.current = conversationId
+      const [sourceError, setSourceError] = React.useState('')
       const reportError = (reason) => {
         const message = String(reason?.message || reason)
         setError(message)
@@ -8700,7 +8744,7 @@ window.__ModuleLoader__.load({
         conversations.push(memory)
       }
       conversations.sort((left, right) => left.id === '__legacy__' ? 1 : right.id === '__legacy__' ? -1 : 0)
-      const clearSource = () => { sourceRequestRef.current?.abort(); sourceRequestRef.current = null; setSource(null) }
+      const clearSource = () => { sourceRequestRef.current?.abort(); sourceRequestRef.current = null; setSource(null); setSourceError('') }
       const goSection = (next) => { directoryScrollRef.current = null; setSection(next); setView({ name: 'root' }); clearSource() }
       const sourceParams = (kind, item) => kind === 'event' ? { eventId: item.id } : kind === 'element' ? { elementId: item.id } : { blockId: item.id }
       const loadSource = (kind, item) => {
@@ -8715,8 +8759,13 @@ window.__ModuleLoader__.load({
           const returnedIds = Array.isArray(value?.events) ? value.events.map((entry) => String(entry?.id || '')) : []
           if ((returnedId && String(returnedId) !== requestedId) || (returnedIds.length && !returnedIds.includes(requestedId))) return
           setSource(value)
+          setSourceError('')
         }).catch((reason) => {
-          if (reason?.name !== 'AbortError' && sourceRequestRef.current === controller) reportError(reason)
+          if (reason?.name !== 'AbortError' && sourceRequestRef.current === controller) {
+            const message = String(reason?.message || reason)
+            setSourceError(message)
+            setRecentError(message)
+          }
         })
       }
       const openWithSource = (kind, item) => {
@@ -8771,10 +8820,8 @@ window.__ModuleLoader__.load({
       }
       const updateSettings = (values) => {
         setSavingSettings(true)
-        setError('')
         return api('settings', values, { method: 'PATCH' })
-          .then(() => loadDashboard(namespace, { threadId: conversationId, force: true }))
-          .catch(reportError)
+          .then(() => loadDashboard(namespace, { threadId: conversationId, force: true }).then(() => true, () => true))
           .finally(() => setSavingSettings(false))
       }
       const onRetrievalSettingsSaved = vectorSettings => setOverview(current => ({ ...current, vectorSettings }))
@@ -8786,8 +8833,8 @@ window.__ModuleLoader__.load({
       else if (view.name === 'settings') content = h(SettingsPage, { workspaceTitles, selected: selected || { blockTurnSize: 6, blockDecayLambda: 0.3, eventDecayLambda: 0.015, agentMemoryEnabled: overview.agentMemoryEnabled !== false, agentMemoryRetrievalWeight: 1, currentTurn: 0, schemaVersion: 12 }, graphSettings: overview.graphSettings, vectorSettings: overview.vectorSettings, retrievalSettingsWritable: overview.settingsWritable, onRetrievalSettingsSaved, refresh, namespace, dataDirectory: overview.dataDirectory, onBack: moreBack, setView, updateSettings, savingSettings, usePluginSettings, setSessionMemoryEnabled, setMemoryModel, setEffort, resetEffort, setDailyEnabled, setDailyScope, setDailyTimeZone, setDailyInjectionDays, setDefaultSearchScope, onDirectoryChanged: refreshDirectory, onOpenDreamingSession })
       else if (view.name === 'dreaming') content = h('div', { className: 'sg-settings-shell' },
         h(BackBar, { label: '更多', onBack: moreBack }),
-        h('div', { className: 'sg-pg-head' }, h('h2', null, 'Dreaming 记忆整理')),
-        namespace ? h(DreamingPanel, { key: namespace, namespace, active: true, available: true, settings: true, onDirectoryChanged: refreshDirectory, onOpenDreamingSession }) : h(Empty, { title: '未选择工作区', copy: '请先在顶部选择一个工作区后再管理 Dreaming 记忆整理。' }))
+        h('div', { className: 'sg-pg-head' }, h('h2', null, 'Dreaming')),
+        namespace ? h(DreamingPanel, { key: namespace, namespace, active: true, available: true, settings: true, onDirectoryChanged: refreshDirectory, onOpenDreamingSession }) : h(Empty, { title: '未选择工作区', copy: '请先在顶部选择一个工作区后再管理 Dreaming。' }))
       else if (section === 'overview' && view.name === 'root') content = h(OverviewPage, { key: namespace, selected: overviewSelected, loading, onOpenSection: goSection, usePluginSettings,
         dreaming: selected && namespace ? h(DreamingPanel, { key: namespace, namespace, active: true, available: true, onDirectoryChanged: refreshDirectory, onOpenDreamingSession }) : null })
       else if (section === 'profile' && view.name === 'root') content = h(ProfilePage)
@@ -8797,6 +8844,8 @@ window.__ModuleLoader__.load({
         event: view.item,
         project,
         source,
+        sourceError,
+        onRetrySource: () => loadSource('event', view.item),
         onBack: goBack,
         backLabel,
         onNode: openGraphNode,

@@ -148,10 +148,10 @@
     }
 
     function statusText(status) {
-      if (status === 'organized') return '已整理'
-      if (status === 'failed') return '整理失败'
-      if (status === 'waiting') return '等待整理'
-      return '整理中'
+      if (status === 'organized') return '已完成'
+      if (status === 'failed') return '处理失败'
+      if (status === 'waiting') return '等待处理'
+      return '处理中'
     }
 
     function UsedMark({ count, title }) {
@@ -1249,13 +1249,13 @@
       // One thin strip sits after the day whose events it rewrote; nothing is
       // repeated at the top, so the strip always belongs to a real day group.
       const dreamDay = dreamRun ? eventDayKey(dreamRun.updatedAt) : ''
-      const dreamStrip = kind => h('div', { className: 'sg-tl-day sg-tl-dream', 'aria-label': 'Dreaming 整理记录' },
+      const dreamStrip = kind => h('div', { className: 'sg-tl-day sg-tl-dream', 'aria-label': 'Dreaming 记录' },
         h('div', { className: 'sg-tl-date' }), h('div', { className: 'sg-tl-axis', 'aria-hidden': 'true' }),
         h('div', { className: 'sg-tl-items' }, h('div', { className: 'sg-dream' },
-          h('span', null, kind === 'terminated' ? '整理已终止' : '整理过'),
+          h('span', null, kind === 'terminated' ? 'Dreaming 已终止' : '已完成 Dreaming'),
           h('span', { className: 'sg-m', 'aria-hidden': 'true' }, Array.from({ length: 4 }, (_, index) => h('i', { key: index })), h('span', null, '→'), Array.from({ length: 2 }, (_, index) => h('i', { key: 'n' + index, className: 'o' }))),
           h('span', { className: 'sg-dream-note' }, kind === 'terminated' ? '改过的章节已保留' : '章节已合并'),
-          h('button', { type: 'button', className: 'sg-dream-close', 'aria-label': '关闭这次整理记录', onClick: () => { dismissDream(dreaming?.id); setDreamHidden(true) } }, '×'))))
+          h('button', { type: 'button', className: 'sg-dream-close', 'aria-label': '关闭这条 Dreaming 记录', onClick: () => { dismissDream(dreaming?.id); setDreamHidden(true) } }, '×'))))
       return h('div', { className: 'sg-timeline sg-tl' },
         dreamRun && !days.some((group) => group.key === dreamDay) ? dreamStrip(dreamRun.status) : null,
         days.map((group) => h(React.Fragment, { key: group.key },

@@ -39,7 +39,7 @@
       if (selected.topicDirectoryReadError || !layers?.profile || !layers.directory || !layers.session || !layers.shortTerm || !layers.longTerm) {
         return { state: 'warning', text: '部分记忆暂时无法读取' }
       }
-      if (selected.processingJobs > 0) return { state: 'processing', text: '正在整理记忆' }
+      if (selected.processingJobs > 0) return { state: 'processing', text: '后台处理中' }
       return { state: 'ok', text: '运行正常' }
     }
 
@@ -145,6 +145,7 @@
       const hostSignatureRef = React.useRef(workspaceSignature)
       const conversationIdRef = React.useRef(conversationId)
       conversationIdRef.current = conversationId
+      const [sourceError, setSourceError] = React.useState('')
       const reportError = (reason) => {
         const message = String(reason?.message || reason)
         setError(message)
@@ -348,7 +349,7 @@
         conversations.push(memory)
       }
       conversations.sort((left, right) => left.id === '__legacy__' ? 1 : right.id === '__legacy__' ? -1 : 0)
-      const clearSource = () => { sourceRequestRef.current?.abort(); sourceRequestRef.current = null; setSource(null) }
+      const clearSource = () => { sourceRequestRef.current?.abort(); sourceRequestRef.current = null; setSource(null); setSourceError('') }
       const goSection = (next) => { directoryScrollRef.current = null; setSection(next); setView({ name: 'root' }); clearSource() }
       const sourceParams = (kind, item) => kind === 'event' ? { eventId: item.id } : kind === 'element' ? { elementId: item.id } : { blockId: item.id }
       const loadSource = (kind, item) => {
@@ -363,8 +364,13 @@
           const returnedIds = Array.isArray(value?.events) ? value.events.map((entry) => String(entry?.id || '')) : []
           if ((returnedId && String(returnedId) !== requestedId) || (returnedIds.length && !returnedIds.includes(requestedId))) return
           setSource(value)
+          setSourceError('')
         }).catch((reason) => {
-          if (reason?.name !== 'AbortError' && sourceRequestRef.current === controller) reportError(reason)
+          if (reason?.name !== 'AbortError' && sourceRequestRef.current === controller) {
+            const message = String(reason?.message || reason)
+            setSourceError(message)
+            setRecentError(message)
+          }
         })
       }
       const openWithSource = (kind, item) => {
@@ -419,10 +425,8 @@
       }
       const updateSettings = (values) => {
         setSavingSettings(true)
-        setError('')
         return api('settings', values, { method: 'PATCH' })
-          .then(() => loadDashboard(namespace, { threadId: conversationId, force: true }))
-          .catch(reportError)
+          .then(() => loadDashboard(namespace, { threadId: conversationId, force: true }).then(() => true, () => true))
           .finally(() => setSavingSettings(false))
       }
       const onRetrievalSettingsSaved = vectorSettings => setOverview(current => ({ ...current, vectorSettings }))
@@ -434,8 +438,8 @@
       else if (view.name === 'settings') content = h(SettingsPage, { workspaceTitles, selected: selected || { blockTurnSize: 6, blockDecayLambda: 0.3, eventDecayLambda: 0.015, agentMemoryEnabled: overview.agentMemoryEnabled !== false, agentMemoryRetrievalWeight: 1, currentTurn: 0, schemaVersion: 12 }, graphSettings: overview.graphSettings, vectorSettings: overview.vectorSettings, retrievalSettingsWritable: overview.settingsWritable, onRetrievalSettingsSaved, refresh, namespace, dataDirectory: overview.dataDirectory, onBack: moreBack, setView, updateSettings, savingSettings, usePluginSettings, setSessionMemoryEnabled, setMemoryModel, setEffort, resetEffort, setDailyEnabled, setDailyScope, setDailyTimeZone, setDailyInjectionDays, setDefaultSearchScope, onDirectoryChanged: refreshDirectory, onOpenDreamingSession })
       else if (view.name === 'dreaming') content = h('div', { className: 'sg-settings-shell' },
         h(BackBar, { label: '更多', onBack: moreBack }),
-        h('div', { className: 'sg-pg-head' }, h('h2', null, 'Dreaming 记忆整理')),
-        namespace ? h(DreamingPanel, { key: namespace, namespace, active: true, available: true, settings: true, onDirectoryChanged: refreshDirectory, onOpenDreamingSession }) : h(Empty, { title: '未选择工作区', copy: '请先在顶部选择一个工作区后再管理 Dreaming 记忆整理。' }))
+        h('div', { className: 'sg-pg-head' }, h('h2', null, 'Dreaming')),
+        namespace ? h(DreamingPanel, { key: namespace, namespace, active: true, available: true, settings: true, onDirectoryChanged: refreshDirectory, onOpenDreamingSession }) : h(Empty, { title: '未选择工作区', copy: '请先在顶部选择一个工作区后再管理 Dreaming。' }))
       else if (section === 'overview' && view.name === 'root') content = h(OverviewPage, { key: namespace, selected: overviewSelected, loading, onOpenSection: goSection, usePluginSettings,
         dreaming: selected && namespace ? h(DreamingPanel, { key: namespace, namespace, active: true, available: true, onDirectoryChanged: refreshDirectory, onOpenDreamingSession }) : null })
       else if (section === 'profile' && view.name === 'root') content = h(ProfilePage)
@@ -445,6 +449,8 @@
         event: view.item,
         project,
         source,
+        sourceError,
+        onRetrySource: () => loadSource('event', view.item),
         onBack: goBack,
         backLabel,
         onNode: openGraphNode,

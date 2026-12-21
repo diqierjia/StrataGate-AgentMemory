@@ -203,7 +203,7 @@ describe('Dreaming directory controls', () => {
     const onOpenDreamingSession = vi.fn()
     const tree = client.render(client.DreamingPanel, { namespace: 'test', active: true, available: true, onOpenDreamingSession,
       initialRun: { id: 'real', sessionId: 'stratagate-dreaming:real', status: 'running', completed: 0, total: 2 } })
-    await buttons(tree, '正在整理')[0]!.props.onClick()
+    await buttons(tree, 'Dreaming 运行中')[0]!.props.onClick()
     expect(client.fetch.mock.calls[0]![0]).toContain('action=open-session')
     expect(client.fetch.mock.calls[0]![0]).toContain('id=real')
     expect(onOpenDreamingSession).toHaveBeenCalledWith('stratagate-dreaming:real')
@@ -213,12 +213,12 @@ describe('Dreaming directory controls', () => {
     const client = clientRenderer(false, async () => ({ ok: true, status: 200, json: async () => ({ run }) }))
     const props = { namespace: 'test', active: true, available: true }
     let tree = client.render(client.DreamingPanel, props)
-    await buttons(tree, '整理记忆')[0]!.props.onClick()
+    await buttons(tree, '启动 Dreaming')[0]!.props.onClick()
     await client.flush()
     tree = client.render(client.DreamingPanel, props)
-    expect(tree.text).toContain('正在整理')
-    expect(find(tree, node => node.props['aria-label'] === '暂停整理')).toHaveLength(1)
-    expect(find(tree, node => node.props['aria-label'] === '终止整理')).toHaveLength(1)
+    expect(tree.text).toContain('Dreaming 运行中')
+    expect(find(tree, node => node.props['aria-label'] === '暂停 Dreaming')).toHaveLength(1)
+    expect(find(tree, node => node.props['aria-label'] === '终止 Dreaming')).toHaveLength(1)
     expect(find(tree, node => node.type === 'progress')).toHaveLength(0)
     expect(find(tree, node => node.props.className === 'sg-dreaming-nums')).toHaveLength(0)
     expect(client.fetch.mock.calls[0]![0]).toContain('action=start')
@@ -247,7 +247,7 @@ describe('Dreaming directory controls', () => {
     expect(client.fetch.mock.calls[0]![0]).not.toContain('tokenLimit')
     buttons(tree, '终止')[0]!.props.onClick({ currentTarget: null })
     const confirmTree = client.render(client.DreamingPanel, props)
-    expect(confirmTree.text).toContain('终止这次整理？')
+    expect(confirmTree.text).toContain('终止本轮 Dreaming？')
     expect(confirmTree.text).toContain('已修改的事件与经验会保留')
     expect(confirmTree.text).not.toContain('批。')
   })
@@ -268,18 +268,18 @@ describe('Dreaming directory controls', () => {
     let tree = client.render(client.DreamingPanel, props)
     expect(tree.text).toContain('已用 125 万 / 500 万（6 次调用）')
     expect(tree.text).toContain('缓存命中 460 万已按 0.1 倍折算')
-    const autoSwitch = find(tree, node => node.props['aria-label'] === '自动整理（全局）')[0]!
+    const autoSwitch = find(tree, node => node.props['aria-label'] === '自动 Dreaming（全局）')[0]!
     expect(autoSwitch.props['aria-checked']).toBe(true)
     await autoSwitch.props.onClick()
     await client.flush()
     tree = client.render(client.DreamingPanel, props)
-    expect(find(tree, node => node.props['aria-label'] === '自动整理（全局）')[0]!.props['aria-checked']).toBe(false)
-    const wsSwitch = find(tree, node => node.props['aria-label'] === '本工作区自动整理')[0]!
+    expect(find(tree, node => node.props['aria-label'] === '自动 Dreaming（全局）')[0]!.props['aria-checked']).toBe(false)
+    const wsSwitch = find(tree, node => node.props['aria-label'] === '本工作区自动 Dreaming')[0]!
     expect(wsSwitch.props['aria-checked']).toBe(true)
     await wsSwitch.props.onClick()
     await client.flush()
     tree = client.render(client.DreamingPanel, props)
-    expect(find(tree, node => node.props['aria-label'] === '本工作区自动整理')[0]!.props['aria-checked']).toBe(false)
+    expect(find(tree, node => node.props['aria-label'] === '本工作区自动 Dreaming')[0]!.props['aria-checked']).toBe(false)
     const lettersSwitch = find(tree, node => node.props['aria-label'] === '每日自动来信')[0]!
     await lettersSwitch.props.onClick()
     await client.flush()
@@ -377,7 +377,7 @@ describe('Dreaming directory controls', () => {
     const overviewTree = client.render(client.DreamingPanel, { namespace: 'test', initialRun: pausedArchived, active: true, available: true, settings: false })
     expect(overviewTree.text).toContain('会话已归档')
     expect(overviewTree.text).toContain('请先在侧栏取消归档再继续')
-    const overviewResume = find(overviewTree, node => node.type === 'button' && node.props['aria-label'] === '继续整理')[0]!
+    const overviewResume = find(overviewTree, node => node.type === 'button' && node.props['aria-label'] === '继续 Dreaming')[0]!
     expect(overviewResume.props.disabled).toBe(true)
   })
 
@@ -400,17 +400,17 @@ describe('Dreaming directory controls', () => {
     const tree = client.render(client.DreamingPanel, props)
     expect(tree.text).toContain('工作区目录不存在，无法整理')
     expect(find(tree, node => node.type === 'button' && node.props.className?.includes('sg-dreaming-setting-start'))[0]!.props.disabled).toBe(true)
-    expect(find(tree, node => node.props['aria-label'] === '本工作区自动整理')[0]!.props.disabled).toBe(false)
+    expect(find(tree, node => node.props['aria-label'] === '本工作区自动 Dreaming')[0]!.props.disabled).toBe(false)
 
     // When the host falls back to memory-only Dreaming (workspaceAvailable=true with informational reason),
-    // the notice renders while both start and auto-Dreaming switch remain enabled.
+    // the notice renders in neutral info style while both start and auto-Dreaming switch remain enabled.
     const memoryOnlyClient = clientRenderer(true, async () => ({
       ok: true,
       status: 200,
       json: async () => ({
         run: null,
         workspaceAvailable: true,
-        workspaceUnavailableReason: '未找到本地项目目录，本次整理将仅基于记忆库内容（不读取本地代码）。',
+        workspaceUnavailableReason: '未找到本地项目目录，本次 Dreaming 将仅基于记忆库内容（不读取本地代码）。',
         settings: { autoEnabled: true, workspaceAutoEnabled: true, dailyTokenBudget: 5_000_000, dailyLettersEnabled: true },
         usage: { day: '2026-12-08', effectiveTokens: 0, calls: 0, budget: 5_000_000, budgetExceeded: false },
       }),
@@ -420,8 +420,10 @@ describe('Dreaming directory controls', () => {
     await memoryOnlyClient.flush()
     const memoryOnlyTree = memoryOnlyClient.render(memoryOnlyClient.DreamingPanel, props)
     expect(memoryOnlyTree.text).toContain('仅基于记忆库内容')
+    expect(find(memoryOnlyTree, node => node.props.className === 'sg-dreaming-workspace-warn')).toHaveLength(0)
+    expect(find(memoryOnlyTree, node => node.props.className === 'sg-dreaming-reason')).toHaveLength(1)
     expect(find(memoryOnlyTree, node => node.type === 'button' && node.props.className?.includes('sg-dreaming-setting-start'))[0]!.props.disabled).toBe(false)
-    expect(find(memoryOnlyTree, node => node.props['aria-label'] === '本工作区自动整理')[0]!.props.disabled).toBe(false)
+    expect(find(memoryOnlyTree, node => node.props['aria-label'] === '本工作区自动 Dreaming')[0]!.props.disabled).toBe(false)
   })
 
   it('opens archived letters on request during an independent Dreaming run', async () => {
@@ -435,7 +437,7 @@ describe('Dreaming directory controls', () => {
     })
     const props = { namespace: 'test', active: true, available: true, initialRun: { id: 'prior-run', status: 'completed' } }
     const initial = client.render(client.DreamingPanel, props)
-    await buttons(initial, '整理记忆')[0]!.props.onClick()
+    await buttons(initial, '启动 Dreaming')[0]!.props.onClick()
     let tree = client.render(client.DreamingPanel, props)
     expect(find(tree, node => node.type === 'dialog')).toHaveLength(0)
     buttons(tree, '读来信')[0]!.props.onClick()
@@ -456,11 +458,11 @@ describe('Dreaming directory controls', () => {
     const client = clientRenderer(false, async () => ({ ok: false, status: 409, json: async () => ({ error: '任务已变化' }) }))
     const props = { namespace: 'test', active: true, available: true }
     let tree = client.render(client.DreamingPanel, props)
-    await buttons(tree, '整理记忆')[0]!.props.onClick()
+    await buttons(tree, '启动 Dreaming')[0]!.props.onClick()
     await client.flush()
     tree = client.render(client.DreamingPanel, props)
     expect(find(tree, node => node.props.role === 'alert')[0]!.text).toContain('任务已变化')
-    expect(buttons(tree, '整理记忆')).toHaveLength(1)
+    expect(buttons(tree, '启动 Dreaming')).toHaveLength(1)
     expect(buttons(tree, '暂停')).toHaveLength(0)
   })
 })
@@ -629,7 +631,7 @@ describe('Topic Directory client interactions', () => {
     const refresh = vi.fn()
     const props = { failure: { jobId: 'failed-12', eventCount: 12 }, namespace: 'workspace-a', revision: 'revision-a', onDirectoryChanged: refresh }
     let tree = client.render(client.TopicRetryButton, props)
-    const button = buttons(tree, '重新整理这 12 条')[0]!
+    const button = buttons(tree, '重新归类这 12 条')[0]!
     const run = button.props.onClick()
     button.props.onClick()
     tree = client.render(client.TopicRetryButton, props)
@@ -653,13 +655,13 @@ describe('Topic Directory client interactions', () => {
     const refresh = vi.fn()
     const props = { failure: { jobId: 'failed', eventCount: 2 }, namespace: 'workspace-a', revision: 'revision-a', onDirectoryChanged: refresh }
     let tree = client.render(client.TopicRetryButton, props)
-    const run = buttons(tree, '重新整理这 2 条')[0]!.props.onClick()
+    const run = buttons(tree, '重新归类这 2 条')[0]!.props.onClick()
     props.namespace = 'workspace-b'
     props.revision = 'revision-b'
     client.render(client.TopicRetryButton, props)
     expect(signal.aborted).toBe(true)
     tree = client.render(client.TopicRetryButton, props)
-    expect(buttons(tree, '重新整理这 2 条')[0]!.props.disabled).toBe(false)
+    expect(buttons(tree, '重新归类这 2 条')[0]!.props.disabled).toBe(false)
     resolve({ ok: true, json: async () => ({ status: 'pending' }) })
     await run
     expect(refresh).not.toHaveBeenCalled()
@@ -671,12 +673,12 @@ describe('Topic Directory client interactions', () => {
     const refresh = vi.fn()
     const props = { failure: { jobId: 'failed', eventCount: 1 }, namespace: 'workspace-a', revision: 'revision-a', onDirectoryChanged: refresh }
     let tree = client.render(client.TopicRetryButton, props)
-    await buttons(tree, '重新整理这 1 条')[0]!.props.onClick()
+    await buttons(tree, '重新归类这 1 条')[0]!.props.onClick()
     tree = client.render(client.TopicRetryButton, props)
     expect(tree.text).toContain('提交失败，请重试。')
-    expect(buttons(tree, '重新整理这 1 条')[0]!.props.disabled).toBe(false)
+    expect(buttons(tree, '重新归类这 1 条')[0]!.props.disabled).toBe(false)
     status = 409
-    await buttons(tree, '重新整理这 1 条')[0]!.props.onClick()
+    await buttons(tree, '重新归类这 1 条')[0]!.props.onClick()
     expect(refresh).toHaveBeenCalledTimes(1)
   })
 
@@ -1278,8 +1280,8 @@ describe('Topic Directory client interactions', () => {
     const directory = fixture()
     directory.bootstrap = { ...directory.bootstrap, status, total: 61, completed: 24 }
     const tree = client.render(client.TopicDirectory, { directory, openEvent: vi.fn() })
-    expect(tree.text).toContain('历史记忆整理中 · 已处理 24 / 61 条事件')
-    expect(tree.text).not.toMatch(/原始记忆仍然保留|重新整理这/)
+    expect(tree.text).toContain('正在构建历史主题目录 · 已处理 24 / 61 条事件')
+    expect(tree.text).not.toMatch(/原始记忆仍然保留|重新归类这/)
   })
 
   it.each(['running', 'failed'])('shows outstanding chapter relations and retry warnings for %s', (status) => {
@@ -1289,9 +1291,9 @@ describe('Topic Directory client interactions', () => {
       failures: [{ jobId: 'failed-a', eventCount: 1, attempts: 3 }],
     } as any;
     const tree = client.render(client.TopicDirectory, { directory, openEvent: vi.fn() });
-    expect(tree.text).toContain(status === 'running' ? '历史记忆整理中 · 已处理 0 / 1 条事件' : '待整理');
-    expect(tree.text).not.toMatch(/失败批次|重新整理这|尝试.*次|整理完成|部分记忆尚未归入主题或小节/);
-    expect(buttons(tree, '重新整理这 1 条')).toHaveLength(0);
+    expect(tree.text).toContain(status === 'running' ? '正在构建历史主题目录 · 已处理 0 / 1 条事件' : '待归类');
+    expect(tree.text).not.toMatch(/失败批次|重新归类这|尝试.*次|整理完成|部分记忆尚未归入主题或小节/);
+    expect(buttons(tree, '重新归类这 1 条')).toHaveLength(0);
   });
 
   it.each(['pending', 'running', 'failed', 'completed'])('shows truthful 74/86 recovery progress for %s', (status) => {
@@ -1305,11 +1307,11 @@ describe('Topic Directory client interactions', () => {
     expect(tree.text).not.toContain('部分记忆尚未归入主题或小节。');
     if (failed) {
       expect(tree.text).not.toContain('validation-failed');
-      expect(buttons(tree, '重新整理这 12 条')).toHaveLength(0);
-      expect(tree.text).toContain('待整理');
+      expect(buttons(tree, '重新归类这 12 条')).toHaveLength(0);
+      expect(tree.text).toContain('待归类');
     } else if (status === 'completed') {
-      expect(tree.text).toContain('待整理');
-    } else expect(tree.text).toContain('历史记忆整理中 · 已处理 74 / 86 条事件');
+      expect(tree.text).toContain('待归类');
+    } else expect(tree.text).toContain('正在构建历史主题目录 · 已处理 74 / 86 条事件');
   });
 
   it('shows the pending section only when unclassified memory exists and never on a bare bootstrap failure', () => {
@@ -1317,19 +1319,19 @@ describe('Topic Directory client interactions', () => {
     const directory = fixture()
     const props = { directory, namespace: 'dsh:project:test', openEvent: vi.fn() }
     let tree = client.render(client.TopicDirectory, props)
-    expect(tree.text).toContain('待整理')
+    expect(tree.text).toContain('待归类')
     expect(tree.text).not.toContain('部分记忆尚未归入主题或小节。')
     directory.pending.total = 0
     directory.topics = []
     tree = client.render(client.TopicDirectory, props)
-    expect(tree.text).not.toContain('待整理')
+    expect(tree.text).not.toContain('待归类')
     expect(tree.text).not.toContain('部分记忆尚未归入主题或小节。')
     directory.topics = fixture().topics
     directory.bootstrap = { ...directory.bootstrap, sectionBackfill: { pendingRelations: 1, failedRelations: 1 } } as any
     tree = client.render(client.TopicDirectory, props)
     // Section backfill is not user-facing unclassified memory; no standing
     // notice and no pending section when there are no pending events.
-    expect(tree.text).not.toContain('待整理')
+    expect(tree.text).not.toContain('待归类')
     expect(tree.text).not.toContain('部分记忆尚未归入主题或小节。')
     expect(client.fetch).not.toHaveBeenCalled()
   })
@@ -1340,9 +1342,9 @@ describe('Topic Directory client interactions', () => {
     directory.pending.total = 2
     const props = { directory, namespace: 'dsh:project:test', openEvent: vi.fn(), onDirectoryChanged: vi.fn() }
     const tree = client.render(client.TopicDirectory, props)
-    expect(tree.text).toContain('待整理')
+    expect(tree.text).toContain('待归类')
     expect(tree.text).toContain('2 条')
-    expect(buttons(tree, '整理记忆')).toHaveLength(0)
+    expect(buttons(tree, '启动 Dreaming')).toHaveLength(0)
   })
 
   it('hides overview-only empty sections and keeps nonempty sections complete without show-all actions', async () => {
