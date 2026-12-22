@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.37
+
+- 优化大库后台写入事务与主题同步热路径，消除高频任务认领与事件落库时的全量快照克隆、全量校验与重复主题指纹重算（Issue #265 性能根治第二波，PR #280）：
+  - 缓存 `canonicalJson` 键排序并复用已算主题版本映射与唤醒时间，消除单次保存触发多遍重复主题指纹计算；非事件/主题写入按脏域跳过主题同步，并在 `resumePendingWork()` 块处理之间加入 `setImmediate` 让出事件循环。
+  - 扩展 `SqliteStorage.commitRecords()` 新增 `derivation-job`（摘要/抽取任务认领、完成、跳过、失败）与 `extraction-complete`（新事件入库、Element/Graph 投影任务入队与块就绪）增量事务路径：先在 SQLite `IMMEDIATE` 事务内执行单行租约防并发校验与精准写盘，成功后再按 `O(Δ)` 增量更新内存与基线，增量维护 `background_work_schedule` 而不扫全表事件，遇人工直接编辑、重复合并裁决、事件替代或 Dreaming 占锁等复杂场景自动回退全量路径。
+
 ## 0.4.36
 
 - 优化长周期大库场景下的词法检索、抽取去重预筛与前台只读性能（Issue #265 性能根治第一波，PR #279）：
