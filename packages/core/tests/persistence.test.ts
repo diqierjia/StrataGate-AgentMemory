@@ -979,4 +979,55 @@ describe('SQLite persistence', () => {
     expect(restored.listElementProjectionJobs()[0]?.status).toBe('completed');
     await restored.close();
   });
+
+  it('seals open tail using max block sequence + 1 when persisted sequences are sparse', async () => {
+    const filename = await databasePath();
+    const idFactory = ids();
+    const storage = new SqliteStorage({ filename });
+    const first = await StrataGate.openWithStorage({
+      storage,
+      namespace: 'project:sparse-seq',
+      blockTurnSize: 1,
+      summarizer,
+      extractor,
+      idFactory,
+      now: fixedNow,
+    });
+    try {
+      await first.appendTurn({ user: 'Turn 1', assistant: 'Reply 1' });
+      await first.appendTurn({ user: 'Turn 2', assistant: 'Reply 2' });
+    } finally {
+      await first.close();
+    }
+
+    // Simulate sparse historical block sequences (e.g. after offline pruning) where sequence = length + 1 already exists.
+    const rawDb = new Database(filename);
+    try {
+      rawDb.prepare(`
+        UPDATE blocks
+        SET sequence = CASE sequence WHEN 1 THEN 3 WHEN 2 THEN 10 ELSE sequence END
+        WHERE namespace = 'project:sparse-seq'
+      `).run();
+    } finally {
+      rawDb.close();
+    }
+
+    const reopenedStorage = new SqliteStorage({ filename });
+    const reopened = await StrataGate.openWithStorage({
+      storage: reopenedStorage,
+      namespace: 'project:sparse-seq',
+      blockTurnSize: 1,
+      summarizer,
+      extractor,
+      idFactory,
+      now: fixedNow,
+    });
+    try {
+      await reopened.appendTurn({ user: 'Turn 3', assistant: 'Reply 3' });
+      const sequences = reopened.listBlocks().map((block) => block.sequence);
+      expect(sequences).toEqual([3, 10, 11]);
+    } finally {
+      await reopened.close();
+    }
+  });
 });
