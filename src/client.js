@@ -2333,7 +2333,7 @@ window.__ModuleLoader__.load({
       const state = blockSurfaceState(display.block)
       if (state === 'host-compacted') return prefix + ' · 已由 DSH 自动压缩'
       if (state === 'unconfirmed') return prefix + ' · 层级待打开对话确认'
-      if (state === 'verbatim') return prefix + ' · 保留完整原文（L5）'
+      if (state === 'verbatim') return prefix + ' · 完整原文 L5 · 100%'
       return prefix + ' · 已压缩为 L' + Number(display.block.currentLevel) + ' · ' + Number(display.block.compressionPercent ?? 0) + '%'
     }
 
@@ -2535,7 +2535,8 @@ window.__ModuleLoader__.load({
               : surfaceState === 'verbatim'
                 ? h(React.Fragment, null,
                     h('span', null, '当前使用：', h('strong', null, 'L5 完整原文')),
-                    h('span', null, h('strong', null, Number(block.currentTokens || block.l5Tokens || 0)), ' tokens'))
+                    h('span', null, '保留比例：', h('strong', null, '100%')),
+                    h('span', null, h('strong', null, Number(block.currentTokens || block.l5Tokens || 0) + ' / ' + Number(block.l5Tokens || 0)), ' tokens'))
                 : h(React.Fragment, null,
                     h('span', null, '当前使用：', h('strong', null, 'L' + actualLayer)),
                     h('span', null, '压缩至：', h('strong', null, Number(block.compressionPercent ?? 0) + '%')),

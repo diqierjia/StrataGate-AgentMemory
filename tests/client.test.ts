@@ -3370,7 +3370,7 @@ describe('semantic surface state, local setting error scoping, and human-friendl
     expect(fn.shortTermDisplayLabel({ kind: 'block', block: { blockIndex: 2, turnRange: [7, 12], surfaceState: 'unconfirmed', surfaceLevelKnown: false, currentLevel: 4, compressionPercent: 42 } }))
       .toBe('Block 2 · 第 7–12 轮 · 层级待打开对话确认')
     expect(fn.shortTermDisplayLabel({ kind: 'block', block: { blockIndex: 3, turnRange: [13, 18], surfaceState: 'verbatim', surfaceLevelKnown: true, currentLevel: 5, compressionPercent: 100 } }))
-      .toBe('Block 3 · 第 13–18 轮 · 保留完整原文（L5）')
+      .toBe('Block 3 · 第 13–18 轮 · 完整原文 L5 · 100%')
     expect(fn.shortTermDisplayLabel({ kind: 'block', block: { blockIndex: 4, turnRange: [19, 24], surfaceState: 'compressed', surfaceLevelKnown: true, currentLevel: 2, compressionPercent: 28 } }))
       .toBe('Block 4 · 第 19–24 轮 · 已压缩为 L2 · 28%')
     expect(helpers.SystemPage).toBeTypeOf('function')
