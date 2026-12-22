@@ -22,7 +22,7 @@ export function memoryTopicSections(topic: Pick<MemoryTopic, 'overview' | 'sourc
       if (sections.has(key)) key = `${key}:${sections.size}`
     }
     const section = sections.get(key) ?? { key, title: membership.title, paragraphs: [], sourceEventIds: [] }
-    section.sourceEventIds.push(...membership.sourceEventIds)
+    for (const id of membership.sourceEventIds) section.sourceEventIds.push(id)
     sections.set(key, section)
     if (!existingKey) keyByLabel.set(label, key)
   }

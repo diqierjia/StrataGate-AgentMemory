@@ -67,8 +67,8 @@ export class EventDuplicateMaintenance {
       if (preserveReviewed) initial.pairs = initial.pairs.map(pair => previous.find(old => old.userReviewed
         && old.leftId === pair.leftId && old.rightId === pair.rightId && old.leftFingerprint === pair.leftFingerprint && old.rightFingerprint === pair.rightFingerprint) ?? pair)
       // A fresh scan must not erase the user's ability to undo a recent manual operation.
-      initial.pairs.push(...previous.filter(pair => pair.undo
-        && !initial.pairs.some(next => next.leftId === pair.leftId && next.rightId === pair.rightId)))
+      for (const pair of previous) if (pair.undo
+        && !initial.pairs.some(next => next.leftId === pair.leftId && next.rightId === pair.rightId)) initial.pairs.push(pair)
       initial.scannedEvents = events.filter(event => event.status === 'active' || event.status === 'superseded').length
       if (!initial.pairs.length) initial.status = 'completed'
       this.database.prepare('UPDATE stratagate_dsh_event_duplicate_repair SET version = ? WHERE namespace = ? AND lease_owner = ?')
@@ -310,7 +310,7 @@ export class EventDuplicateMaintenance {
         const events = [...snapshot.events, ...snapshot.agentEvents]
         const known = new Set(state.pairs.map(pair => pair.leftId + ':' + pair.rightId))
         const additions = (await scanEventDuplicates(events)).filter(pair => !known.has(pair.leftId + ':' + pair.rightId))
-        state.pairs.push(...additions)
+        for (const item of additions) state.pairs.push(item)
         state.poolEventCount = events.length
         state.poolEventIds = events.map(event => event.id)
         if (additions.length) state.status = 'pending'

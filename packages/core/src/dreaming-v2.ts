@@ -57,7 +57,7 @@ export function recordDreamingChange(run: DreamingRun, delta: {
   current.editedEvents += delta.editedEvents ?? 0;
   current.deletedEvents += delta.deletedEvents ?? 0;
   current.experiences += delta.experiences ?? 0;
-  current.items.push(...(delta.items ?? []));
+  for (const item of delta.items ?? []) current.items.push(item);
 }
 
 export function dreamingEventVersion(event: EventCard): string {

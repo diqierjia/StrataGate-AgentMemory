@@ -175,7 +175,11 @@ describe('DSH runtime ingestion', () => {
       const bb = (await mb.appendTurn({ user: 'beta secret conversation', assistant: 'yes', threadId: String(b.id) })).sealedBlock!
       await ma.addEvent({ title: 'Alpha local topic', summary: 'alpha local detail', sourceBlockId: ba.id, sourceMessageIds: [ba.l5Raw[0]!.id] })
       await mb.addEvent({ title: 'Beta private topic', summary: 'beta private detail', sourceBlockId: bb.id, sourceMessageIds: [bb.l5Raw[0]!.id] })
+      const open = vi.spyOn(StrataGate, 'openWithStorage')
       const result = await runtime.buildMemoryDirectory(a)
+      expect(open).not.toHaveBeenCalled()
+      expect(await runtime.buildMemoryDirectory(a)).toBe(result)
+      open.mockRestore()
       expect(result).toContain('Alpha local topic')
       expect(result).toContain('其他有记忆的工作区：Beta')
       expect(result).not.toContain('Beta private topic')

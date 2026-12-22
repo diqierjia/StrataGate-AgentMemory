@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.36
+
+- 优化长周期大库场景下的词法检索、抽取去重预筛与前台只读性能（Issue #265 性能根治第一波，PR #279）：
+  - 将 `EventSearchCache` 从 2 MB 固定上限缓存升级为增量维护的内存倒排索引（`postings` + `duplicatePostings`），统一服务 BM25 检索与抽取去重预筛，并消除 `rankEventPool` 只读检索原地改写 `event.temporal` 导致前台 `appendTurn` 快路径被误退化的副作用；`extractEligibleBlock` 最新 4 条时间线候选改为单遍 `O(E)` 扫描。
+  - 消除前台与图谱多处读放大热点：`SqliteStorage` 新增 `hasNamespaceMemory()` 轻查，使 `buildMemoryDirectory` 不再逐个冷开其他工作区；`blockPage` 移除 `exportSnapshot()` 全量水合深拷贝改为直读元数据；图谱检索与后台投影认领共用 `buildGraphViewIndex()` 预建索引消除 `O(N×(E+L))` 乘法扫描；修复 `backgroundWorkTimes` 复用已建 `approved` 集合。
+  - 全面替换 `restoreSnapshot` 及仓库内随历史规模增长的 `splice(...arr)` / `push(...arr)` / `Math.min(...arr)` / `Math.max(...arr)` 函数参数展开，避免十万级记录下出现 `RangeError` 爆栈。
+
 ## 0.4.35
 
 - 修复历史记忆块序号存在空洞时 `sealOpenTail` 按块总数递增导致序号碰撞的问题，统一改由当前最大块序号 `+ 1` 生成下一序号，并将封块序号与轮次元数据计算移入 `commitMutation` 写入队列内避免并发写撞号（PR #278，感谢 @yanjingzhaisun）；补充稀疏序号重启恢复、外部记忆导入、Agent 记忆写入与并发封块回归测试。

@@ -52,7 +52,7 @@ export function backgroundWorkTimes(input: BackgroundWorkInput, now = Date.now()
     graphProjectionSourceIds(job, eventById, input.graphEpoch ?? 0, approved).length > 0;
   const covered = new Set(input.graphProjectionJobs.filter((job) => job.projectorVersion === KNOWLEDGE_GRAPH_PROJECTOR_VERSION)
     .flatMap((job) => job.sourceEventIds));
-  if (input.graphEnabled && events.some((event) => input.graphBackfillEventIds?.includes(event.id) && event.status !== 'forgotten' && event.status !== 'archived' && !covered.has(event.id))) due.push(0);
+  if (input.graphEnabled && events.some((event) => approved.has(event.id) && event.status !== 'forgotten' && event.status !== 'archived' && !covered.has(event.id))) due.push(0);
   for (const job of input.graphEnabled ? input.graphProjectionJobs : []) {
     // Retire spent stale leases even when their sources are no longer approved.
     // This is bookkeeping only and must never schedule another model attempt.
@@ -84,7 +84,7 @@ export function backgroundWorkTimes(input: BackgroundWorkInput, now = Date.now()
   else directory.synchronize(events, new Date(now).toISOString());
   const finite = due.filter(Number.isFinite);
   return {
-    core: finite.length ? Math.min(...finite) : null,
+    core: finite.length ? finite.reduce((min, value) => Math.min(min, value), Infinity) : null,
     ...directory.nextWakeTimes(events, now),
   };
 }

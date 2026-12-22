@@ -1,3 +1,8 @@
+function replaceArray<T>(target: T[], items: readonly T[]): void {
+  target.length = 0;
+  for (const item of items) target.push(item);
+}
+
 import { isTerminalModelError } from './model-error.js';
 const TERMINAL_ELEMENT_REASON = 'Automatic retry stopped because the model reported a terminal error.';
 import { createHash, randomUUID } from 'node:crypto';
@@ -22,7 +27,7 @@ import { discoverDreaming, dreamingEventVersion, dreamingPhaseActivity, recordDr
   type DreamingEventEdit, type DreamingExperienceEdit } from './dreaming-v2.js';
 import { externalMemoryJsonExtractor, parseExternalMemoryExport } from './external-memory.js';
 import { findBestVerbatimQuote } from './event-quotes.js';
-import { applyGraphProjection, effectiveGraphNodeView } from './graph.js';
+import { applyGraphProjection, buildGraphViewIndex, effectiveGraphNodeView } from './graph.js';
 import { searchGraphNodeViews } from './graph-search.js';
 import { normalizeRetrievalAssessment, type RetrievalAssessment, type RetrievalAssessmentInput } from './retrieval.js';
 import { SqliteStorage } from './sqlite.js';
@@ -1597,8 +1602,8 @@ export class StrataGate {
 
       if (removed.size) {
         for (const id of removed) this.eventSearchCache.remove(id);
-        this.events.splice(0, this.events.length, ...this.events.filter(card => !removed.has(card.id)));
-        this.agentEvents.splice(0, this.agentEvents.length, ...this.agentEvents.filter(card => !removed.has(card.id)));
+        replaceArray(this.events, this.events.filter(card => !removed.has(card.id)));
+        replaceArray(this.agentEvents, this.agentEvents.filter(card => !removed.has(card.id)));
         for (const card of this.listAllEvents()) {
           const redirect = (id: string) => redirects.get(id) ?? (!removed.has(id) ? id : undefined);
           if (card.temporal.sameEventId && removed.has(card.temporal.sameEventId)) {
@@ -1740,15 +1745,15 @@ export class StrataGate {
       for (const record of pending) {
         for (const createdId of record.createdEventIds) {
           this.eventSearchCache.remove(createdId);
-          this.events.splice(0, this.events.length, ...this.events.filter(card => card.id !== createdId));
-          this.agentEvents.splice(0, this.agentEvents.length, ...this.agentEvents.filter(card => card.id !== createdId));
+          replaceArray(this.events, this.events.filter(card => card.id !== createdId));
+          replaceArray(this.agentEvents, this.agentEvents.filter(card => card.id !== createdId));
           removedEventIds.add(createdId);
           affected.add(createdId);
         }
         for (const entry of record.beforeEvents) {
           const restored = structuredClone(entry.event);
-          this.events.splice(0, this.events.length, ...this.events.filter(card => card.id !== restored.id));
-          this.agentEvents.splice(0, this.agentEvents.length, ...this.agentEvents.filter(card => card.id !== restored.id));
+          replaceArray(this.events, this.events.filter(card => card.id !== restored.id));
+          replaceArray(this.agentEvents, this.agentEvents.filter(card => card.id !== restored.id));
           if (entry.pool === 'agentEvents') this.agentEvents.push(restored);
           else this.events.push(restored);
           restoredEventIds.add(restored.id);
@@ -1805,12 +1810,12 @@ export class StrataGate {
     for (const [id, job] of this.graphProjectionJobs) if (job.sourceEventIds.some(source => affected.has(source))) {
       const remaining = keep(job.sourceEventIds);
       if (remaining.length && job.status === 'completed') job.sourceEventIds = remaining;
-      else { this.graphProjectionJobs.delete(id); graphRetry.push(...remaining); }
+      else { this.graphProjectionJobs.delete(id); for (const item of remaining) graphRetry.push(item); }
     }
     for (const [id, job] of this.elementProjectionJobs) if (job.sourceEventIds.some(source => affected.has(source))) {
       const remaining = keep(job.sourceEventIds);
       if (remaining.length && job.status === 'completed') job.sourceEventIds = remaining;
-      else { this.elementProjectionJobs.delete(id); elementRetry.push(...remaining); }
+      else { this.elementProjectionJobs.delete(id); for (const item of remaining) elementRetry.push(item); }
     }
     for (const element of this.elements) {
       element.sourceEventIds = keep(element.sourceEventIds);
@@ -1844,10 +1849,10 @@ export class StrataGate {
       }
     }
     for (const edge of this.graphEdges) edge.sourceEventIds = keep(edge.sourceEventIds);
-    this.graphEdges.splice(0, this.graphEdges.length, ...this.graphEdges.filter(edge => edge.sourceEventIds.length));
+    replaceArray(this.graphEdges, this.graphEdges.filter(edge => edge.sourceEventIds.length));
     const linked = new Set(this.graphEdges.flatMap(edge => [edge.fromNodeId, edge.toNodeId]));
-    this.graphNodes.splice(0, this.graphNodes.length, ...this.graphNodes.filter(node => node.sourceEventIds.length || node.facts.length || linked.has(node.id)));
-    this.elements.splice(0, this.elements.length, ...this.elements.filter(element => element.sourceEventIds.length || element.facts.length));
+    replaceArray(this.graphNodes, this.graphNodes.filter(node => node.sourceEventIds.length || node.facts.length || linked.has(node.id)));
+    replaceArray(this.elements, this.elements.filter(element => element.sourceEventIds.length || element.facts.length));
     const nodeIds = new Set(this.graphNodes.map(node => node.id));
     for (const event of this.listAllEvents()) if (event.temporal.participantNodeIds) {
       event.temporal.participantNodeIds = event.temporal.participantNodeIds.filter(id => nodeIds.has(id));
@@ -1907,7 +1912,7 @@ export class StrataGate {
         scope, status: 'active' as const, sourceMessageIds, sourceEventIds,
         createdAt: old?.createdAt ?? now, updatedAt: now };
       const remove = new Set([old?.id, ...merged.map(item => item.id)]);
-      this.experiences.splice(0, this.experiences.length, ...this.experiences.filter(item => !remove.has(item.id)), stored);
+      replaceArray(this.experiences, [...this.experiences.filter(item => !remove.has(item.id)), stored]);
       run.searchedExperiences = false;
       recordDreamingChange(run, { experiences: 1, items: [{ kind: 'experience', id: stored.id, label: stored.title }] });
       return { id: stored.id, saved: true };
@@ -2513,18 +2518,18 @@ export class StrataGate {
       const block = this.blocks.find((candidate) => candidate.id === blockId);
       if (!block || block.processingStatus === 'ready') continue;
       const extracted = await this.processBlock(block, { retryFailed: options.retryFailed === true, shouldYield });
-      extractedEvents.push(...extracted);
+      for (const item of extracted) extractedEvents.push(item);
       const ready = this.blocks.find((candidate) => candidate.id === blockId);
       if (ready?.processingStatus === 'ready') readyBlocks.push(ready);
       if (shouldYield()) {
         return { sealedBlocks, readyBlocks, extractedEvents, projectedElements };
       }
-      projectedElements.push(...(await this.projectEligibleElements() ?? []));
+      for (const item of (await this.projectEligibleElements() ?? [])) projectedElements.push(item);
     }
     while (!shouldYield()) {
       const projected = await this.projectEligibleElements();
       if (projected === null) break;
-      projectedElements.push(...projected);
+      for (const item of projected) projectedElements.push(item);
     }
     // Historical graph rebuild is deliberately bounded: one persisted batch per
     // worker pass keeps startup responsive and avoids burst token consumption.
@@ -3094,7 +3099,7 @@ export class StrataGate {
       const now = toUtc8Iso(this.now());
 
       for (const id of importedEventIds) this.eventSearchCache.remove(id);
-      this.events.splice(0, this.events.length, ...this.events.filter((event) => !importedEventIds.has(event.id)));
+      replaceArray(this.events, this.events.filter((event) => !importedEventIds.has(event.id)));
       // Reference scrubbing spans both pools: an agent-recorded event may link
       // to (or supersede) an imported event that is being undone here.
       for (const event of this.listAllEvents()) {
@@ -3139,7 +3144,7 @@ export class StrataGate {
           ? (Array.isArray(current.value) ? current.value.join('、') : current.value)
           : '';
       }
-      this.elements.splice(0, this.elements.length, ...this.elements.filter((element) =>
+      replaceArray(this.elements, this.elements.filter((element) =>
         element.sourceEventIds.length > 0 || element.facts.length > 0));
       for (const node of this.graphNodes) {
         node.sourceEventIds = node.sourceEventIds.filter((eventId) => !importedEventIds.has(eventId));
@@ -3151,11 +3156,11 @@ export class StrataGate {
       const removedNodeIds = new Set(this.graphNodes
         .filter((node) => node.sourceEventIds.length === 0 && node.facts.length === 0)
         .map(({ id }) => id));
-      this.graphNodes.splice(0, this.graphNodes.length, ...this.graphNodes.filter((node) => !removedNodeIds.has(node.id)));
+      replaceArray(this.graphNodes, this.graphNodes.filter((node) => !removedNodeIds.has(node.id)));
       for (const edge of this.graphEdges) {
         edge.sourceEventIds = edge.sourceEventIds.filter((eventId) => !importedEventIds.has(eventId));
       }
-      this.graphEdges.splice(0, this.graphEdges.length, ...this.graphEdges.filter((edge) =>
+      replaceArray(this.graphEdges, this.graphEdges.filter((edge) =>
         edge.sourceEventIds.length > 0 && !removedNodeIds.has(edge.fromNodeId) && !removedNodeIds.has(edge.toNodeId)));
       for (const [receiptId, receipt] of this.usageReceipts) {
         receipt.eventIds = receipt.eventIds.filter((eventId) => !importedEventIds.has(eventId));
@@ -3293,24 +3298,23 @@ export class StrataGate {
     options: SearchOptions,
     limit: number,
   ): EventCard[] {
-    // Last line of defense for runtime mutations or custom integrations.
-    for (const event of candidates) event.temporal = normalizeEventTemporal(event.temporal);
     const participants = (options.participants ?? []).map(normalizeSearchText).filter(Boolean);
     const eventType = normalizeSearchText(options.eventType ?? '');
     const from = options.happenedFrom ? Date.parse(options.happenedFrom) : Number.NEGATIVE_INFINITY;
     const to = options.happenedTo ? Date.parse(options.happenedTo) : Number.POSITIVE_INFINITY;
     const hasTimeFilter = Boolean(options.happenedFrom || options.happenedTo);
     const participantMatches = candidates.filter((event) => participants.length > 0 && participants.every((person) =>
-      (event.temporal.participants ?? []).some((candidate) => fuzzySearchMatch(candidate, person))));
+      (normalizeEventTemporal(event.temporal).participants ?? []).some((candidate) => fuzzySearchMatch(candidate, person))));
     const typeMatches = eventType ? candidates.filter((event) =>
-      fuzzySearchMatch(event.temporal.eventType ?? '', eventType)
+      fuzzySearchMatch(normalizeEventTemporal(event.temporal).eventType ?? '', eventType)
       || fuzzySearchMatch(`${event.title} ${event.summary} ${event.tags.join(' ')}`, eventType)) : [];
     const timeMatches = hasTimeFilter ? candidates.filter((event) => {
-      const start = Date.parse(event.temporal.happenedStart ?? event.temporal.happenedEnd ?? '');
-      const end = Date.parse(event.temporal.happenedEnd ?? event.temporal.happenedStart ?? '');
+      const temporal = normalizeEventTemporal(event.temporal);
+      const start = Date.parse(temporal.happenedStart ?? temporal.happenedEnd ?? '');
+      const end = Date.parse(temporal.happenedEnd ?? temporal.happenedStart ?? '');
       return Number.isFinite(start) && Number.isFinite(end) && start <= to && end >= from;
     }) : [];
-    const bm25 = bm25Rank(candidates, query, event => this.eventSearchCache.document(event)).map(({ item }) => item);
+    const bm25 = this.eventSearchCache.rankBm25(candidates, query).map(({ item }) => item);
     const structured = (items: readonly EventCard[]): EventCard[] => [...items].sort((left, right) => {
       return memoryWeightAt(right, this.currentTurn, this.eventDecayLambda) - memoryWeightAt(left, this.currentTurn, this.eventDecayLambda)
         || right.updatedAt.localeCompare(left.updatedAt);
@@ -3487,7 +3491,9 @@ export class StrataGate {
       const eventText = normalizeSearchText(events.map((event) => [
         event.title, event.summary, event.tags.join(' '), (normalizeEventTemporal(event.temporal).participants ?? []).join(' '),
       ].join(' ')).join(' '));
-      const effectiveViews = this.graphNodes.flatMap((node) => effectiveGraphNodeView(node, this.graphEdges, this.listAllEvents()) ?? []);
+      const allGraphEvents = this.listAllEvents();
+      const graphIndex = buildGraphViewIndex(this.graphEdges, allGraphEvents);
+      const effectiveViews = this.graphNodes.flatMap((node) => effectiveGraphNodeView(node, this.graphEdges, allGraphEvents, graphIndex) ?? []);
       const effectiveNodes = effectiveViews.map(({ node }) => node);
       const relevantNodes = effectiveNodes.filter((node) => [node.name, ...node.aliases]
         .some((name) => name && eventText.includes(normalizeSearchText(name))))
@@ -4230,7 +4236,7 @@ export class StrataGate {
       const reaches = (start: string, target: string) => {
         const seen = new Set<string>(); const pending = [...edges.get(start) ?? []];
         while (pending.length) { const id = pending.pop()!; if (id === target) return true;
-          if (!seen.has(id)) { seen.add(id); pending.push(...edges.get(id) ?? []); } }
+          if (!seen.has(id)) { seen.add(id); for (const item of edges.get(id) ?? []) pending.push(item); } }
         return false;
       };
       if (!preserveHistory && (reaches(left.id, right.id) || reaches(right.id, left.id)
@@ -4907,7 +4913,8 @@ export class StrataGate {
   hasSearchableGraphNodes(): boolean {
     if (!this.graphEnabled) return false;
     const events = this.listAllEvents();
-    return this.graphNodes.some((node) => effectiveGraphNodeView(node, this.graphEdges, events) !== null);
+    const index = buildGraphViewIndex(this.graphEdges, events);
+    return this.graphNodes.some((node) => effectiveGraphNodeView(node, this.graphEdges, events, index) !== null);
   }
 
   async searchGraphNodes(query: string, limit = 8): Promise<GraphNodeSearchResult[]> {
@@ -4915,7 +4922,8 @@ export class StrataGate {
     const queryTokens = [...new Set(searchTokens(query))];
     if (!queryTokens.length || !this.graphNodes.length) return [];
     const events = this.listAllEvents();
-    const views = this.graphNodes.flatMap((node) => effectiveGraphNodeView(node, this.graphEdges, events) ?? []);
+    const index = buildGraphViewIndex(this.graphEdges, events);
+    const views = this.graphNodes.flatMap((node) => effectiveGraphNodeView(node, this.graphEdges, events, index) ?? []);
     return searchGraphNodeViews({ query, queryTokens, limit, views, events });
   }
 
@@ -5128,7 +5136,7 @@ export class StrataGate {
       users += 1;
       const nextUserOffset = messages.slice(index + 1).findIndex((candidate) => candidate.role === 'user');
       const end = nextUserOffset === -1 ? messages.length : index + 1 + nextUserOffset;
-      selected.push(...messages.slice(index, end));
+      for (const item of messages.slice(index, end)) selected.push(item);
       if (users !== this.blockTurnSize) continue;
       break;
     }
@@ -5181,7 +5189,7 @@ export class StrataGate {
       };
       const sealedIds = new Set(raw.map((message) => message.id));
       const remaining = this.openTail.filter((message) => !sealedIds.has(message.id));
-      this.openTail.splice(0, this.openTail.length, ...remaining);
+      replaceArray(this.openTail, remaining);
       this.blocks.push(block);
       this.indexRawBlock(block);
       this.markRawMessagesForUpsert(block.l5Raw);
@@ -5422,14 +5430,18 @@ export class StrataGate {
         : [];
       // formedTurn is thread-local; Block sequence preserves order across threads.
       const sourceSequence = new Map(this.blocks.map((block) => [block.id, block.sequence]));
-      const recent = this.events
-        .filter((event) => event.status === 'active' || event.status === 'superseded')
-        .sort((left, right) => (sourceSequence.get(right.sourceBlockId ?? '') ?? -1)
-          - (sourceSequence.get(left.sourceBlockId ?? '') ?? -1)
-          || (right.formedTurn ?? -1) - (left.formedTurn ?? -1)
-          || right.createdAt.localeCompare(left.createdAt)
-          || right.id.localeCompare(left.id))
-        .slice(0, 4);
+      const compareRecent = (left: EventCard, right: EventCard): number => (sourceSequence.get(right.sourceBlockId ?? '') ?? -1)
+        - (sourceSequence.get(left.sourceBlockId ?? '') ?? -1)
+        || (right.formedTurn ?? -1) - (left.formedTurn ?? -1)
+        || right.createdAt.localeCompare(left.createdAt)
+        || right.id.localeCompare(left.id);
+      const recent: EventCard[] = [];
+      for (const event of this.events) {
+        if (event.status !== 'active' && event.status !== 'superseded') continue;
+        let position = recent.findIndex((item) => compareRecent(event, item) < 0);
+        if (position < 0) position = recent.length;
+        if (position < 4) { recent.splice(position, 0, event); if (recent.length > 4) recent.pop(); }
+      }
       const timelineEvents = new Map(relevant.map((event) => [event.id, event]));
       for (const event of recent) {
         if (!timelineEvents.has(event.id)) timelineEvents.set(event.id, event);
@@ -5493,10 +5505,7 @@ export class StrataGate {
           const key = JSON.stringify(candidate);
           if (reviewedCandidateKeys.has(key)) continue;
           reviewedCandidateKeys.add(key);
-          const matches = this.listAllEvents().filter((existing) => existing.status === 'active'
-            && eventDuplicateStructuralCompatible(candidate, existing))
-            .map((event) => ({ event, similarity: eventDuplicateSimilarity(candidate, event) }))
-            .filter(({ similarity }) => similarity >= .8).sort((a, b) => b.similarity - a.similarity);
+          const matches = this.eventSearchCache.findDuplicateCandidates(candidate, this.listAllEvents());
           const match = matches[0]?.event;
           if (!match) continue;
           const existing = structuredClone(match);
@@ -5831,18 +5840,18 @@ export class StrataGate {
     this.graphEpoch = copy.graphEpoch ?? 0;
     this.graphApprovedEventIds = copy.graphBackfillEventIds ?? [];
     this.currentTurn = copy.currentTurn;
-    this.openTail.splice(0, this.openTail.length, ...copy.openTail);
-    this.blocks.splice(0, this.blocks.length, ...copy.blocks);
+    replaceArray(this.openTail, copy.openTail);
+    replaceArray(this.blocks, copy.blocks);
     this.rebuildRawMessageLookup();
     this.pendingRawUpserts.clear();
     this.pendingRawDeletes.clear();
     this.summaryJobs.clear();
     for (const job of copy.summaryJobs) this.summaryJobs.set(job.blockId, job);
-    this.events.splice(0, this.events.length, ...copy.events);
-    this.agentEvents.splice(0, this.agentEvents.length, ...copy.agentEvents);
-    this.graphNodes.splice(0, this.graphNodes.length, ...copy.graphNodes);
-    this.graphEdges.splice(0, this.graphEdges.length, ...copy.graphEdges);
-    this.elements.splice(0, this.elements.length, ...copy.elements);
+    replaceArray(this.events, copy.events);
+    replaceArray(this.agentEvents, copy.agentEvents);
+    replaceArray(this.graphNodes, copy.graphNodes);
+    replaceArray(this.graphEdges, copy.graphEdges);
+    replaceArray(this.elements, copy.elements);
     this.extractionJobs.clear();
     for (const job of copy.extractionJobs) this.extractionJobs.set(job.blockId, job);
     this.elementProjectionJobs.clear();
@@ -5855,8 +5864,8 @@ export class StrataGate {
     for (const receipt of copy.ingestionReceipts) this.ingestionReceipts.set(receipt.id, receipt);
     this.externalMemoryImportJobs.clear();
     for (const job of copy.externalMemoryImportJobs) this.externalMemoryImportJobs.set(job.id, job);
-    this.experiences.splice(0, this.experiences.length, ...(copy.experiences ?? []));
-    this.successfulModelResponses.splice(0, this.successfulModelResponses.length, ...(copy.successfulModelResponses ?? []));
+    replaceArray(this.experiences, (copy.experiences ?? []));
+    replaceArray(this.successfulModelResponses, (copy.successfulModelResponses ?? []));
     const loadedTopicState = committed && copy.memoryTopicState !== undefined
       ? structuredClone(copy.memoryTopicState)
       : undefined;

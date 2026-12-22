@@ -192,7 +192,7 @@ export function recoverSnapshotView(snapshot: AdminReadModel): RecoveredSnapshot
       const dshTurns = turnMessages
         .map((message) => receiptTurns.get(receiptTurnKey(block.threadId, message.createdAt)))
       block.turnRange = dshTurns.length > 0 && dshTurns.every((turn): turn is number => turn !== undefined)
-        ? [Math.min(...dshTurns), Math.max(...dshTurns)]
+        ? [dshTurns.reduce((a, b) => Math.min(a, b), Infinity), dshTurns.reduce((a, b) => Math.max(a, b), -Infinity)]
         : [block.source.startTurn, block.source.endTurn]
       turnCounters.set(block.threadId, Math.max(turnCounters.get(block.threadId) ?? 0, block.turnRange[1]))
       continue

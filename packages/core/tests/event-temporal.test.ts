@@ -89,9 +89,9 @@ describe('EventTemporal runtime boundaries', () => {
     expect((await memory.searchEvents('SQLite', { trackRetrieval: false })).map(({ event }) => event.id)).toEqual(baseline);
     expect((await memory.searchEvents('', { participants: ['用户'], agentMemoryWeight: 0 })).map(({ event }) => event.id)).toEqual([healthy.id]);
     expect(memory.listEvents().find(({ id }) => id === healthy.id)!.weight.lastRetrievedAt).not.toBeNull();
-    // The consumer guard repairs fields while preserving the Event identity.
+    // Read paths preserve the live record while normalizing locally.
     expect(memory.listEvents()[0]).toBe(dirty);
-    expect(dirty.temporal).not.toHaveProperty('participants');
+    expect(dirty.temporal.participants).toEqual(participants);
   });
 
   it('search tolerates malformed temporal strings and a null temporal object', async () => {
@@ -104,7 +104,7 @@ describe('EventTemporal runtime boundaries', () => {
     expect((await memory.searchEvents('SQLite', { temporalIntent: 'latest', eventType: 'decision' }))[0]!.event.id).toBe(event.id);
     event.temporal = null as unknown as EventTemporal;
     expect((await memory.searchEvents('SQLite'))[0]!.event.id).toBe(event.id);
-    expect(event.temporal).toEqual({});
+    expect(event.temporal).toBeNull();
   });
 
   it.each(['events', 'agent_events'] as const)('loads dirty SQLite %s and continues extraction/timeline', async (table) => {

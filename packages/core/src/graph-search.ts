@@ -57,7 +57,7 @@ function matchRecords(
     };
     const scoredFacts = [...currentFacts, ...historicalFacts].map((fact) => [fact.id, overlap(factText(fact))] as const);
     const scoredEdges = [...currentEdges, ...historicalEdges].map((edge) => [edge.id, overlap(endpoint(node.id, edge))] as const);
-    const best = Math.max(0, ...scoredFacts.map(([, score]) => score), ...scoredEdges.map(([, score]) => score));
+    const best = [...scoredFacts, ...scoredEdges].reduce((best, [, score]) => Math.max(best, score), 0);
     const bestFacts = new Set(scoredFacts.filter(([, score]) => score === best).map(([id]) => id));
     const bestEdges = new Set(scoredEdges.filter(([, score]) => score === best).map(([id]) => id));
     currentFacts = currentFacts.filter(({ id }) => bestFacts.has(id));

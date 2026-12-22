@@ -92,6 +92,24 @@ function effectiveMetadata(
   };
 }
 
+export interface GraphViewIndex {
+  eventById: ReadonlyMap<string, EventCard>;
+  edgesByNodeId: ReadonlyMap<string, readonly GraphEdge[]>;
+}
+
+export function buildGraphViewIndex(edges: readonly GraphEdge[], events: readonly EventCard[]): GraphViewIndex {
+  const eventById = new Map(events.map((event) => [event.id, event]));
+  const edgesByNodeId = new Map<string, GraphEdge[]>();
+  for (const edge of edges) {
+    for (const id of edge.fromNodeId === edge.toNodeId ? [edge.fromNodeId] : [edge.fromNodeId, edge.toNodeId]) {
+      let items = edgesByNodeId.get(id);
+      if (!items) edgesByNodeId.set(id, items = []);
+      items.push(edge);
+    }
+  }
+  return { eventById, edgesByNodeId };
+}
+
 /**
  * Builds the single Event-authoritative Graph view used by search, expansion,
  * and automatic context. Hidden Event provenance never reaches the returned
@@ -101,9 +119,10 @@ export function effectiveGraphNodeView(
   node: GraphNode,
   edges: readonly GraphEdge[],
   events: readonly EventCard[],
+  index?: GraphViewIndex,
 ): EffectiveGraphNodeView | null {
   if (node.status !== 'active' && node.status !== 'disputed') return null;
-  const eventById = new Map(events.map((event) => [event.id, event]));
+  const eventById = index?.eventById ?? new Map(events.map((event) => [event.id, event]));
   const sources = (ids: readonly string[] | undefined, statuses: ReadonlySet<EventCard['status']>): string[] =>
     unique((ids ?? []).filter((id) => {
       const event = eventById.get(id);
@@ -137,7 +156,7 @@ export function effectiveGraphNodeView(
   }
   const currentEdges: GraphEdge[] = [];
   const historicalEdges: GraphEdge[] = [];
-  for (const edge of edges.filter(({ fromNodeId, toNodeId }) => fromNodeId === node.id || toNodeId === node.id)) {
+  for (const edge of index ? (index.edgesByNodeId.get(node.id) ?? []) : edges.filter(({ fromNodeId, toNodeId }) => fromNodeId === node.id || toNodeId === node.id)) {
     const split = splitRecord(edge);
     if (split.current) currentEdges.push(split.current);
     if (split.historical) historicalEdges.push(split.historical);

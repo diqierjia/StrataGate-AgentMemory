@@ -96,7 +96,7 @@ export class DailyLetters {
     `).all(namespace, DAILY_LETTER_CONSECUTIVE_FAILURE_LIMIT) as Array<{ status: string; letter_json: string | null; updated_at: number }>
     if (recent.length >= DAILY_LETTER_CONSECUTIVE_FAILURE_LIMIT
       && recent.every((row) => row.status === 'failed' && !row.letter_json)) {
-      const latest = Math.max(...recent.map((row) => row.updated_at || 0))
+      const latest = recent.reduce((latest, row) => Math.max(latest, row.updated_at || 0), -Infinity)
       if (latest > 0 && now - latest < DAILY_LETTER_CIRCUIT_COOLDOWN_MS) return true
     }
     return false

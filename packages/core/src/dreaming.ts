@@ -662,7 +662,7 @@ export function updateDreaming(state: MemoryTopicState, events: readonly EventCa
         let target = findSection(title);
         if (!target) { target = { id: `section:${randomUUID()}`, title, sourceEventIds: [] }; sections.push(target); seenSectionIds.add(target.id!); }
         for (const section of sections) section.sourceEventIds = section.sourceEventIds.filter(id => !op.eventIds.includes(id));
-        target.sourceEventIds.push(...new Set(op.eventIds));
+        for (const id of new Set(op.eventIds)) target.sourceEventIds.push(id);
       } else if (op.kind === 'set-overview' || op.kind === 'append-overview' || op.kind === 'rewrite-overview') {
         const requested = op.kind === 'rewrite-overview' ? op.titles : [op.title];
         if (!Array.isArray(requested) || !requested.length || requested.some(title => label(title) !== title)) {
@@ -709,7 +709,7 @@ export function updateDreaming(state: MemoryTopicState, events: readonly EventCa
         // up unrelated legacy entries elsewhere in the chapter as a side effect.
         const selected = updated.overview.filter(part => memoryTopicOverviewMatchesSection(part, titles));
         const additions = uniqueTopicOverviewEntries([...selected, ...entries]).filter(part => !selected.includes(part));
-        updated.overview.push(...additions);
+        for (const item of additions) updated.overview.push(item);
       } else throw new Error('Unsupported directory operation');
     }
     Object.assign(updated, memoryTopicSectionContent(updated));

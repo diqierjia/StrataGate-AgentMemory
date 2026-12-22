@@ -6,7 +6,7 @@ import {
   type GraphNode,
   type PersistentStrataGateOptions,
 } from '../src/index.js';
-import { applyGraphProjection } from '../src/graph.js';
+import { applyGraphProjection, buildGraphViewIndex, effectiveGraphNodeView } from '../src/graph.js';
 import { SqliteStorage } from '../src/sqlite.js';
 import { normalizeSnapshot } from '../src/storage.js';
 
@@ -80,6 +80,14 @@ describe('Event-backed knowledge graph', () => {
       id: 'edge_b_stale_status', fromNodeId: 'node_person', toNodeId: 'node_b', relation: 'works_at', status: 'active',
       confidence: 0.9, sourceEventIds: [historicalB.id], createdAt: now, updatedAt: now,
     });
+
+    edges.push({ ...edges[0]!, id: 'self', fromNodeId: 'node_person', toNodeId: 'node_person' });
+    const allEvents = memory.listAllEvents();
+    const index = buildGraphViewIndex(edges, allEvents);
+    for (const node of nodes) expect(effectiveGraphNodeView(node, edges, allEvents, index))
+      .toEqual(effectiveGraphNodeView(node, edges, allEvents));
+    expect(index.edgesByNodeId.get('node_person')?.filter(edge => edge.id === 'self')).toHaveLength(1);
+    edges.pop();
 
     const person = (results: Awaited<ReturnType<typeof memory.searchGraphNodes>>) =>
       results.find(({ node }) => node.id === 'node_person');

@@ -691,7 +691,7 @@ async function memories(runtime: StrataGateRuntime, url: URL): Promise<unknown> 
       openBlock: {
         turnRange: openTurns > 0
           ? openDshTurns.length > 0 && openDshTurns.every((turn): turn is number => turn !== undefined)
-            ? [Math.min(...openDshTurns), Math.max(...openDshTurns)]
+            ? [openDshTurns.reduce((a, b) => Math.min(a, b), Infinity), openDshTurns.reduce((a, b) => Math.max(a, b), -Infinity)]
             : [latestSealedTurn + 1, latestSealedTurn + openTurns]
           : null,
         messages: openMessages.length,

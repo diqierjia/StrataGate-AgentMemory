@@ -34,7 +34,7 @@ export function topicDirectoryProjection(snapshot: AdminReadModel, agentMemoryWe
     // while each allowed conversation Event remains independently reachable.
     topics = topics.filter((topic) => !topic.isFallback)
     const assigned = new Set(topics.flatMap((topic) => topic.sourceEventIds))
-    topics.push(...new MemoryTopicDirectory().list(visibleEvents.filter(({ id }) => !assigned.has(id))))
+    for (const topic of new MemoryTopicDirectory().list(visibleEvents.filter(({ id }) => !assigned.has(id)))) topics.push(topic)
   }
   topics = sortMemoryTopics(topics)
   const chapters = topics.filter((topic) => !topic.isFallback)
