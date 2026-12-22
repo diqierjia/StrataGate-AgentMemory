@@ -1,5 +1,5 @@
 import { createRequire } from 'node:module'
-import { DERIVATION_MAX_ATTEMPTS, TOPIC_MAX_ATTEMPTS, effectiveGraphNodeView, estimateTokens, dreamingEventVersion, dreamingPhaseActivity, memoryTopicEventFingerprint, memoryTopicMembershipSections, memoryTopicOverviewMatchesSection, renderBlock,
+import { DERIVATION_MAX_ATTEMPTS, TOPIC_MAX_ATTEMPTS, buildGraphViewIndex, effectiveGraphNodeView, estimateTokens, dreamingEventVersion, dreamingPhaseActivity, memoryTopicEventFingerprint, memoryTopicMembershipSections, memoryTopicOverviewMatchesSection, renderBlock,
   dreamingEventContent, dreamingEventContentVersion, dreamingTopicVersion, DREAMING_SOURCE_PAGE_CHARACTERS,
   normalizeMemoryTopicLabel,
   type BlockLevel, type DreamingEventRollbackRecord, type DreamingRun, type EventCard, type MemoryTopic, type StrataGate } from '@diqier/stratagate'
@@ -353,8 +353,10 @@ export async function dreamingTool(memory: StrataGate, run: DreamingRun, action:
     if (args.kind === 'graph') {
       if (run.scope === 'memory' && !memory.graphEnabled) return { result: { items: [], note: 'Graph is disabled' }, evidenceIds }
       const hits = await memory.searchGraphNodes(args.query, Math.max(1, memory.listGraphNodes().length))
+      const edges = memory.listGraphEdges()
+      const graphIndex = buildGraphViewIndex(edges, events)
       return { result: page(hits.map(hit => {
-        const view = effectiveGraphNodeView(hit.node, memory.listGraphEdges(), events)
+        const view = effectiveGraphNodeView(hit.node, edges, events, graphIndex)
         return view ? { id: hit.node.id, name: view.node.name, sourceEventIds: view.currentFacts.flatMap(fact => fact.sourceEventIds) } : null
       }).filter(Boolean), args), evidenceIds }
     }

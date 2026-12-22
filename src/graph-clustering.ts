@@ -131,7 +131,7 @@ export function clusterKnowledgeGraph(
     const connected = ids.filter((id) => (weightedDegree.get(id) ?? 0) > 0)
     const isolated = ids.filter((id) => (weightedDegree.get(id) ?? 0) === 0)
     if (connected.length > 0) connectedGroups.push(connected)
-    isolatedIds.push(...isolated)
+    for (const id of isolated) isolatedIds.push(id)
   }
   for (let index = 0; index < isolatedIds.length; index += MAX_CLUSTER_SIZE) {
     connectedGroups.push(isolatedIds.slice(index, index + MAX_CLUSTER_SIZE).sort())

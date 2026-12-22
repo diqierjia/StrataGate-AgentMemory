@@ -1,7 +1,7 @@
 import { isTerminalModelError } from './model-error.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { bm25Rank, weightedSearchTokens } from './search.js';
-import { previewMemoryTitle } from './events.js';
+import { normalizeEventTemporal, previewMemoryTitle } from './events.js';
 import type { EventCard } from './types.js';
 import { LEGACY_TOPIC_OVERVIEW_SECTION_ERROR, TopicProjectionError, safeTopicDiagnostics, validateTopicOverviewText, type TopicProjectionDiagnostics } from './topic-diagnostics.js';
 import { uniqueTopicOverviewEntries, type TopicOverviewRepairRequirement } from './topic-overview-repair.js';
@@ -242,7 +242,7 @@ export function legacyMemoryTopicEventFingerprints(event: EventCard): string[] {
 
 function topicTemporal(event: EventCard): EventCard['temporal'] {
   // These Graph references are a derived index, never topic evidence.
-  const { participantNodeIds: _nodes, ...temporal } = event.temporal;
+  const { participantNodeIds: _nodes, ...temporal } = normalizeEventTemporal(event.temporal);
   return temporal;
 }
 

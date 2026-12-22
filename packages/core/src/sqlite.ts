@@ -918,6 +918,16 @@ export class SqliteStorage implements StorageAdapter {
     }
   }
 
+  hasNamespaceMemory(namespace: string): boolean {
+    this.assertOpen();
+    const key = nonEmptyNamespace(namespace);
+    for (const table of ['events', 'agent_events', 'blocks']) {
+      if (this.database.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table)
+        && this.database.prepare(`SELECT 1 FROM ${table} WHERE namespace = ? LIMIT 1`).get(key)) return true;
+    }
+    return false;
+  }
+
   async load(namespace: string, options?: { lazy?: boolean }): Promise<LoadedStrataGateState | null> {
     return this.readState(namespace, options?.lazy ? 'lazy' : 'full');
   }
@@ -2967,7 +2977,7 @@ export class SqliteStorage implements StorageAdapter {
           ...(row.quotes_origin === null || row.quotes_origin === undefined ? {} : { quotesOrigin: row.quotes_origin }),
         }));
       }
-      events.push(...batch); cursor = rows.at(-1)!.id;
+      for (const event of batch) events.push(event); cursor = rows.at(-1)!.id;
       await new Promise<void>((resolve) => setImmediate(resolve));
     }
     return events;

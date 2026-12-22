@@ -167,6 +167,60 @@ describe('Issue #265 P0: event_vectors binary BLOB storage and Float32Array cach
   });
 });
 
+describe('Issue #265 lexical read and append', () => {
+  it('restores 160,000 Events and elements without overflowing the argument stack', async () => {
+    const memory = StrataGate.inMemory({ blockTurnSize: 1 });
+    try {
+      const block = (await memory.appendTurn({ user: 'seed', assistant: 'ok' }, { deferDerivation: true })).sealedBlock!;
+      const event = await memory.addEvent({ title: 'seed', summary: 'seed', sourceBlockId: block.id, sourceMessageIds: [block.l5Raw[0]!.id] });
+      const snapshot = memory.exportSnapshot();
+      snapshot.events = Array.from({ length: 160_000 }, (_, i) => ({ ...event, id: i === 0 ? event.id : `event-${i}`, status: 'archived' as const }));
+      snapshot.elements = Array.from({ length: 160_000 }, (_, i) => ({ id: `element-${i}`, name: 'element', type: 'project' as const, aliases: [], currentState: '', sourceEventIds: [], sourceMessageIds: [], facts: [], weight: event.weight, createdAt: event.createdAt, updatedAt: event.updatedAt }));
+      const internal = memory as unknown as { restoreSnapshot(snapshot: ReturnType<StrataGate['exportSnapshot']>, committed: boolean, owned: boolean): void };
+      expect(() => internal.restoreSnapshot(snapshot, false, true)).not.toThrow();
+      expect(memory.listEvents()).toHaveLength(160_000);
+      expect(memory.listElements()).toHaveLength(160_000);
+    } finally { await memory.close(); }
+  }, 30_000);
+
+  it('detects each populated namespace table independently', async () => {
+    const storage = new SqliteStorage({ filename: ':memory:' });
+    const database = (storage as unknown as { database: DatabaseSync }).database;
+    try {
+      database.exec('PRAGMA foreign_keys = OFF');
+      expect(storage.hasNamespaceMemory('empty')).toBe(false);
+      for (const table of ['events', 'agent_events', 'blocks']) {
+        const columns = database.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string; type: string; notnull: number; dflt_value: unknown }>;
+        const required = columns.filter(column => column.notnull && column.dflt_value === null);
+        const values = required.map(column => column.name === 'namespace' ? table
+          : column.name === 'processing_status' ? 'pending'
+            : column.type === 'TEXT' ? 'x' : 0);
+        database.prepare(`INSERT INTO ${table} (${required.map(column => column.name).join(', ')}) VALUES (${required.map(() => '?').join(', ')})`).run(...values);
+        expect(storage.hasNamespaceMemory(table)).toBe(true);
+      }
+      expect(storage.hasNamespaceMemory('empty')).toBe(false);
+    } finally { await storage.close(); }
+  });
+
+  it('keeps append on commitRecords after an untracked Event search', async () => {
+    const storage = new SqliteStorage({ filename: ':memory:' });
+    const memory = await StrataGate.openWithStorage({ storage, namespace: 'search-fast', blockTurnSize: 1 });
+    try {
+      const block = (await memory.appendTurn({ user: 'seed', assistant: 'ok' }, { deferDerivation: true })).sealedBlock!;
+      await memory.addEvent({ title: 'SQLite 决策', summary: 'fast path', sourceBlockId: block.id, sourceMessageIds: [block.l5Raw[0]!.id] });
+      const temporal = memory.listEvents()[0]!.temporal;
+      await memory.searchEvents('SQLite', { trackRetrieval: false });
+      expect(memory.listEvents()[0]!.temporal).toBe(temporal);
+      const records = vi.spyOn(storage, 'commitRecords');
+      const full = vi.spyOn(storage, 'saveChanges');
+      await memory.appendTurn({ user: 'next', assistant: 'ok' }, { deferProcessing: true });
+      expect(records).toHaveBeenCalledWith('search-fast', expect.any(Number), expect.objectContaining({ kind: 'append' }));
+      expect(full).not.toHaveBeenCalled();
+      records.mockRestore(); full.mockRestore();
+    } finally { await memory.close(); }
+  });
+});
+
 describe('Issue #265 P2: memory_topic_state split tables, Dreaming pruning, and hot-path speedups', () => {
   it('persists topics, jobs, and version maps into normalized tables with delta-only updates and single-row lease heartbeats', async () => {
     const filename = await tempDb('sg-topic-split-');

@@ -375,7 +375,7 @@ export function formatReadableTranscript(messages: readonly RawMessage[]): strin
       const text = message.content.trim();
       const inline = message.role === 'tool' ? summarizeToolJson(text) ?? text : text;
       const lines = inline ? [`${roleLabel(message)}: ${inline}`] : [];
-      lines.push(...(message.toolCalls ?? []).map(summarizeToolTrace));
+      for (const trace of message.toolCalls ?? []) lines.push(summarizeToolTrace(trace));
       return lines;
     })
     .join('\n\n');
@@ -403,9 +403,9 @@ function attachmentReferenceLines(value: string): string[] {
 function attachmentReferences(messages: readonly RawMessage[]): string[] {
   const lines: string[] = [];
   for (const message of messages) {
-    lines.push(...attachmentReferenceLines(message.content));
+    for (const line of attachmentReferenceLines(message.content)) lines.push(line);
     for (const trace of message.toolCalls ?? []) {
-      if (typeof trace.result === 'string') lines.push(...attachmentReferenceLines(trace.result));
+      if (typeof trace.result === 'string') for (const line of attachmentReferenceLines(trace.result)) lines.push(line);
     }
   }
   return [...new Set(lines)];

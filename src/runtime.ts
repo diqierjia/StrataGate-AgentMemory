@@ -308,8 +308,7 @@ function patchFeedbackMarkdown(markdown: string, input: FeedbackDraftInput): str
       continue
     }
     const replacement = text ? [marker, '', ...text.split('\n')] : []
-    lines.splice(sectionStart, sectionEnd - sectionStart, ...replacement)
-    result = lines.join('\n').trim()
+    result = [...lines.slice(0, sectionStart), ...replacement, ...lines.slice(sectionEnd)].join('\n').trim()
   }
   return result.trim()
 }
@@ -1565,8 +1564,7 @@ export class StrataGateRuntime {
         const name = this.adminWorkspaceName(other)
         if (!name) continue
         try {
-          const memory = await StrataGate.openWithStorage({ storage, namespace: other })
-          if (memory.listAllEvents().length || memory.listBlocks().length) names.push(name)
+          if (storage.hasNamespaceMemory(other)) names.push(name)
         } catch (error) {
           this.onIngestError(error)
         }
@@ -1659,12 +1657,11 @@ export class StrataGateRuntime {
 
   private blockPage(session: Session, memory: StrataGate, namespace: string, scope: BlockQueryScope, options: { offset?: number; limit?: number; order?: 'oldest' | 'latest' }) {
     const threadId = String(session.id)
-    const snapshot = memory.exportSnapshot()
-    const skippedSummaryIds = new Set(snapshot.summaryJobs.filter((job) => job.status === 'skipped').map((job) => job.blockId))
-    const compressedBlocks = snapshot.blocks.filter((block) => !skippedSummaryIds.has(block.id))
+    const skippedSummaryIds = new Set(memory.listSummaryJobs().filter((job) => job.status === 'skipped').map((job) => job.blockId))
+    const compressedBlocks = memory.listBlocks().filter((block) => !skippedSummaryIds.has(block.id))
     const namespaceBlockCount = compressedBlocks.length
     const namespaceThreadIds = [...new Set(compressedBlocks.map((block) => block.threadId).filter((value): value is string => Boolean(value)))]
-    const openTailCount = snapshot.openTail.filter((message) => scope === 'namespace' || message.threadId === threadId).length
+    const openTailCount = memory.listOpenTail().filter((message) => scope === 'namespace' || message.threadId === threadId).length
     const rawMatches = memory.getBlockContext(scope === 'session' ? threadId : undefined)
     const latestBlock = rawMatches.at(-1)
     const order = options.order === 'latest' ? 'latest' : 'oldest'
@@ -5614,7 +5611,7 @@ export class StrataGateRuntime {
       retryTimes.push(now)
     }
     if (retryTimes.length === 0) return
-    const delay = Math.max(minimumDelayMs, Math.min(...retryTimes) - now)
+    const delay = Math.max(minimumDelayMs, retryTimes.reduce((min, value) => Math.min(min, value), Infinity) - now)
     const timer = setTimeout(() => {
       this.derivationTimers.delete(key)
       if (this.closed || !this.models.isReady(session)) return

@@ -299,7 +299,7 @@ export class DshDreamingSessions implements DreamingHost {
     const sources = this.sessions().list().map(session => session.header).filter(matches)
     const persistence = this.ctx.get('sessionPersistence') as { list?(): Promise<Array<{ header: SessionHeader }>> } | undefined
     const stored = persistence?.list ? await persistence.list() : []
-    sources.push(...stored.map(item => item.header).filter(matches))
+    for (const item of stored) if (matches(item.header)) sources.push(item.header)
     const candidates = [...new Set(sources.map(source => source.cwd!))]
     return (await Promise.all(candidates.map(async cwd => {
       try { const canonical = await realpath(resolve(cwd)); return (await stat(canonical)).isDirectory() ? { cwd, canonical } : null } catch { return null }
