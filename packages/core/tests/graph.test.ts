@@ -721,4 +721,44 @@ describe('Event-backed knowledge graph', () => {
     expect(edges.find(edge => edge.toNodeId === 'postgres')).toMatchObject({ status: 'superseded' });
     expect(edges.find(edge => edge.toNodeId === 'redis')).toMatchObject({ status: 'active' });
   });
+
+  it('filters stray out-of-batch sourceEventIds and isolates invalid nodes without discarding valid ones', async () => {
+    const now = '2026-12-21T00:00:00.000Z';
+    const validEvent = {
+      id: 'evt_valid_1', title: '有效事件', summary: '使用 PostgreSQL', sourceBlockId: 'block_1', sourceMessageIds: ['m1'],
+      tags: ['db'], quotes: [], temporal: {}, scope: 'project' as const, criticality: 'routine' as const, status: 'active' as const,
+      supersededBy: null, weight: { mentionCount: 1, lastAdoptedTurn: 0, lastRetrievedAt: null, pinned: false, floorWeight: 0, forcedCap: null },
+      createdAt: now, updatedAt: now,
+    };
+    const { applyGraphProjection } = await import('../src/graph.js');
+    const nodes: GraphNode[] = [];
+    const edges: GraphEdge[] = [];
+    const applied = applyGraphProjection({
+      nodes, edges, events: [validEvent], allowedEventIds: new Set([validEvent.id]), now,
+      idFactory: (prefix) => `${prefix}_${nodes.length + edges.length + 1}`,
+      result: {
+        reason: 'mixed valid and invalid nodes with stray id',
+        nodes: [
+          {
+            ref: 'pg', name: 'PostgreSQL', type: 'tool', tags: ['db'],
+            metadataProvenance: { name: [validEvent.id, 'evt_out_of_batch'] },
+            facts: [{ key: 'role', value: 'primary', sourceEventIds: [validEvent.id, 'evt_out_of_batch'] }],
+            sourceEventIds: [validEvent.id, 'evt_out_of_batch'],
+          },
+          {
+            ref: 'invalid_only', name: 'BadNode', type: 'tool', tags: [],
+            metadataProvenance: { name: ['evt_out_of_batch'] },
+            sourceEventIds: ['evt_out_of_batch'],
+          },
+        ],
+        edges: [],
+      },
+    });
+    expect(nodes).toHaveLength(1);
+    expect(nodes[0]!.name).toBe('PostgreSQL');
+    expect(nodes[0]!.sourceEventIds).toEqual([validEvent.id]);
+    expect(nodes[0]!.facts[0]!.sourceEventIds).toEqual([validEvent.id]);
+    expect(applied.warnings.some((warning) => /Skipped invalid node:.*invalid_only/i.test(warning))).toBe(true);
+    expect(applied.warnings.some((warning) => /Dropped 1 unsupported source Event ID/i.test(warning))).toBe(true);
+  });
 });

@@ -549,4 +549,52 @@ describe('safe native context replacement', () => {
       expect(f.memory.listBlocks()[0]!.l5Raw).toEqual(f.raw)
     } finally { await f.dispose(); vi.useRealTimers() }
   })
+
+  it('isolates a permanently non-replaceable block so other healthy blocks in the same session still compress', async () => {
+    const f = await rawFixture({ leading: 'system' })
+    try {
+      // Seal seven more blocks so both block 1 (age=7) and block 2 (age=6) decay to L1/L2 (worthwhile reduction).
+      for (const turn of [2, 3, 4, 5, 6, 7, 8]) {
+        await new Promise((resolve) => setTimeout(resolve, 5))
+        f.session.append('turn/start', { turn })
+        const userText = `Block ${turn} request and constraints. `.repeat(100)
+        const assistantText = `Block ${turn} answer and evidence. `.repeat(100)
+        f.session.append('user/message', createUserMessage({ content: [{ type: 'text', text: userText }], source: { kind: 'user' } }), { surfaceOp: 'append' })
+        f.session.append('assistant/message', { turn, step: 1, stream: [], message: createAssistantMessage({ content: [{ type: 'text', text: assistantText }], source: { provider: 'test', model: 'test' } }) }, { surfaceOp: 'append' })
+        const end = f.session.append('turn/end', { turn, reason: { kind: 'completed' } })
+        await f.memory.appendTurn({ user: userText, assistant: assistantText, threadId: String(f.session.id), createdAt: new Date(end.time).toISOString() })
+      }
+      const blocks = f.memory.listBlocks()
+      expect(blocks).toHaveLength(8)
+      const [firstBlock, secondBlock] = blocks
+      expect(firstBlock!.surfaceCurrentLevel).toBe(5)
+      expect(secondBlock!.surfaceCurrentLevel).toBe(5)
+
+      // Simulate a permanent surface replace error on block 1 only, while block 2 succeeds.
+      const originalAppend = f.session.append.bind(f.session)
+      const appendSpy = vi.spyOn(f.session, 'append').mockImplementation(((type: any, payload: any, opts?: any) => {
+        if (type === 'user/message' && JSON.stringify(payload).includes(firstBlock!.id)) {
+          throw new Error('surface replace: synthetic permanent range mismatch for block 1')
+        }
+        return opts === undefined ? originalAppend(type, payload) : originalAppend(type, payload, opts)
+      }) as typeof f.session.append)
+
+      try {
+        f.mark()
+        await f.run()
+        const updated = f.memory.listBlocks()
+        expect(updated.find(b => b.id === firstBlock!.id)?.surfaceCurrentLevel).toBe(5)
+        expect(updated.find(b => b.id === secondBlock!.id)?.surfaceCurrentLevel).toBeLessThan(5)
+        const state = f.internals.surfaceMaintenance.get(String(f.session.id)) as unknown as {
+          blockedAt?: string
+          blockedBlocks?: Map<string, string>
+        }
+        expect(state?.blockedAt).toBeUndefined()
+        expect(state?.blockedBlocks?.has(firstBlock!.id)).toBe(true)
+        expect(state?.blockedBlocks?.has(secondBlock!.id)).toBe(false)
+      } finally {
+        appendSpy.mockRestore()
+      }
+    } finally { await f.dispose() }
+  })
 })

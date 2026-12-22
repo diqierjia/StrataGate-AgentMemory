@@ -71,7 +71,25 @@ function l2Neighbor(block: MemoryBlock | null): Record<string, unknown> | null {
   }
 }
 
+function extractorMessageHandles(slice: ExtractionSlice): {
+  refById: Map<string, string>
+  idByRef: Map<string, string>
+} {
+  const refById = new Map<string, string>()
+  const idByRef = new Map<string, string>()
+  let index = 0
+  for (const message of slice.messages) {
+    if (refById.has(message.id)) continue
+    index += 1
+    const ref = `M${index}`
+    refById.set(message.id, ref)
+    idByRef.set(ref, message.id)
+  }
+  return { refById, idByRef }
+}
+
 function extractorPayload(context: ExtractionContext, slice: ExtractionSlice): Record<string, unknown> {
+  const { refById } = extractorMessageHandles(slice)
   const payload = {
     target: {
       blockId: context.target.id,
@@ -79,7 +97,10 @@ function extractorPayload(context: ExtractionContext, slice: ExtractionSlice): R
       startTurn: context.target.startTurn,
       endTurn: context.target.endTurn,
       createdAt: context.target.createdAt,
-      messages: slice.messages,
+      messages: slice.messages.map((message) => ({
+        ref: refById.get(message.id)!,
+        ...message,
+      })),
       ...(slice.depth ? { fragment: { depth: slice.depth, beforeContextOnly: slice.before, afterContextOnly: slice.after } } : {}),
     },
     neighbors: {
@@ -629,7 +650,6 @@ function compactGraphProjectionContext(context: GraphProjectionContext): unknown
       type: node.type,
       aliases: node.aliases.slice(0, 12),
       tags: node.tags?.slice(0, 12),
-      metadataProvenance: node.metadataProvenance,
       currentState: node.currentState.slice(0, 600),
       facts: node.facts
         .filter(({ status }) => status === 'active' || status === 'disputed')
@@ -638,19 +658,18 @@ function compactGraphProjectionContext(context: GraphProjectionContext): unknown
           key: fact.key,
           value: compactValue(fact.value),
           status: fact.status,
-          sourceEventIds: fact.sourceEventIds.slice(-16),
         })),
       status: node.status,
-      sourceEventIds: node.sourceEventIds.slice(-16),
     })),
-    // id is the handle for explicit supersedesEdgeIds. Timestamps and confidence stay off the prompt.
+    // id is the handle for explicit supersedesEdgeIds. Historical provenance,
+    // timestamps, and confidence stay off the prompt so the model only cites
+    // current-batch Event IDs.
     existingEdges: context.existingEdges.slice(-60).map((edge) => ({
       id: edge.id,
       fromNodeId: edge.fromNodeId,
       toNodeId: edge.toNodeId,
       relation: edge.relation,
       status: edge.status,
-      sourceEventIds: edge.sourceEventIds.slice(-16),
     })),
   }
 }
@@ -957,6 +976,19 @@ Choose exactly one action using stratagate_dreaming_step. args is an object. Fin
 
   private async extractSlice(context: ExtractionContext, slice: ExtractionSlice, exactKeys: WeakMap<EventCardInput, string>) {
     const validMessageIds = new Set(slice.messages.map((message) => message.id))
+    const { idByRef } = extractorMessageHandles(slice)
+    const resolveSourceMessageIds = (value: unknown): { resolved: string[]; allValid: boolean } => {
+      const rawIds = strings(value)
+      if (!rawIds.length) return { resolved: [], allValid: false }
+      const resolved: string[] = []
+      let allValid = true
+      for (const rawId of rawIds) {
+        const mapped = idByRef.get(rawId.toUpperCase()) ?? rawId
+        if (validMessageIds.has(mapped)) resolved.push(mapped)
+        else allValid = false
+      }
+      return { resolved: [...new Set(resolved)], allValid }
+    }
     const raw = object(await this.callStructured('extractor',
       `You are the StrataGate Event Extractor. Make the final extraction decision independently of the Summarizer's high-recall pre-screen. Extract durable, evidence-backed events from target.messages, then call ${STRUCTURED_TOOLS.extractor.name} exactly once. If none qualifies, set shouldExtract=false and events=[]; give a brief reason, not an Event body.
 
@@ -974,7 +1006,7 @@ Titles should also work as atomic book-directory entries in any domain: concrete
 
 Preserve source certainty and attribution: distinguish a user statement or decision, an assistant proposal or hypothesis, a tool-observed result, a plan, a completed result, and an unresolved possibility. Do not turn a suggestion into a decision, a hypothesis into a cause, or a plan into a completed outcome. Every material claim, quotation, time, status, and relationship must match source evidence.
 
-target.messages is a provenance-preserving derivation view of the target Block: message ids and conversational text are retained, while tool code and oversized tool payloads may be marked compacted. Use only retained tool names, evidence summaries, and excerpts; do not invent omitted details. Only target.messages may supply new facts, exact quotes, and sourceMessageIds. neighbors.previous and neighbors.next are context-only L2 summaries; timeline only helps identify historical relationships. Neither neighbors nor timeline nor an assistant recap of older memory can create a new Event. Require new human input or a new observable task/tool outcome from target.messages. Every sourceMessageIds entry must exactly match allowedSourceMessageIds and directly support the Event.
+target.messages is a provenance-preserving derivation view of the target Block: message refs/ids and conversational text are retained, while tool code and oversized tool payloads may be marked compacted. Use only retained tool names, evidence summaries, and excerpts; do not invent omitted details. Only target.messages may supply new facts, exact quotes, and sourceMessageIds. neighbors.previous and neighbors.next are context-only L2 summaries; timeline only helps identify historical relationships. Neither neighbors nor timeline nor an assistant recap of older memory can create a new Event. Require new human input or a new observable task/tool outcome from target.messages. In sourceMessageIds you may cite either the short ref (e.g. "M1") or the exact id from allowedSourceMessageIds that directly supports the Event.
 
 When target.fragment is present, messages are a consecutive source slice, possibly part of one original message. beforeContextOnly and afterContextOnly are adjacent excerpts for resolving references, qualifiers and corrections only, never additional factual evidence or quote sources. Do not infer a completed sentence or tool result from a cut fragment. Preserve corrections, cancellations and uncertainty visible in the source; do not lower admission or merge independent facts to fit the output budget.
 
@@ -984,23 +1016,29 @@ Use project scope for repository decisions, user scope for stable preferences/id
         const result = object(value)
         if (result.shouldExtract !== true) return
         const events = Array.isArray(result.events) ? result.events : []
-        if (!events.length || events.some(candidate => {
+        const hasValidEvent = events.some(candidate => {
           const event = object(candidate)
-          const ids = strings(event.sourceMessageIds)
-          return !text(event.title) || !text(event.summary) || !ids.length || ids.some(id => !validMessageIds.has(id))
-        })) throw new Error('Extraction requested events but returned empty/invalid evidence or source IDs; correct every event using allowedSourceMessageIds')
+          const { resolved, allValid } = resolveSourceMessageIds(event.sourceMessageIds)
+          return Boolean(text(event.title) && text(event.summary) && resolved.length > 0 && allValid)
+        })
+        if (!events.length || !hasValidEvent) {
+          throw new Error('Extraction requested events but returned empty/invalid evidence or source IDs; correct every event using allowedSourceMessageIds')
+        }
       },
     ))
+    let droppedEvents = 0
     const candidates = (Array.isArray(raw.events) ? raw.events : []).map((candidate): EventCardInput | null => {
       const item = object(candidate)
-      const sourceMessageIds = strings(item.sourceMessageIds).filter((id) => validMessageIds.has(id))
+      const { resolved: sourceMessageIds, allValid } = resolveSourceMessageIds(item.sourceMessageIds)
       // Required enum validated by callStructured on both tool/text responses.
       const scope = item.scope as MemoryScope
       const criticality = CRITICALITIES.has(item.criticality as MemoryCriticality)
         ? item.criticality as MemoryCriticality
         : 'routine'
-      if (!text(item.title) || !text(item.summary) || sourceMessageIds.length === 0
-        || sourceMessageIds.length !== strings(item.sourceMessageIds).length) return null
+      if (!text(item.title) || !text(item.summary) || sourceMessageIds.length === 0 || !allValid) {
+        droppedEvents += 1
+        return null
+      }
       const event: EventCardInput = {
         title: text(item.title).slice(0, 200),
         summary: text(item.summary).slice(0, 1_000),
@@ -1018,6 +1056,9 @@ Use project scope for repository decisions, user scope for stable preferences/id
       exactKeys.set(event, JSON.stringify([text(item.title), text(item.summary), scope, criticality, event.temporal]))
       return event
     }).filter((event): event is EventCardInput => event !== null)
+    if (droppedEvents > 0 && candidates.length > 0) {
+      this.ctx.logger.warn(`stratagate-memory dropped ${droppedEvents} extracted event(s) with invalid source IDs while keeping ${candidates.length} valid event(s) for block ${context.target.id}`)
+    }
     // Only exact equivalent cards within this response; semantic repetition is
     // the model's job. Never consolidate across Blocks or widen provenance.
     const unique = new Map<string, EventCardInput>()
@@ -1079,6 +1120,7 @@ Use project scope for repository decisions, user scope for stable preferences/id
       `Project the supplied Events into the current Knowledge Graph, then call ${STRUCTURED_TOOLS.graphProjector.name} exactly once. Events are the sole source of truth; never use legacy Element data. Return only nodes and edges touched by the supplied Events; never echo unchanged historical graph records. Return at most 24 nodes and 32 edges. Use stable entity nodes for people, projects, organizations, tools, and places. Use aliases to merge spelling/case/separator variants. Give every returned node 1-6 concise semantic role tags such as benchmark, evaluation, memory-plugin, parser, or development-tool; tags describe the node's specific role and never replace its person/project/organization/tool/place type. Reuse stable tag wording when possible. For every node name, alias, and tag, include metadataProvenance with the exact supplied Event ids that support that individual value; never use an unrelated active Event as a substitute. The shapes are different: metadataProvenance.name is an Event ID string array, e.g. ["evt_x"], supporting node.name; it is never an array of objects. Only metadataProvenance.aliases and metadataProvenance.tags are arrays of { value, sourceEventIds: ["evt_x"] } objects for each alias/tag. Example for node.name="StrataGate": metadataProvenance={"name":["evt_x"],"aliases":[{"value":"strata_gate","sourceEventIds":["evt_x"]}],"tags":[{"value":"memory-plugin","sourceEventIds":["evt_x"]}]}. Put attributes in node facts and every relationship in a directed edge using fromRef/toRef—never encode a relationship as a fact string. Prefer concise canonical Chinese relation labels such as 使用、属于、创建、参与、贡献、依赖、位于、相关. Multiple targets for one relation may all be current at once. Only when supplied Events explicitly document a replacement or correction should an edge include supersedesEdgeIds copied from existingEdges.id; never supersede a same-relation edge merely because its target differs. Every node, fact, edge, and metadata provenance id must cite only supplied Event ids. Do not return text.`,
       compactGraphProjectionContext(context), undefined, undefined, context.assertActive,
     ))
+    const droppedNodeErrors: string[] = []
     const nodes = (Array.isArray(raw.nodes) ? raw.nodes : []).flatMap((candidate) => {
       const item = object(candidate)
       const sourceEventIds = strings(item.sourceEventIds).filter((id) => eventIds.has(id))
@@ -1101,7 +1143,8 @@ Use project scope for repository decisions, user scope for stable preferences/id
       })
       const metadataName = strings(rawMetadata.name).filter((id) => eventIds.has(id))
       if (metadataName.length === 0) {
-        throw new Error(`Graph projection validation failed: node "${text(item.ref)}" name "${text(item.name)}" lacks valid metadata provenance.`)
+        droppedNodeErrors.push(`Graph projection validation failed: node "${text(item.ref)}" name "${text(item.name)}" lacks valid metadata provenance.`)
+        return []
       }
       const metadataAliases = metadataEntries(rawMetadata.aliases)
       const metadataTags = metadataEntries(rawMetadata.tags)
@@ -1120,6 +1163,12 @@ Use project scope for repository decisions, user scope for stable preferences/id
         ...(typeof item.confidence === 'number' ? { confidence: item.confidence } : {}), sourceEventIds,
       }]
     }).slice(0, 24)
+    if (nodes.length === 0 && droppedNodeErrors.length > 0) {
+      throw new Error(droppedNodeErrors[0]!)
+    }
+    if (droppedNodeErrors.length > 0) {
+      this.ctx.logger.warn(`stratagate-memory dropped ${droppedNodeErrors.length} graph node(s) with missing canonical-name provenance while preserving ${nodes.length} valid node(s)`)
+    }
     const refs = new Set(nodes.map(({ ref }) => ref))
     const edges = (Array.isArray(raw.edges) ? raw.edges : []).flatMap((candidate) => {
       const item = object(candidate)
@@ -1205,14 +1254,23 @@ Use project scope for repository decisions, user scope for stable preferences/id
       `You maintain only the supplied StrataGate Persistent Profile. Call ${STRUCTURED_TOOLS.profileMaintenance.name} exactly once with all ${Object.keys(PROFILE_FIELDS).length} string fields. You may deduplicate, merge repeated meaning, shorten redundant wording, and improve organization. Preserve every unique fact, uncertainty, constraint, and instruction. Never infer or add facts, broaden meaning, or read Event, Graph, or conversation history. If two statements might conflict or cannot safely merge, retain both. Keep ${PROFILE_PROTECTED_SHORT_FIELDS.join(", ")} unchanged except necessary whitespace cleanup. defaultLocation is the reference when a task specifies no location and no currentCity is set; homeCity is the stable city of residence. They are independent, neither means temporary/current location, and travel must not overwrite either. currentCity is the current location, possibly temporary travel or business travel; it persists across sessions until the user updates or clears it. Never expire currentCity automatically, clear it because a trip seems temporary, or copy it into either stable field. preferredLanguage and reasoningLanguage are independent: never infer, copy, or merge either language field into the other. reasoningLanguage is only for user-visible reasoning/thinking text when supported, not hidden chain-of-thought. Character limits (Unicode code points): ${JSON.stringify(Object.fromEntries(Object.entries(PROFILE_FIELDS).map(([field, spec]) => [field, spec.maxLength])))}. Total maximum: ${totalMaxLength}. If safe compression is impossible, return the original value.`,
       { profile, fieldDefinitions: PROFILE_FIELDS },
     ))
-    if (Object.keys(raw).length !== Object.keys(PROFILE_FIELDS).length || Object.keys(raw).some((field) => !(field in PROFILE_FIELDS))) {
-      throw new Error('Profile maintenance returned unexpected fields')
+    const proposed = { ...profile }
+    const protectedSet = new Set<string>(PROFILE_PROTECTED_SHORT_FIELDS)
+    const protectedDrift: string[] = []
+    for (const field of Object.keys(PROFILE_FIELDS) as Array<keyof PersistentProfile>) {
+      const candidate = raw[field]
+      if (typeof candidate !== 'string') continue
+      if (protectedSet.has(field)) {
+        if (candidate.trim() !== profile[field].trim()) protectedDrift.push(field)
+        proposed[field] = profile[field]
+      } else {
+        proposed[field] = candidate
+      }
     }
-    const proposed = raw as PersistentProfile
+    if (protectedDrift.length > 0) {
+      this.ctx.logger.warn(`stratagate-memory preserved original protected profile field(s) during maintenance: ${protectedDrift.join(', ')}`)
+    }
     validateProfile(proposed, totalMaxLength)
-    for (const field of PROFILE_PROTECTED_SHORT_FIELDS) {
-      if (proposed[field].trim() !== profile[field].trim()) throw new Error(`Profile maintenance changed protected short field ${field}`)
-    }
     return proposed
   }
 
@@ -1495,7 +1553,28 @@ Use project scope for repository decisions, user scope for stable preferences/id
         }
         if (kind === 'graphProjector') parsed = normalizeGraphNameProvenance(parsed)
         if (isTopic) parsed = normalizeTopicProjectionRaw(parsed)
-        const violations = validateArgs(STRUCTURED_TOOLS[kind].parameters, parsed)
+        let violations = validateArgs(STRUCTURED_TOOLS[kind].parameters, parsed)
+        if (kind === 'graphProjector' && violations.length > 0 && attempt === JSON_RESPONSE_ATTEMPTS) {
+          // On the final attempt, isolate individual invalid graph nodes/edges rather
+          // than throwing away valid nodes from the rest of the batch.
+          const graphObj = object(parsed)
+          if (Array.isArray(graphObj.nodes)) {
+            const validNodes = graphObj.nodes.filter((candidate) => validateArgs({ item: GRAPH_NODE }, { item: candidate }).length === 0)
+            const rawEdges = Array.isArray(graphObj.edges) ? graphObj.edges : []
+            const validEdges = rawEdges.filter((candidate) => validateArgs({ item: GRAPH_EDGE }, { item: candidate }).length === 0)
+            const droppedNodes = graphObj.nodes.length - validNodes.length
+            const droppedEdges = rawEdges.length - validEdges.length
+            if (validNodes.length > 0 && (droppedNodes > 0 || droppedEdges > 0)) {
+              const filtered = { ...graphObj, nodes: validNodes, edges: validEdges }
+              const nextViolations = validateArgs(STRUCTURED_TOOLS[kind].parameters, filtered)
+              if (nextViolations.length === 0) {
+                this.ctx.logger.warn(`stratagate-memory dropped ${droppedNodes} schema-invalid graph node(s) and ${droppedEdges} edge(s) on final attempt while preserving ${validNodes.length} valid node(s)`)
+                parsed = filtered
+                violations = []
+              }
+            }
+          }
+        }
         if (violations.length > 0) {
           if (isTopic) {
             topicSchemaHint = sanitizeSchemaViolations(violations).join('; ')

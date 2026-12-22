@@ -556,18 +556,20 @@ describe('DeepSeek Harness model JSON retries', () => {
     expect(request.system).toContain('never infer, copy, or merge either language field into the other')
     expect(JSON.parse(request.messages[0]!.content[0]!.text)).toEqual({ profile: input, fieldDefinitions: expect.any(Object) })
     expect(bridge.takeSuccessfulResponses()).toEqual([])
-    const invalid = modelBridge([{ tool: { ...input, userPreferredName: 'invented' } }, { tool: { ...input, userPreferredName: 'invented' } }])
-    await expect(invalid.bridge.run(invalid.session, () => invalid.bridge.maintainProfile(input))).rejects.toThrow(/protected short field/)
-    const copied = modelBridge([{ tool: { ...input, reasoningLanguage: '中文' } }, { tool: { ...input, reasoningLanguage: '中文' } }])
-    await expect(copied.bridge.run(copied.session, () => copied.bridge.maintainProfile(input))).rejects.toThrow(/protected short field reasoningLanguage/)
-    const inferred = modelBridge([{ tool: { ...input, preferredLanguage: 'English' } }, { tool: { ...input, preferredLanguage: 'English' } }])
-    await expect(inferred.bridge.run(inferred.session, () => inferred.bridge.maintainProfile(input))).rejects.toThrow(/protected short field preferredLanguage/)
+    // Protected short fields are deterministically preserved in code so a stray
+    // model edit to a short field does not discard valid compression of long fields.
+    const invalid = modelBridge([{ tool: { ...input, userPreferredName: 'invented', responsePreferences: '简洁。' } }])
+    expect(await invalid.bridge.run(invalid.session, () => invalid.bridge.maintainProfile(input))).toEqual({ ...input, responsePreferences: '简洁。' })
+    const copied = modelBridge([{ tool: { ...input, reasoningLanguage: '中文', responsePreferences: '简洁。' } }])
+    expect(await copied.bridge.run(copied.session, () => copied.bridge.maintainProfile(input))).toEqual({ ...input, responsePreferences: '简洁。' })
+    const inferred = modelBridge([{ tool: { ...input, preferredLanguage: 'English', responsePreferences: '简洁。' } }])
+    expect(await inferred.bridge.run(inferred.session, () => inferred.bridge.maintainProfile(input))).toEqual({ ...input, responsePreferences: '简洁。' })
     for (const field of ['defaultLocation', 'homeCity', 'currentCity'] as const) {
-      const moved = modelBridge([{ tool: { ...input, [field]: '旅行地点' } }, { tool: { ...input, [field]: '旅行地点' } }])
-      await expect(moved.bridge.run(moved.session, () => moved.bridge.maintainProfile(input))).rejects.toThrow(new RegExp(`protected short field ${field}`))
+      const moved = modelBridge([{ tool: { ...input, [field]: '旅行地点', responsePreferences: '简洁。' } }])
+      expect(await moved.bridge.run(moved.session, () => moved.bridge.maintainProfile(input))).toEqual({ ...input, responsePreferences: '简洁。' })
     }
-    const expired = modelBridge([{ tool: { ...input, currentCity: '' } }, { tool: { ...input, currentCity: '' } }])
-    await expect(expired.bridge.run(expired.session, () => expired.bridge.maintainProfile(input))).rejects.toThrow(/protected short field currentCity/)
+    const expired = modelBridge([{ tool: { ...input, currentCity: '', responsePreferences: '简洁。' } }])
+    expect(await expired.bridge.run(expired.session, () => expired.bridge.maintainProfile(input))).toEqual({ ...input, responsePreferences: '简洁。' })
   })
 
   it('reserves enough output for a full Chinese Profile and retries a truncated response', async () => {
@@ -2119,5 +2121,112 @@ describe('structured memory operation accounting', () => {
     const sentText = calls.mock.calls[0]![0].messages[0].content[0].text as string
     expect(sentText).toContain('…[omitted]…')
     expect(calls.mock.calls[0]![0].maxTokens).toBe(4_096)
+  })
+
+  it('de-baits graph projector input and isolates invalid graph nodes while preserving valid ones', async () => {
+    const validEvent = {
+      id: 'evt_batch_1', formedTurn: 1, title: '部署方式', summary: '使用 PostgreSQL', tags: ['db'],
+      quotes: [], sourceBlockId: 'blk_1', sourceMessageIds: ['m1'], status: 'active' as const,
+      supersededBy: null, scope: 'project' as const, criticality: 'routine' as const,
+      temporal: {}, weight: { mentionCount: 1, lastAdoptedTurn: 0, lastRetrievedAt: null, pinned: false, floorWeight: 0, forcedCap: null },
+      createdAt: '2026-12-21T00:00:00.000Z', updatedAt: '2026-12-21T00:00:00.000Z',
+    }
+    const existingNode = {
+      id: 'node_old_1', name: 'OldService', type: 'project' as const, aliases: ['old'], tags: ['service'],
+      currentState: 'running', status: 'active' as const, confidence: 0.9,
+      metadataProvenance: { name: ['evt_ancient_out_of_batch'], tags: [{ value: 'service', sourceEventIds: ['evt_ancient_out_of_batch'] }] },
+      sourceEventIds: ['evt_ancient_out_of_batch'],
+      facts: [{ id: 'f1', key: 'db', value: 'mysql', status: 'active' as const, confidence: 0.9, sourceEventIds: ['evt_ancient_out_of_batch'], createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-01T00:00:00.000Z' }],
+      createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-01T00:00:00.000Z',
+    }
+    const existingEdge = {
+      id: 'edge_old_1', fromNodeId: 'node_old_1', toNodeId: 'node_old_2', relation: 'uses',
+      status: 'active' as const, confidence: 0.9, sourceEventIds: ['evt_ancient_out_of_batch'],
+      createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-01T00:00:00.000Z',
+    }
+    const mixedGraphReply = {
+      tool: {
+        reason: 'mixed batch',
+        nodes: [
+          {
+            ref: 'pg', name: 'PostgreSQL', type: 'tool', tags: ['db'],
+            metadataProvenance: { name: ['evt_batch_1'] },
+            sourceEventIds: ['evt_batch_1'],
+          },
+          {
+            ref: 'bad', name: 'MissingNameProv', type: 'tool', tags: [],
+            metadataProvenance: {},
+            sourceEventIds: ['evt_batch_1'],
+          },
+        ],
+        edges: [],
+      },
+    }
+    const { bridge, session, calls } = modelBridge([mixedGraphReply, mixedGraphReply])
+    const projected = await bridge.run(session, () => bridge.graphProjector({
+      jobId: 'job_test_1',
+      projectorVersion: 1,
+      events: [validEvent],
+      existingNodes: [existingNode],
+      existingEdges: [existingEdge],
+    }))
+    // Historical out-of-batch Event IDs must not appear in existingNodes/existingEdges input.
+    const sent = calls.mock.calls[0]![0].messages[0].content[0].text as string
+    expect(sent).not.toContain('evt_ancient_out_of_batch')
+    // Valid node survives while the single invalid node is isolated out on final attempt.
+    expect(projected.nodes.map((node) => node.name)).toEqual(['PostgreSQL'])
+  })
+
+  it('provides short message handles M1/M2 to extractor and isolates invalid events while keeping valid ones', async () => {
+    const longId1 = 'dsh:message:session-very-long-uuid-1234567890:seq:101'
+    const longId2 = 'dsh:message:session-very-long-uuid-1234567890:seq:102'
+    const { bridge, session, calls } = modelBridge([{
+      tool: {
+        shouldExtract: true,
+        reason: 'durable database decision',
+        events: [
+          {
+            title: '数据库选型',
+            summary: '决定采用 SQLite WAL 模式',
+            tags: ['sqlite'],
+            scope: 'project',
+            sourceMessageIds: ['M1', 'M2'],
+          },
+          {
+            title: '幻觉消息来源事件',
+            summary: '引用不存在的消息',
+            tags: ['bad'],
+            scope: 'project',
+            sourceMessageIds: ['M999'],
+          },
+        ],
+      },
+    }])
+    const result = await bridge.run(session, () => bridge.extractor({
+      previous: null,
+      target: {
+        id: 'blk_short_handle',
+        sequence: 1,
+        turnRange: [1, 1],
+        l0Title: '数据库选型',
+        l0Tags: ['sqlite'],
+        l1Summary: '讨论 SQLite WAL',
+        l2Keypoints: ['SQLite WAL'],
+        l5Raw: [
+          { id: longId1, role: 'user', content: '我们决定用 SQLite WAL', createdAt: '2026-12-21T00:00:00.000Z' },
+          { id: longId2, role: 'assistant', content: '好的，已确认使用 WAL 模式。', createdAt: '2026-12-21T00:00:01.000Z' },
+        ],
+        createdAt: '2026-12-21T00:00:01.000Z',
+        shouldExtract: true,
+        processingStatus: 'ready',
+      } as any,
+      next: null,
+      timeline: [],
+    }))
+    const sent = JSON.parse(calls.mock.calls[0]![0].messages[0].content[0].text as string)
+    expect(sent.target.messages.map((m: any) => m.ref)).toEqual(['M1', 'M2'])
+    expect(result.events).toHaveLength(1)
+    expect(result.events[0]!.title).toBe('数据库选型')
+    expect(result.events[0]!.sourceMessageIds).toEqual([longId1, longId2])
   })
 })

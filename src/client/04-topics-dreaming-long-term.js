@@ -253,7 +253,7 @@
         }
       }
       return h('div', { className: 'sg-topic-retry' },
-        h('button', { type: 'button', className: 'sg-topic-status-details', disabled: current.busy || !revision, onClick: retry }, current.busy ? '正在提交…' : '重新整理这 ' + Number(failure.eventCount || 0) + ' 条'),
+        h('button', { type: 'button', className: 'sg-topic-status-details', disabled: current.busy || !revision, onClick: retry }, current.busy ? '正在提交…' : '重新归类这 ' + Number(failure.eventCount || 0) + ' 条'),
         current.error ? h('p', { role: 'alert' }, current.error) : null)
     }
 
@@ -270,8 +270,8 @@
       // Only a run in flight deserves a standing notice. Unclassified memory
       // now lives at the end of the directory as an actionable section.
       if (!working || bootstrap?.total === 0) return null
-      return h('aside', { className: 'sg-topic-bootstrap', 'aria-label': '历史记忆整理状态' },
-        h('p', { className: 'sg-muted' }, '历史记忆整理中' + (counted ? ' · 已处理 ' + completed + ' / ' + total + ' 条事件' : '')))
+      return h('aside', { className: 'sg-topic-bootstrap', 'aria-label': '主题目录构建状态' },
+        h('p', { className: 'sg-muted' }, '正在构建历史主题目录' + (counted ? ' · 已处理 ' + completed + ' / ' + total + ' 条事件' : '')))
     }
 
     const DREAMING_STYLES = `.sg-dreaming{margin:0 0 20px;padding:14px 16px;border:1px solid var(--sg-border);border-radius:12px;background:var(--sg-surface)}.sg-dreaming-row{display:flex;align-items:center;gap:14px;flex-wrap:wrap}.sg-dreaming-animation{position:relative;width:48px;height:48px;flex:0 0 48px;color:var(--sg-accent)}.sg-dreaming-moon{display:block;font-size:43px;line-height:48px;animation:sg-dream-breathe 4s ease-in-out infinite}.sg-dreaming-star{position:absolute;right:0;top:1px;font-size:12px;animation:sg-dream-twinkle 3s ease-in-out infinite}.sg-dreaming-sleep{position:absolute;right:4px;bottom:1px;font-size:13px;animation:sg-dream-float 3s ease-in-out infinite}.sg-dreaming.resting .sg-dreaming-animation span{animation-play-state:paused}.sg-dreaming-copy{display:grid;gap:5px;flex:1;min-width:150px}.sg-dreaming-copy strong{font-size:14px;color:var(--sg-text)}.sg-dreaming-copy>span,.sg-dreaming p{font-size:12px;color:var(--sg-muted);line-height:1.6}.sg-dreaming-actions{display:flex;gap:8px;flex-wrap:wrap}.sg-dreaming button{padding:7px 12px;border:1px solid var(--sg-border);border-radius:7px;background:var(--sg-page);color:var(--sg-text);cursor:pointer}.sg-dreaming button:hover{border-color:var(--sg-accent)}.sg-dreaming button:disabled{opacity:.5;cursor:default}.sg-dreaming .sg-dreaming-stop{color:var(--sg-danger)}.sg-dreaming-state-pill{display:inline-flex;align-items:center;gap:5px;padding:2px 9px;border-radius:999px;font-size:11.5px;font-weight:600;width:fit-content}.sg-dreaming-state-pill.running{background:color-mix(in srgb,var(--sg-accent) 13%,transparent);color:var(--sg-accent)}.sg-dreaming-state-pill.paused{background:color-mix(in srgb,var(--sg-sand) 16%,transparent);color:var(--sg-sand)}.sg-dreaming-state-pill.done{background:color-mix(in srgb,var(--sg-good) 14%,transparent);color:var(--sg-good)}.sg-dreaming-state-dot{width:6px;height:6px;border-radius:50%;background:currentColor}.sg-dreaming-nums{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:10px;font:600 12px var(--sg-mono)}.sg-dreaming-num{display:inline-flex;align-items:center;gap:5px;padding:3px 9px;border-radius:7px;border:1px solid var(--sg-hair);background:var(--sg-page);color:var(--sg-text)}.sg-dreaming-num.edit .sg-dreaming-ico{color:var(--sg-water)}.sg-dreaming-num.del .sg-dreaming-ico{color:var(--sg-danger)}.sg-dreaming-num.exp .sg-dreaming-ico{color:var(--sg-sand)}.sg-dreaming-num small{font-family:var(--sg-sans);font-size:11.5px;font-weight:500;color:var(--sg-muted)}.sg-dlg .sg-dreaming-nums{margin:4px 0 10px}.sg-letter-overlay{position:fixed;inset:0;z-index:2147483040;display:grid;place-items:center;padding:24px 18px;overflow-y:auto;background:color-mix(in srgb,var(--sg-page) 58%,transparent);backdrop-filter:blur(11px);-webkit-backdrop-filter:blur(11px);animation:sg-r6-pop .2s both}.sg-letter-envelope{--letter-line:32px;--sg-hand:"KaiTi","STKaiti","DFKai-SB","BiauKai","Lucida Handwriting",cursive,serif;--sg-sign:"STXingkai","FZShuTi","KaiTi","Lucida Handwriting",cursive,serif;--sg-letter-paper:color-mix(in srgb,var(--sg-sand) 6%,var(--sg-page));--sg-letter-ink:color-mix(in srgb,var(--sg-text) 92%,var(--sg-sand));position:relative;width:min(580px,100%);padding:26px 28px 22px;border:1px solid color-mix(in srgb,var(--sg-sand) 28%,var(--sg-border));border-radius:14px;background:var(--sg-letter-paper);color:var(--sg-letter-ink);box-shadow:0 24px 60px rgba(0,0,0,.18),0 4px 14px rgba(0,0,0,.06)}.sg-wax-seal{position:absolute;top:18px;right:22px;width:44px;height:44px;border-radius:50%;display:grid;place-items:center;background:color-mix(in srgb,var(--sg-sand) 14%,var(--sg-page));border:1.5px dashed color-mix(in srgb,var(--sg-sand) 55%,transparent);color:var(--sg-sand);transform:rotate(-8deg)}.sg-letter-header{padding-right:58px;margin-bottom:10px}.sg-letter-heading{margin:0;font:400 22px/1.3 var(--sg-sign);color:var(--sg-letter-ink);letter-spacing:.03em}.sg-letter-meta{display:inline-flex;align-items:center;gap:6px;margin-top:6px;margin-right:6px;padding:2px 8px;border-radius:6px;background:color-mix(in srgb,var(--sg-sand) 15%,transparent);color:var(--sg-sand);font:600 11px var(--sg-sans)}.sg-letter-meta.profile{background:color-mix(in srgb,var(--sg-accent) 13%,transparent);color:var(--sg-accent)}.sg-letter-body{background-image:linear-gradient(to bottom,transparent 0,transparent calc(var(--letter-line) - 6px),color-mix(in srgb,var(--sg-sand) 18%,transparent) calc(var(--letter-line) - 6px),color-mix(in srgb,var(--sg-sand) 18%,transparent) calc(var(--letter-line) - 5px),transparent calc(var(--letter-line) - 5px),transparent var(--letter-line));background-size:100% var(--letter-line);background-repeat:repeat-y}.sg-hand-prose{margin:0;font-family:var(--sg-hand);font-size:16.5px;line-height:var(--letter-line);color:var(--sg-letter-ink);letter-spacing:.015em}.sg-hand-prose p{margin:0}.sg-hand-prose p+p{text-indent:2em}.sg-letter-sign-row{display:flex;align-items:baseline;justify-content:flex-end;height:var(--letter-line);line-height:var(--letter-line);margin-top:var(--letter-line);font-family:var(--sg-sign);font-size:20px;color:var(--sg-letter-ink)}.sg-letter-footer{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-top:16px;padding-top:12px;border-top:1px dashed var(--sg-border)}.sg-letter-chips{display:flex;align-items:center;gap:6px;flex-wrap:wrap}.sg-ps-chip{display:inline-flex;align-items:center;gap:4px;padding:3px 8px;border:1px solid var(--sg-border);border-radius:6px;background:var(--sg-page);color:var(--sg-text);font-size:11.5px;cursor:pointer}.sg-ps-chip:hover:not(:disabled){border-color:var(--sg-accent)}.sg-ps-chip:disabled{opacity:.7;cursor:default}.sg-ps-chip.del{color:var(--sg-muted);text-decoration:line-through;cursor:default}.sg-ps-tag{font-weight:700}.sg-ps-tag.edit{color:var(--sg-water)}.sg-ps-tag.del{color:var(--sg-danger)}.sg-ps-tag.exp{color:var(--sg-sand)}.sg-ps-tag.daily{color:var(--sg-good)}.sg-letter-acts{display:inline-flex;align-items:center;gap:6px;margin-left:auto}.sg-letter-acts .sg-btn{height:30px;padding:0 13px;border:1px solid var(--sg-border);border-radius:7px;background:var(--sg-page);color:var(--sg-text);font-size:12px;font-weight:550;cursor:pointer;white-space:nowrap}.sg-letter-acts .sg-btn.primary{border-color:var(--sg-text);background:var(--sg-text);color:var(--sg-page)}.sg-letter-acts .sg-btn.ghost{border-color:transparent;background:transparent;color:var(--sg-muted)}@media(max-width:600px){.sg-letter-envelope{--letter-line:28px;padding:20px 18px 18px}.sg-hand-prose{font-size:15px}.sg-letter-sign-row{font-size:18px}}@keyframes sg-dream-breathe{50%{opacity:.6;transform:translateY(-2px)}}@keyframes sg-dream-twinkle{50%{opacity:.25;transform:scale(.7)}}@keyframes sg-dream-float{50%{opacity:.4;transform:translate(2px,-5px)}}@media(prefers-reduced-motion:reduce){.sg-dreaming-animation span{animation:none!important}}`
@@ -342,7 +342,7 @@
     function DreamingPhaseBar({ phase }) {
       const activeIndex = DREAMING_PHASES.findIndex(step => step.key === phase)
       if (activeIndex < 0) return null
-      return h('div', { className: 'sg-dreaming-phases', role: 'list', 'aria-label': '整理阶段', 'data-testid': 'stratagate-dreaming-phases' },
+      return h('div', { className: 'sg-dreaming-phases', role: 'list', 'aria-label': 'Dreaming 阶段', 'data-testid': 'stratagate-dreaming-phases' },
         DREAMING_PHASES.map((step, index) => {
           const state = index < activeIndex ? 'done' : index === activeIndex ? 'active' : 'pending'
           return h('div', { key: step.key, role: 'listitem', className: 'sg-dreaming-phase ' + state, 'aria-current': state === 'active' ? 'step' : undefined },
@@ -388,7 +388,7 @@
               const runBusy = busyKey === group.runId
               return h('section', { key: group.runId, className: 'sg-dreaming-run-card', 'data-testid': 'dreaming-snapshot-run' },
                 h('div', { className: 'sg-dreaming-run-head' },
-                  h('span', { className: 'sg-dreaming-run-time' }, (formatTime(group.createdAt) || '近期整理') + ' · 共 ' + group.totalCount + ' 项事件改动'),
+                  h('span', { className: 'sg-dreaming-run-time' }, (formatTime(group.createdAt) || '近期 Dreaming') + ' · 共 ' + group.totalCount + ' 项事件改动'),
                   group.revertibleCount > 0
                     ? h('button', { type: 'button', className: 'sg-dreaming-revert-btn', 'data-testid': 'dreaming-revert-run', disabled: Boolean(busyKey), onClick: () => revert(group.runId) },
                       runBusy ? '正在撤销…' : '撤销整轮事件改动')
@@ -456,7 +456,7 @@
       const deleted = runs.reduce((sum, run) => sum + run.deletedEvents, 0)
       const experiences = runs.reduce((sum, run) => sum + run.experiences, 0)
       const groups = [
-        ['event-edit', '修改的事件', edited], ['event-delete', '删除的事件', deleted], ['experience', '整理出的经验', experiences],
+        ['event-edit', '修改的事件', edited], ['event-delete', '删除的事件', deleted], ['experience', '提炼出的经验', experiences],
       ]
       const counts = `修改 ${edited} 个事件 · 删除 ${deleted} 个事件 · 提取 ${experiences} 条经验`
       const revertibleRunIds = [...new Set(items.filter(item => item.canRevert && item.runId).map(item => item.runId))]
@@ -548,7 +548,7 @@
       React.useEffect(() => {
         if (initialRun && (!run || initialRun.updatedAt > run.updatedAt)) {
           if (initialRun.status === 'completed' && previousStatus.current && previousStatus.current !== 'completed') {
-            setToast(initialRun.scope === 'memory' ? '本轮记忆整理完成' : '目录已整理好')
+            setToast('本轮 Dreaming 已完成')
             previousStatus.current = 'completed'
           }
           setRun(initialRun)
@@ -564,7 +564,7 @@
         const next = value?.run || null
         const changed = previousRunId.current !== next?.id || previousStatus.current !== next?.status
         if (next && changed && (settings || ['completed', 'paused', 'terminated'].includes(next.status))) void onDirectoryChanged?.()
-        if (announce && next?.status === 'completed' && changed) setToast(next.scope === 'memory' ? '本轮记忆整理完成' : '目录已整理好')
+        if (announce && next?.status === 'completed' && changed) setToast('本轮 Dreaming 已完成')
         previousRunId.current = next?.id
         previousStatus.current = next?.status
         setLetterDates(Array.isArray(value?.letterDates) ? value.letterDates : [])
@@ -645,7 +645,7 @@
           else await onOpenDreamingSession(response.sessionId)
         } catch (reason) {
           const message = reason?.message || '无法打开会话，请稍后重试。'
-          setError(/sessions\.retain:\s*unknown session\b/i.test(message) ? '该次整理的宿主会话记录已不在当前宿主列表中，已保存的记忆改动仍保留；可查看「改动记录」或开启新一轮整理。' : message)
+          setError(/sessions\.retain:\s*unknown session\b/i.test(message) ? '该次 Dreaming 的宿主会话记录已不在当前宿主列表中，已保存的记忆改动仍保留；可查看「改动记录」或开启新一轮 Dreaming。' : message)
         }
         finally { setBusy(false) }
       }
@@ -699,7 +699,7 @@
         void savePrefs('budget', { dailyTokenBudget: tokens }, tokens === 0 ? '已关闭每日 Token 上限' : '每日上限已保存为 ' + Math.round(tokens / 10_000) + ' 万 Token')
       }
       const sessionArchived = Boolean(run?.sessionArchived) || run?.pauseReason === 'archived'
-      const archivedReason = '整理会话已归档，请先在侧栏取消归档再继续，或终止本轮。'
+      const archivedReason = 'Dreaming 会话已归档，请先在侧栏取消归档再继续，或终止本轮。'
       const effectiveReason = paused && sessionArchived
         ? (run?.reason && /归档/.test(run.reason) ? run.reason : archivedReason)
         : run?.reason
@@ -713,43 +713,43 @@
         if (usage.cacheReadTokens > 0) usageNotes.push('缓存命中 ' + formatWan(usage.cacheReadTokens) + '已按 ' + usage.cacheReadWeight + ' 倍折算')
         if (usage.estimatedTokens > 0) usageNotes.push('含估算用量约 ' + formatWan(usage.estimatedTokens))
         const workspaceAutoDesc = !workspaceAvailable
-          ? (workspaceUnavailableReason || '当前工作区暂不支持自动整理。')
+          ? (workspaceUnavailableReason || '当前工作区暂不支持自动 Dreaming。')
           : !prefs.autoEnabled
-            ? '全局自动整理已关闭，需先开启上方全局开关。'
+            ? '全局自动 Dreaming 已关闭，需先开启上方全局开关。'
             : workspaceUnavailableReason
-              ? '本地项目目录暂不可用，自动整理将仅基于记忆库内容运行（不读取本地代码）。'
+              ? '本地项目目录暂不可用，自动 Dreaming 将仅基于记忆库内容运行（不读取本地代码）。'
               : '关闭后仅跳过当前工作区，不影响其他项目。'
         return h('div', { className: 'sg-dreaming-prefs', 'data-testid': 'stratagate-dreaming-settings' },
           h('div', { className: 'sg-dreaming-pref-row' },
             h('div', { className: 'sg-dreaming-pref-copy' },
-              h('span', { className: 'sg-dreaming-pref-label' }, '自动整理（全局）'),
-              h('span', { className: 'sg-dreaming-pref-desc' }, '关闭后所有工作区都不再自动整理，仍可随时手动点「立即整理」。')),
+              h('span', { className: 'sg-dreaming-pref-label' }, '自动 Dreaming（全局）'),
+              h('span', { className: 'sg-dreaming-pref-desc' }, '关闭后所有工作区都不再自动运行 Dreaming，仍可随时手动点「启动 Dreaming」。')),
             h('button', {
               type: 'button',
               className: 'sg-setting-switch',
               role: 'switch',
-              'aria-label': '自动整理（全局）',
+              'aria-label': '自动 Dreaming（全局）',
               'aria-checked': prefs.autoEnabled,
               disabled: !statusReady || Boolean(prefBusy),
-              onClick: () => void savePrefs('auto', { autoEnabled: !prefs.autoEnabled }, !prefs.autoEnabled ? '已开启全局自动整理' : '已关闭全局自动整理'),
+              onClick: () => void savePrefs('auto', { autoEnabled: !prefs.autoEnabled }, !prefs.autoEnabled ? '已开启全局自动 Dreaming' : '已关闭全局自动 Dreaming'),
             })),
           h('div', { className: 'sg-dreaming-pref-row' },
             h('div', { className: 'sg-dreaming-pref-copy' },
-              h('span', { className: 'sg-dreaming-pref-label' }, '本工作区自动整理'),
+              h('span', { className: 'sg-dreaming-pref-label' }, '本工作区自动 Dreaming'),
               h('span', { className: 'sg-dreaming-pref-desc' }, workspaceAutoDesc)),
             h('button', {
               type: 'button',
               className: 'sg-setting-switch',
               role: 'switch',
-              'aria-label': '本工作区自动整理',
+              'aria-label': '本工作区自动 Dreaming',
               'aria-checked': prefs.workspaceAutoEnabled,
               disabled: !statusReady || Boolean(prefBusy),
-              onClick: () => void savePrefs('workspaceAuto', { workspaceAutoEnabled: !prefs.workspaceAutoEnabled }, !prefs.workspaceAutoEnabled ? '已开启本工作区自动整理' : '已关闭本工作区自动整理'),
+              onClick: () => void savePrefs('workspaceAuto', { workspaceAutoEnabled: !prefs.workspaceAutoEnabled }, !prefs.workspaceAutoEnabled ? '已开启本工作区自动 Dreaming' : '已关闭本工作区自动 Dreaming'),
             })),
           h('div', { className: 'sg-dreaming-pref-row' },
             h('div', { className: 'sg-dreaming-pref-copy' },
               h('span', { className: 'sg-dreaming-pref-label' }, '每日自动来信'),
-              h('span', { className: 'sg-dreaming-pref-desc' }, '每天首次自动整理后写一封，手动整理结果在会话内汇报。')),
+              h('span', { className: 'sg-dreaming-pref-desc' }, '每天首次自动 Dreaming 后写一封，手动 Dreaming 结果在会话内汇报。')),
             h('button', {
               type: 'button',
               className: 'sg-setting-switch',
@@ -797,14 +797,14 @@
                 : null),
           prefStatus.text ? h('p', { className: 'sg-dreaming-pref-status ' + prefStatus.kind, role: prefStatus.kind === 'failed' ? 'alert' : 'status', 'aria-live': 'polite' }, prefStatus.text) : null)
       }
-      const renderChangesNums = (compact = false) => h('div', { className: 'sg-dreaming-nums', 'aria-label': '本次整理改动' },
+      const renderChangesNums = (compact = false) => h('div', { className: 'sg-dreaming-nums', 'aria-label': '本次 Dreaming 改动' },
         h('span', { className: 'sg-dreaming-num edit', title: '修改 Event' }, h('span', { className: 'sg-dreaming-ico', 'aria-hidden': 'true' }, '✎'), h('b', null, changes.editedEvents), compact ? null : h('small', null, '修改 Event')),
         h('span', { className: 'sg-dreaming-num del', title: '删除 Event' }, h('span', { className: 'sg-dreaming-ico', 'aria-hidden': 'true' }, '✕'), h('b', null, changes.deletedEvents), compact ? null : h('small', null, '删除 Event')),
         h('span', { className: 'sg-dreaming-num exp', title: '提取经验' }, h('span', { className: 'sg-dreaming-ico', 'aria-hidden': 'true' }, '✦'), h('b', null, changes.experiences), compact ? null : h('small', null, '提取经验')))
-      const renderSettings = (content, action = null) => h('section', { className: 'sg-settings-panel sg-dreaming-setting', 'aria-label': 'Dreaming 记忆整理' },
+      const renderSettings = (content, action = null) => h('section', { className: 'sg-settings-panel sg-dreaming-setting', 'aria-label': 'Dreaming' },
         h('div', { className: 'sg-dreaming-setting-head' },
           h('span', { className: 'sg-dreaming-setting-icon', 'aria-hidden': 'true' }, '☾'),
-          h('h3', { className: 'sg-dreaming-setting-title' }, 'Dreaming 记忆整理'), action),
+          h('h3', { className: 'sg-dreaming-setting-title' }, 'Dreaming'), action),
         content,
         renderPrefsSection())
       const feedback = error ? h('p', { className: 'sg-dreaming-failure', role: 'alert' }, error,
@@ -813,15 +813,15 @@
       const styles = h('style', null, DREAMING_STYLES)
       const showStopDialog = (event) => { stopTrigger.current = event.currentTarget; setConfirmStop(true) }
       const stopConfirmation = confirmStop ? h('div', { className: 'sg-import-overlay', role: 'presentation' }, h('section', { ref: stopDialog, className: 'sg-dlg', role: 'alertdialog', 'aria-modal': 'true', 'aria-labelledby': 'sg-stop-title', 'aria-describedby': 'sg-stop-copy' },
-        h('h3', { id: 'sg-stop-title' }, '终止这次整理？'),
+        h('h3', { id: 'sg-stop-title' }, '终止本轮 Dreaming？'),
         renderChangesNums(true),
-        h('p', { id: 'sg-stop-copy' }, '已修改的事件与经验会保留；未整理部分下次继续。'),
-        h('div', { className: 'sg-dlg-acts' }, h('button', { type: 'button', className: 'sg-btn ghost', disabled: busy, onClick: () => setConfirmStop(false) }, '继续整理'), h('button', { type: 'button', className: 'sg-btn danger', disabled: busy, onClick: async () => { await control('terminate'); setConfirmStop(false) } }, '终止')))) : null
+        h('p', { id: 'sg-stop-copy' }, '已修改的事件与经验会保留；未处理部分下次继续。'),
+        h('div', { className: 'sg-dlg-acts' }, h('button', { type: 'button', className: 'sg-btn ghost', disabled: busy, onClick: () => setConfirmStop(false) }, '继续 Dreaming'), h('button', { type: 'button', className: 'sg-btn danger', disabled: busy, onClick: async () => { await control('terminate'); setConfirmStop(false) } }, '终止')))) : null
       if (!settings) {
         const quiet = (name, label, onClick, options = {}) => h('button', { type: 'button', className: 'sg-dreaming-quiet' + (options.iconOnly ? ' sg-dreaming-icon' : options.read ? ' sg-dreaming-read' : ''),
           disabled: Boolean(busy && !options.read) || options.disabled, onClick, 'aria-label': label, title: options.title || (options.iconOnly ? label : undefined) },
         h(DreamingMark, { name }), options.iconOnly ? null : label)
-        const state = running ? (phaseShort ? '正在整理 · ' + phaseShort : '正在整理') : pausing ? '正在暂停' : sessionArchived ? '会话已归档' : '已暂停'
+        const state = running ? (phaseShort ? 'Dreaming · ' + phaseShort : 'Dreaming 运行中') : pausing ? '正在暂停' : sessionArchived ? '会话已归档' : 'Dreaming 已暂停'
         const letterButton = letterDates.length ? quiet('mail', '读来信', () => setLetterDate(letterDates[0]), { read: true }) : null
         const changesButton = hasSnapshots ? quiet('undo', changesLabel, () => setChangesOpen(true), { read: true }) : null
         const inlineSecondary = !outstanding ? (letterButton || changesButton) : null
@@ -835,29 +835,33 @@
                 outstanding ? h(React.Fragment, null,
                   quiet('moon', state, openSession, { disabled: !run.sessionId || !onOpenDreamingSession }),
                   h('span', { className: 'sg-ov-dreaming-btns' },
-                    running ? quiet('pause', '暂停整理', () => control('pause'), { iconOnly: true }) : null,
-                    paused && !run.replanRequired ? quiet('resume', '继续整理', () => control('resume'), {
+                    running ? quiet('pause', '暂停 Dreaming', () => control('pause'), { iconOnly: true }) : null,
+                    paused && !run.replanRequired ? quiet('resume', '继续 Dreaming', () => control('resume'), {
                       iconOnly: true,
                       disabled: sessionArchived || !workspaceAvailable,
-                      title: sessionArchived ? '会话已归档，请先在侧栏取消归档' : !workspaceAvailable ? '工作区目录不存在' : '继续整理',
+                      title: sessionArchived ? '会话已归档，请先在侧栏取消归档' : !workspaceAvailable ? '工作区目录不存在' : '继续 Dreaming',
                     }) : null,
-                    quiet('stop', '终止整理', showStopDialog, { iconOnly: true })))
-                  : quiet('moon', busy === 'start' ? '正在启动…' : '整理记忆', () => control('start'), {
+                    quiet('stop', '终止 Dreaming', showStopDialog, { iconOnly: true })))
+                  : quiet('moon', busy === 'start' ? '正在启动…' : '启动 Dreaming', () => control('start'), {
                     disabled: !available || !statusReady || !workspaceAvailable,
                     title: !workspaceAvailable ? (workspaceUnavailableReason || '工作区目录不存在') : undefined,
                   })),
               inlineSecondary),
             stackedLinks.length ? h('div', { className: 'sg-ov-dreaming-links' }, ...stackedLinks) : null,
-            run?.replanRequired ? h('p', { className: 'sg-dreaming-failure' }, '请终止这次整理后重新开始。') : null,
+            run?.replanRequired ? h('p', { className: 'sg-dreaming-failure' }, '请终止本轮 Dreaming 后重新开始。') : null,
             paused && sessionArchived ? h('p', { className: 'sg-dreaming-failure' }, effectiveReason) : null,
-            !workspaceAvailable ? h('p', { className: 'sg-dreaming-failure' }, workspaceUnavailableReason || '工作区目录不存在，无法整理。请先重新打开对应目录。') : null,
+            !workspaceAvailable ? h('p', { className: 'sg-dreaming-failure' }, workspaceUnavailableReason || '工作区目录不存在，无法运行 Dreaming。请先重新打开对应目录。') : null,
             toastMessage, feedback),
           letterDate ? h(DreamingLetterModal, { namespace, dates: letterDates, date: letterDate, onDate: setLetterDate, onClose: () => setLetterDate(''), onDirectoryChanged }) : null,
           changesModal,
           stopConfirmation)
       }
       if (!outstanding) return renderSettings(h(React.Fragment, null, styles,
-        !workspaceAvailable || workspaceUnavailableReason ? h('p', { className: 'sg-dreaming-workspace-warn', role: 'status' }, workspaceUnavailableReason || '工作区目录不存在，无法整理。请先重新打开对应目录。') : null,
+        !workspaceAvailable
+          ? h('p', { className: 'sg-dreaming-workspace-warn', role: 'status' }, workspaceUnavailableReason || '工作区目录不存在，无法运行 Dreaming。请先重新打开对应目录。')
+          : workspaceUnavailableReason
+            ? h('p', { className: 'sg-dreaming-reason', role: 'status' }, workspaceUnavailableReason)
+            : null,
         run?.sessionId || hasSnapshots ? h('div', { className: 'sg-dreaming-done-actions' },
           run?.sessionId ? h('button', { type: 'button', className: 'sg-dreaming-open-letter', disabled: Boolean(busy), onClick: openSession }, '上次记录') : null,
           hasSnapshots ? h('button', { type: 'button', className: 'sg-dreaming-open-letter', 'data-testid': 'stratagate-dreaming-changes-btn', disabled: Boolean(busy), onClick: () => setChangesOpen(true) }, changesLabel) : null) : null,
@@ -865,16 +869,16 @@
         toastMessage, feedback),
         h('div', { className: 'sg-dreaming-setting-actions' },
           h('button', { type: 'button', className: 'sg-save-button sg-dreaming-setting-start', disabled: !!busy || !available || !statusReady || !workspaceAvailable, onClick: () => control('start') },
-            busy === 'start' ? '正在启动…' : '立即整理', h('span', { 'aria-hidden': 'true' }, '→'))))
+            busy === 'start' ? '正在启动…' : '启动 Dreaming', h('span', { 'aria-hidden': 'true' }, '→'))))
       const warnReason = sessionArchived || run?.pauseReason === 'blocked' || run?.pauseReason === 'workspace_missing'
-      const progressCard = h('aside', { className: 'sg-dreaming ' + (running ? 'running' : 'resting'), 'aria-label': 'Dreaming 记忆整理', 'data-testid': 'stratagate-dreaming' },
+      const progressCard = h('aside', { className: 'sg-dreaming ' + (running ? 'running' : 'resting'), 'aria-label': 'Dreaming', 'data-testid': 'stratagate-dreaming' },
         styles,
         toastMessage,
         h('div', { className: 'sg-dreaming-row' },
           h('div', { className: 'sg-dreaming-copy', role: 'status', 'aria-live': 'polite' },
             h('span', { className: 'sg-dreaming-state-pill ' + (running ? 'running' : 'paused') },
               h('i', { className: 'sg-dreaming-state-dot', 'aria-hidden': 'true' }),
-              running ? run.waitingForProjection ? 'Dreaming 正在准备…' : '☾ 正在整理' : pausing ? '⏸ 正在暂停…' : sessionArchived ? '⏸ 会话已归档' : '⏸ 已暂停'),
+              running ? run.waitingForProjection ? 'Dreaming 正在准备…' : '☾ Dreaming 运行中' : pausing ? '⏸ 正在暂停…' : sessionArchived ? '⏸ 会话已归档' : '⏸ 已暂停'),
             run.activity ? h('span', null, run.activity) : null),
           h('div', { className: 'sg-dreaming-actions' },
             running || pausing ? h('button', { type: 'button', disabled: busy || pausing, onClick: () => control('pause') }, pausing ? '正在暂停…' : '暂停') : null,
@@ -891,7 +895,7 @@
           h('button', { type: 'button', className: 'sg-dreaming-session', disabled: busy || !run.sessionId, onClick: openSession }, run.sessionId ? '打开会话 ↗' : running || pausing ? '会话准备中…' : '未创建会话'),
           hasSnapshots ? h('button', { type: 'button', className: 'sg-dreaming-open-letter', 'data-testid': 'stratagate-dreaming-changes-btn', disabled: Boolean(busy), onClick: () => setChangesOpen(true) }, changesLabel) : null),
         effectiveReason ? h('p', { className: 'sg-dreaming-reason' + (warnReason ? ' is-warn' : '') }, effectiveReason) : null,
-        paused && !workspaceAvailable ? h('p', { className: 'sg-dreaming-reason is-warn' }, workspaceUnavailableReason || '工作区目录不存在，无法整理。请先重新打开对应目录。') : null,
+        paused && !workspaceAvailable ? h('p', { className: 'sg-dreaming-reason is-warn' }, workspaceUnavailableReason || '工作区目录不存在，无法运行 Dreaming。请先重新打开对应目录。') : null,
         feedback, changesModal, stopConfirmation)
       return renderSettings(progressCard)
     }
@@ -985,7 +989,7 @@
       return h('section', { className: 'sg-topic-directory', 'data-testid': 'stratagate-topic-directory', 'aria-label': '主题目录' },
         blocked ? h('p', { className: 'sg-topic-read-error', role: 'status' }, '目录已有更新，正在重新读取。', h('button', { type: 'button', onClick: onDirectoryChanged }, '重新读取目录')) : null,
         h('div', { hidden: blocked }, h(TopicBootstrapNotice, { directory }),
-          !directory ? h('p', { className: 'sg-topic-empty', role: 'status' }, '暂时无法读取主题目录，请稍后重新打开。') : !topics.length && !pendingTotal ? h('div', { className: 'sg-topic-empty' }, h('h3', null, '还没有长期记忆'), h('p', null, '产生长期事件后，主题会在这里逐步整理成目录。')) : null,
+          !directory ? h('p', { className: 'sg-topic-empty', role: 'status' }, '暂时无法读取主题目录，请稍后重新打开。') : !topics.length && !pendingTotal ? h('div', { className: 'sg-topic-empty' }, h('h3', null, '还没有长期记忆'), h('p', null, '产生长期事件后，主题会在这里逐步归类成目录。')) : null,
           topics.length || pendingTotal ? h('div', { className: 'sg-how' }, h('i', { className: 'sg-sw moss', 'aria-hidden': 'true' }), '目录一直带着', h('span', { 'aria-hidden': 'true' }, '→'), h('i', { className: 'sg-sw lib', 'aria-hidden': 'true' }), '需要时翻到具体事件') : null,
           h('div', { className: 'sg-book' },
             topics.length || pendingTotal ? h('span', { className: 'sg-book-ribbon', 'aria-hidden': 'true' },
@@ -1013,12 +1017,12 @@
                 h('div', { className: 'sg-leaf-folio', 'aria-hidden': 'true' }, '— 第一章 · 1.1 —')) : null),
             // Pending events stay reachable through the existing lightweight
             // disclosure; CSS hides the old "待整理 N 条" label in the book.
-            unassignedTotal ? h('section', { className: 'sg-topic-pending', 'aria-label': '待整理事件' },
+            unassignedTotal ? h('section', { className: 'sg-topic-pending', 'aria-label': '待归类事件' },
               h('div', { className: 'sg-topic-pending-heading' },
-                h('button', { type: 'button', className: 'sg-topic-pending-toggle', 'aria-expanded': pendingOpen, 'aria-controls': 'sg-topic-pending-events', onClick: () => setPendingOpen((value) => !value) }, h('span', { className: 'sg-topic-pending-label' }, '待整理'), h('span', null, unassignedTotal + ' 条'), h('span', { className: 'sg-directory-chevron', 'aria-hidden': 'true' }, '›'))),
-              h(DirectoryFold, { open: pendingOpen, id: 'sg-topic-pending-events' }, h('p', null, '这些记忆尚未形成稳定主题，仍可直接查看原事件。'), h(TopicEventList, { namespace, revision: pageRevision, topicId: 'pending', total: pendingTotal, active: active && !blocked && pendingOpen, openEvent, onDirectoryChanged: invalidate, expandLabel: '查看全部待整理', collapseLabel: '收起待整理事件' }))) : null,
+                h('button', { type: 'button', className: 'sg-topic-pending-toggle', 'aria-expanded': pendingOpen, 'aria-controls': 'sg-topic-pending-events', onClick: () => setPendingOpen((value) => !value) }, h('span', { className: 'sg-topic-pending-label' }, '待归类'), h('span', null, unassignedTotal + ' 条'), h('span', { className: 'sg-directory-chevron', 'aria-hidden': 'true' }, '›'))),
+              h(DirectoryFold, { open: pendingOpen, id: 'sg-topic-pending-events' }, h('p', null, '这些记忆尚未形成稳定主题，仍可直接查看原事件。'), h(TopicEventList, { namespace, revision: pageRevision, topicId: 'pending', total: pendingTotal, active: active && !blocked && pendingOpen, openEvent, onDirectoryChanged: invalidate, expandLabel: '查看全部待归类', collapseLabel: '收起待归类事件' }))) : null,
             h('div', { className: 'sg-toc-foot sg-leaf-foot' },
-              topics.length ? h('span', { className: 'sg-toc-foot-meta' }, directory?.dreaming?.status === 'completed' && directory?.dreaming?.updatedAt ? '最近整理 ' + eventDayKey(directory.dreaming.updatedAt) : '共 ' + topics.length + ' 章') : null,
+              topics.length ? h('span', { className: 'sg-toc-foot-meta' }, directory?.dreaming?.status === 'completed' && directory?.dreaming?.updatedAt ? '最近 Dreaming ' + eventDayKey(directory.dreaming.updatedAt) : '共 ' + topics.length + ' 章') : null,
               h('style', null, DIRECTORY_PREVIEW_STYLES), h(DirectoryContextPreview, { context: blocked ? '' : directory?.context, active }))))))
     }
 
@@ -1122,7 +1126,7 @@
         h('div', { className: 'sg-pg-head' },
           h('div', { className: 'sg-pg-title' },
             h('h2', null, '长期记忆'),
-            mode === 'topics' && (topicDirectory?.topics?.length || 0) > 0 ? h('span', { className: 'sg-pg-tag' }, topicDirectory.topics.length + ' 个主题' + (Number(topicDirectory?.pending?.total || 0) > 0 ? ' · ' + Number(topicDirectory.pending.total) + ' 条待整理' : '')) : null),
+            mode === 'topics' && (topicDirectory?.topics?.length || 0) > 0 ? h('span', { className: 'sg-pg-tag' }, topicDirectory.topics.length + ' 个主题' + (Number(topicDirectory?.pending?.total || 0) > 0 ? ' · ' + Number(topicDirectory.pending.total) + ' 条待归类' : '')) : null),
           h('span', { className: 'sg-pg-end' }, h('nav', { className: 'sg-long-tabs sg-seg', 'aria-label': '长期记忆视角' }, tabChildren))),
         h('div', { hidden: mode !== 'topics' }, h(TopicDirectory, { directory: topicDirectory, namespace, active: active && mode === 'topics', openEvent, onDirectoryChanged })),
         mode === 'topics' ? null : h(React.Fragment, null,

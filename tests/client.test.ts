@@ -135,7 +135,8 @@ describe('StrataGate Web client contract', () => {
     expect(rendered).toContain('长期记忆')
     expect(rendered).toContain('AI 主动记忆')
     expect(rendered).toContain('笔记时区')
-    expect(rendered).toContain('Dreaming 记忆整理')
+    expect(rendered).toContain('Dreaming')
+    expect(rendered).toContain('自动 Dreaming 开关、每日来信与 Token 上限')
     expect(rendered).toContain('Event 衰减系数')
     expect(rendered).toContain('主动检索占比')
     expect(rendered).toContain('带入天数')
@@ -208,7 +209,7 @@ describe('StrataGate Web client contract', () => {
 
   it('keeps a finished Dreaming card hidden and shows the automatic completion toast', () => {
     const source = readFileSync(new URL('../src/client.js', import.meta.url), 'utf8')
-    expect(source).toContain('本轮记忆整理完成')
+    expect(source).toContain('本轮 Dreaming 已完成')
     expect(source).not.toContain("'收起'")
     const stateValues = (value: unknown) => {
       const values = [value, false, '', false, null, null, null, '', {}, 0]
@@ -356,7 +357,10 @@ describe('StrataGate Web client contract', () => {
     expect(refresh).toHaveBeenCalledWith({ background: true, propagateError: true })
     if (status === 'rejected') expect(text).toContain('暂时无法应用 L4。容量不足')
     else if (status === 'applied') expect(text).toContain('已应用 L4，供助手后续回复参考')
-    else if (status === 'interrupted' || status === 'refresh-failed') {
+    else if (status === 'refresh-failed') {
+      expect(text).toContain('已应用 L4，列表状态稍后同步')
+      expect(text).not.toContain('暂时无法确认应用结果')
+    } else if (status === 'interrupted') {
       expect(text).toContain('暂时无法确认应用结果')
       expect(text).not.toContain('暂时无法应用')
       await buttonProps(BlockSelectionFeedback(feedbackProps), '刷新状态').onClick()
@@ -366,7 +370,7 @@ describe('StrataGate Web client contract', () => {
       expect(refreshed.feedback).toBeNull()
     }
     else expect(text).toContain(status + ' 的真实状态')
-    if (status !== 'applied') expect(text).toContain(status === 'interrupted' || status === 'refresh-failed' ? '上次确认助手可见 L0' : '助手当前可见 L0')
+    if (status !== 'applied' && status !== 'refresh-failed') expect(text).toContain(status === 'interrupted' ? '上次确认助手可见 L0' : '助手当前可见 L0')
   })
 
   it('keeps ShortTermPage mounted during background refresh so selection and rejection feedback are preserved', async () => {
@@ -1276,11 +1280,14 @@ describe('StrataGate Web client contract', () => {
   it('keeps preview selection read-only and leaves the actual layer visibly marked', () => {
     const source = readFileSync(new URL('../src/client.js', import.meta.url), 'utf8')
     const detailSource = source.slice(source.indexOf('function ShortTermMemoryBlockDetail'), source.indexOf('function ShortTermMemoryTurnStatus'))
-    expect(detailSource).toContain('const actualLayer = Number(block.currentLevel)')
-    expect(detailSource).toContain('const [selectedPreviewLayer, setSelectedPreviewLayer] = React.useState(actualLayer)')
+    expect(detailSource).toContain('const surfaceState = blockSurfaceState(block)')
+    expect(detailSource).toContain('const actualLayer = hasConfirmedLevel ? Number(block.currentLevel) : null')
+    expect(detailSource).toContain('const [selectedPreviewLayer, setSelectedPreviewLayer] = React.useState(initialPreviewLayer)')
     expect(detailSource).toContain('onClick: () => setSelectedPreviewLayer(level)')
-    expect(detailSource).toContain("level === actualLayer ? 'actual ' : ''")
-    expect(detailSource).toContain("level === actualLayer ? '当前使用' : ''")
+    expect(detailSource).toContain("isActual ? 'actual ' : ''")
+    expect(detailSource).toContain("isActual ? '当前使用' : ''")
+    expect(detailSource).toContain('已由 DSH 自动压缩')
+    expect(detailSource).toContain('L5 完整原文')
     expect(detailSource).not.toContain("api('blocks/expand'")
   })
 
@@ -1824,7 +1831,7 @@ describe('StrataGate Web client contract', () => {
     const source = readFileSync(new URL('../src/client.js', import.meta.url), 'utf8')
     expect(source).toContain('sg-dreaming-nums')
     expect(source).toContain('sg-daily-letter::backdrop')
-    expect(source).toContain('☾ 正在整理')
+    expect(source).toContain('☾ Dreaming 运行中')
     expect(source).not.toContain('Dreaming 整理进度（批次）')
     expect(source).toContain("const [section, setSection] = React.useState('overview')")
     expect(source).toContain("[['overview', '总览'], ['profile', '常驻画像'], ['short', '会话记忆'], ['daily', '短期记忆'], ['long', '长期记忆'], ['more', '更多']]")
@@ -1893,7 +1900,7 @@ describe('StrataGate Web client contract', () => {
     for (const title of ['运行状态', '数据', '反馈', '显示', '常驻画像', '会话记忆', '短期记忆', '长期记忆']) expect(moreSource).toContain("group('" + title + "'")
     expect(moreSource).toContain("goRow('import', '导入其他 AI 的记忆'")
     expect(moreSource).toContain("goRow('settings', '高级设置', '模型、向量检索、精排与诊断', 'settings'")
-    expect(moreSource).toContain("goRow('dreaming', 'Dreaming 记忆整理'")
+    expect(moreSource).toContain("goRow('dreaming', 'Dreaming'")
     expect(moreSource).toContain("goRow('support', '生成反馈报告'")
     expect(moreSource).toContain("SettingStepper({ value: pluginSettings?.value?.dailyNotesInjectionDays")
     expect(moreSource).toContain('sessionChangedKeys.length + \' 项未保存\'')
@@ -1936,10 +1943,10 @@ describe('StrataGate Web client contract', () => {
     expect(source).toContain('粘贴结果，先分析再导入')
     expect(source).toContain('分析并预览')
     expect(source).toContain('语义相似去重与目录归类将在导入后交给 Dreaming 完成')
-    expect(source).toContain('用 Dreaming 整理去重')
+    expect(source).toContain('启动 Dreaming 去重与归类')
     expect(source).not.toContain('组相似记忆，等你确认')
     expect(source).toContain('已完成 ')
-    expect(source).toContain('正在判断第 ')
+    expect(source).toContain('正在核对第 ')
     expect(source).toContain('关闭，后台继续')
     expect(source).toContain("operation: 'status', namespace, jobId: job.jobId")
     expect(source).toContain('连接暂时中断，正在自动重试')
@@ -2895,7 +2902,8 @@ describe('StrataGate Web client contract', () => {
     expect(statusSource).toContain('等待提取')
     expect(statusSource).toContain('查看技术详情')
     expect(statusSource).toContain('计划重试：')
-    expect(statusSource).toContain('自动重试已停止')
+    expect(statusSource).toContain('自动重试已暂停，原始对话与已有记忆不受影响，可随时手动重试')
+    expect(statusSource).not.toContain('终态失败')
     expect(statusSource).toContain('只读取最新状态，不会触发模型调用。')
     expect(statusSource).toContain('正在读取…')
     expect(statusSource).toContain('状态已更新')
@@ -2991,10 +2999,10 @@ describe('StrataGate Web client contract', () => {
       refresh: async () => null,
     }
     const unavailable = JSON.stringify(ProcessingStatus(props))
-    expect(unavailable).toContain('仍有 2 个后台任务正在整理')
+    expect(unavailable).toContain('仍有 2 个后台任务正在处理')
     expect(unavailable).toContain('前后端版本尚未同步')
     expect(unavailable).toContain('当前页面为 __STRATAGATE_CLIENT_VERSION__，后台为 0.2.62')
-    expect(unavailable).toContain('任务仍在整理，具体会话暂不可用')
+    expect(unavailable).toContain('任务仍在后台处理，具体会话暂不可用')
     expect(unavailable).not.toContain('当前没有待整理的对话片段')
 
     const recovered = JSON.stringify(ProcessingStatus({
@@ -3010,7 +3018,7 @@ describe('StrataGate Web client contract', () => {
     expect(recovered).toContain('第 13–18 轮')
     expect(recovered).toContain('压缩会话记忆')
     expect(recovered).toContain('处理中')
-    expect(recovered).not.toContain('任务仍在整理，具体会话暂不可用')
+    expect(recovered).not.toContain('任务仍在后台处理，具体会话暂不可用')
   })
 })
 
@@ -3109,7 +3117,7 @@ describe('memory overview layers', () => {
   it.each([
     { name: 'confirmed idle state', patch: {}, loading: false, error: '', state: 'ok', text: '运行正常' },
     { name: 'failed jobs', patch: { failedJobs: 2 }, loading: false, error: '', state: 'failed', text: '2 个任务需要处理' },
-    { name: 'pending work', patch: { processingJobs: 3 }, loading: false, error: '', state: 'processing', text: '正在整理记忆' },
+    { name: 'pending work', patch: { processingJobs: 3 }, loading: false, error: '', state: 'processing', text: '后台处理中' },
     { name: 'refreshing old data', patch: {}, loading: true, error: '', state: 'loading', text: '正在读取状态' },
     { name: 'failed read with old data', patch: {}, loading: false, error: 'Network error', state: 'warning', text: '暂时无法读取最新状态' },
     { name: 'unreported job state', patch: { failedJobs: undefined }, loading: false, error: '', state: 'unknown', text: '状态暂不可用' },
@@ -3344,5 +3352,63 @@ describe('daily notes client', () => {
     const source = readFileSync(new URL('../src/client.js', import.meta.url), 'utf8')
     expect(source).not.toContain('sg-day-t{')
     expect(source).not.toContain("'sg-day-t'")
+  })
+})
+
+describe('semantic surface state, local setting error scoping, and human-friendly failure copy', () => {
+  it('renders truthful chat strip labels for host-compacted, unconfirmed, L5 verbatim, and compressed blocks', () => {
+    const source = readFileSync(new URL('../src/client.js', import.meta.url), 'utf8')
+    const helpers = loadSupportHelpers()
+    const match = source.match(/function blockSurfaceState[\s\S]*?function shortTermDisplayLabel\(display\) \{[\s\S]*?\n    \}/)
+    expect(match).toBeTruthy()
+    const fn = new Function('shortTermBlockNumber', 'shortTermTurnRangeText', `${match![0]}\nreturn { blockSurfaceState, shortTermDisplayLabel }`)(
+      (b: any) => Number(b?.blockIndex || b?.sequence || 1),
+      (r: any) => `第 ${r[0]}–${r[1]} 轮`,
+    )
+    expect(fn.shortTermDisplayLabel({ kind: 'block', block: { blockIndex: 1, turnRange: [1, 6], surfaceState: 'host-compacted', hostCompacted: true, currentLevel: 4, compressionPercent: 42 } }))
+      .toBe('Block 1 · 第 1–6 轮 · 已由 DSH 自动压缩')
+    expect(fn.shortTermDisplayLabel({ kind: 'block', block: { blockIndex: 2, turnRange: [7, 12], surfaceState: 'unconfirmed', surfaceLevelKnown: false, currentLevel: 4, compressionPercent: 42 } }))
+      .toBe('Block 2 · 第 7–12 轮 · 层级待打开对话确认')
+    expect(fn.shortTermDisplayLabel({ kind: 'block', block: { blockIndex: 3, turnRange: [13, 18], surfaceState: 'verbatim', surfaceLevelKnown: true, currentLevel: 5, compressionPercent: 100 } }))
+      .toBe('Block 3 · 第 13–18 轮 · 完整原文 L5 · 100%')
+    expect(fn.shortTermDisplayLabel({ kind: 'block', block: { blockIndex: 4, turnRange: [19, 24], surfaceState: 'compressed', surfaceLevelKnown: true, currentLevel: 2, compressionPercent: 28 } }))
+      .toBe('Block 4 · 第 19–24 轮 · 已压缩为 L2 · 28%')
+    expect(helpers.SystemPage).toBeTypeOf('function')
+  })
+
+  it('uses reassuring non-alarming failure copy and folds raw errors in SystemPage', () => {
+    const { SystemPage } = loadSupportHelpers()
+    const tree = SystemPage({
+      selected: {
+        namespace: 'dsh:project:test',
+        blocks: 3,
+        processingJobs: 0,
+        failedJobs: 1,
+        lastActivityAt: '2026-12-21T00:00:00.000Z',
+        failedJobDetails: [{
+          kind: 'graph-projection',
+          id: 'job-1',
+          lastError: 'raw english schema error',
+          updatedAt: '2026-12-21T00:00:00.000Z',
+        }],
+      },
+      blocks: [],
+      onBack: () => {},
+      refresh: async () => null,
+      onDuplicates: () => {},
+    })
+    const json = JSON.stringify(tree)
+    expect(json).toContain('最近后台处理时间')
+    expect(json).toContain('自动重试未成功，原始对话与已有记忆不受影响，可手动重试或忽略提示。')
+    expect(json).toContain('查看技术原因')
+    expect(json).not.toContain('终态失败')
+  })
+
+  it('keeps updateSettings failures inline in MoreHome instead of swallowing them into a global error banner', () => {
+    const source = readFileSync(new URL('../src/client.js', import.meta.url), 'utf8')
+    const memPage = source.slice(source.indexOf('function MemoryPage('), source.indexOf('function MemoryPanel('))
+    const updateBlock = memPage.slice(memPage.indexOf('const updateSettings ='), memPage.indexOf('const onRetrievalSettingsSaved'))
+    expect(updateBlock).not.toContain('.catch(reportError)')
+    expect(memPage).toContain('setSourceError(message)')
   })
 })

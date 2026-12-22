@@ -508,7 +508,11 @@
               ? { scope, level, status: 'applied', message: '已应用 L' + level + '，供助手后续回复参考。' }
               : null }))
           } catch {
-            if (isCurrent()) setSelectionFeedback((current) => ({ ...current, [block.id]: { scope, level, status: 'pending', uncertain: true, message: '暂时无法确认应用结果，请刷新后查看。' } }))
+            if (isCurrent()) setSelectionFeedback((current) => ({ ...current, [block.id]: result?.surfaceSync?.status === 'applied'
+              ? { scope, level, status: 'applied', message: '已应用 L' + level + '，列表状态稍后同步。' }
+              : result?.surfaceSync
+                ? { scope, level, status: result.surfaceSync.status, reason: result.surfaceSync.reason, message: result.surfaceSync.message }
+                : { scope, level, status: 'pending', uncertain: true, message: '暂时无法确认应用结果，请刷新后查看。' } }))
           }
         }
         if (selectionRequest.current === request) {
@@ -627,16 +631,18 @@
 
     function SourceDetails({ item, source, kind }) {
       const messages = source?.messages || []
+      const isExternalImport = Boolean(item?.sourceBlockId?.startsWith?.('external:') || source?.block?.id?.startsWith?.('external:') || item?.origin === 'import')
+      const sourceLabel = isExternalImport ? '外部导入记忆' : kind === 'block' ? 'DeepSeek 历史对话' : 'DeepSeek 对话记忆'
       return h('div', { className: 'sg-detail-section' },
         h('h3', { className: 'sg-section-title' }, '来源'),
-        h('div', { className: 'sg-source-label' }, h('span', { className: 'sg-source-icon', 'aria-hidden': 'true' }, '▣'), h('span', null, '当前 DeepSeek 对话')),
+        h('div', { className: 'sg-source-label' }, h('span', { className: 'sg-source-icon', 'aria-hidden': 'true' }, '▣'), h('span', null, sourceLabel)),
         h('details', { className: 'sg-tech' }, h('summary', null, '技术详情'), h('div', { className: 'sg-tech-body' },
           h('div', { className: 'sg-tech-row' }, h('span', { className: 'sg-muted' }, kind === 'block' ? 'Block ID' : 'Event ID'), h('span', { className: 'sg-code' }, item.id)),
           kind === 'block' && item.turnRange ? h('div', { className: 'sg-tech-row' }, h('span', { className: 'sg-muted' }, 'Turn'), h('span', null, item.turnRange.join(' - '))) : null,
           messages.length ? messages.map((message) => h('div', { key: message.id, className: 'sg-raw-message' }, h('div', { className: 'sg-muted' }, String(message.role || '') + ' · ' + formatTime(message.createdAt)), h('div', { className: 'sg-code' }, String(message.content || '')))) : h('div', { className: 'sg-muted' }, '当前数据中没有可显示的来源消息。'))))
     }
 
-    function EventDetail({ event, project, source, onBack, backLabel, onNode, onOpenEvent, onOpenSession }) {
+    function EventDetail({ event, project, source, sourceError, onRetrySource, onBack, backLabel, onNode, onOpenEvent, onOpenSession }) {
       const detailedEvent = source?.events?.find((item) => item.id === event.id) || event
       const temporal = detailedEvent?.temporal || {}
       const statusText = temporal.status && temporal.status !== 'unknown' ? EVENT_STATUS_TEXT[temporal.status] : ''
@@ -676,6 +682,9 @@
                 h('span', { className: 'sg-event-crumb-sep', 'aria-hidden': 'true' }, '/'),
                 h('span', { className: 'sg-event-crumb-sec', title: topicContext.sectionTitle }, (topicContext.sectionNumber ? topicContext.sectionNumber + ' ' : '') + topicContext.sectionTitle)) : null) : null),
           topSummaryParts.length ? h('div', { className: 'sg-event-top-meta' }, topSummaryParts.join(' · ')) : null),
+        sourceError ? h('div', { className: 'sg-selection-feedback error', role: 'alert', style: { marginBottom: '12px' } },
+          '暂时无法读取这条记忆的原始来源（已有档案内容不受影响）。',
+          onRetrySource ? h('button', { type: 'button', className: 'sg-quiet-button', onClick: onRetrySource }, '重新读取来源') : null) : null,
         h(EventMemoryDetails, { event: detailedEvent, headerSlot,
           sourceMessages: source?.messages || [],
           sourceBlocks: source?.blocks || [],
@@ -771,10 +780,10 @@
           if (!found) addLegacyJob(block, 'event-extraction', 'running')
         }
       }
-      const taskLabel = (kind) => kind === 'block-summary' ? '会话记忆压缩' : kind === 'event-extraction' ? '长期记忆提取' : kind === 'topic-projection' ? '主题整理' : '知识图谱更新'
+      const taskLabel = (kind) => kind === 'block-summary' ? '会话记忆压缩' : kind === 'event-extraction' ? '长期记忆提取' : kind === 'topic-projection' ? '主题目录更新' : '知识图谱更新'
       const retryKey = statusJobKey
       const technicalStatusText = (status, job) => job?.state === 'terminal-failed'
-        ? '终态失败'
+        ? '已达重试上限'
         : job?.state === 'retryable'
           ? '计划自动重试'
           : status === 'running' ? '运行中' : status === 'pending' ? '排队中' : status === 'failed' ? '失败' : status === 'succeeded' || status === 'completed' ? '已完成' : String(status || '未知')
@@ -802,10 +811,10 @@
         return Number(left.turnRange?.[0] || left.sequence || 0) - Number(right.turnRange?.[0] || right.sequence || 0)
       })
       const itemState = (item) => {
-        if (item.jobs.some((job) => terminalFailedKeys.has(statusJobKey(job)))) return { kind: 'failed', label: '终态失败，可重试', mark: '!' }
-        if (item.jobs.some((job) => job.status === 'running')) return { kind: 'processing', label: '正在整理', mark: '●' }
+        if (item.jobs.some((job) => terminalFailedKeys.has(statusJobKey(job)))) return { kind: 'failed', label: '自动重试未成功，可手动重试', mark: '!' }
+        if (item.jobs.some((job) => job.status === 'running')) return { kind: 'processing', label: '处理中', mark: '●' }
         if (item.jobs.some((job) => job.state === 'retryable' || (failedKeys.has(statusJobKey(job)) && job.nextRetryAt))) return { kind: 'processing', label: '计划自动重试', mark: '↻' }
-        return { kind: 'waiting', label: '等待整理', mark: '○' }
+        return { kind: 'waiting', label: '等待处理', mark: '○' }
       }
       const itemStages = (item) => {
         const summaryJob = item.jobs.find((job) => job.kind === 'block-summary')
@@ -816,7 +825,7 @@
         const extractionFailed = extractionJobs.some((job) => terminalFailedKeys.has(statusJobKey(job)))
         const graphFailed = graphJobs.some((job) => terminalFailedKeys.has(statusJobKey(job)))
         const shortStage = summaryFailed
-          ? { kind: 'failed', mark: '!', label: '终态失败，可重试' }
+          ? { kind: 'failed', mark: '!', label: '自动重试未成功，可手动重试' }
             : summaryJob?.status === 'skipped'
               ? { kind: 'skipped', mark: '–', label: '已关闭（跳过）' }
             : summaryJob?.status === 'running'
@@ -826,15 +835,15 @@
             : summaryJob
               ? { kind: 'waiting', mark: '○', label: '排队中' }
               : { kind: 'done', mark: '✓', label: '已完成' }
-        const stageForJobs = (jobs, failed, emptyLabel, failedLabel = '终态失败，可重试') => {
+        const stageForJobs = (jobs, failed, emptyLabel, failedLabel = '自动重试未成功，可手动重试') => {
           if (failed) return { kind: 'failed', mark: '!', label: failedLabel }
           if (jobs.some((job) => job.status === 'running')) return { kind: 'processing', mark: '●', label: '处理中' }
           if (jobs.some((job) => job.state === 'retryable')) return { kind: 'processing', mark: '↻', label: '计划自动重试' }
           if (jobs.length) return { kind: 'waiting', mark: '○', label: '排队中' }
           return { kind: 'waiting', mark: '○', label: emptyLabel }
         }
-        if (topicJobs.length === item.jobs.length) return [['主题整理', stageForJobs(topicJobs,
-          topicJobs.some((job) => terminalFailedKeys.has(statusJobKey(job))), '等待整理')]]
+        if (topicJobs.length === item.jobs.length) return [['主题目录更新', stageForJobs(topicJobs,
+          topicJobs.some((job) => terminalFailedKeys.has(statusJobKey(job))), '等待更新')]]
         const extractionStage = extractionFailed
           ? stageForJobs(extractionJobs, true, '等待提取')
           : extractionJobs.length
@@ -894,7 +903,7 @@
         setFeedback({ kind: '', text: taskLabel(job.kind) + ' 正在处理…' })
         return api('jobs/retry', { namespace, kind: job.kind, jobId: job.id }, { method: 'POST' })
           .then(() => refresh({ propagateError: true }))
-          .then(() => setFeedback({ kind: 'done', text: job.kind === 'topic-projection' ? '已重新排队，按历史额度继续整理' : '任务已完成，状态已更新' }))
+          .then(() => setFeedback({ kind: 'done', text: job.kind === 'topic-projection' ? '已重新排队，按历史额度继续更新目录' : '任务已完成，状态已更新' }))
           .catch(async (reason) => {
             const message = String(reason?.message || reason)
             setRetryErrors((current) => ({ ...current, [key]: message }))
@@ -909,14 +918,14 @@
       const detailsUnavailable = !hasProcessingDetails && rawProcessingCount > 0
       const versionMismatch = Boolean(serverVersion && serverVersion !== STRATAGATE_CLIENT_VERSION)
       const summary = items.length
-        ? groups.length + ' 个会话 · ' + (activeItems ? activeItems + ' 个正在整理' : '') + (activeItems && failedItems ? ' · ' : '') + (failedItems ? failedItems + ' 个需要重试' : '') + (unresolvedProcessingCount ? ' · 另有 ' + unresolvedProcessingCount + ' 个详情暂不可用' : '')
+        ? groups.length + ' 个会话 · ' + (activeItems ? activeItems + ' 个正在处理' : '') + (activeItems && failedItems ? ' · ' : '') + (failedItems ? failedItems + ' 个需要重试' : '') + (unresolvedProcessingCount ? ' · 另有 ' + unresolvedProcessingCount + ' 个详情暂不可用' : '')
         : detailsUnavailable
-          ? '仍有 ' + rawProcessingCount + ' 个后台任务正在整理'
+          ? '仍有 ' + rawProcessingCount + ' 个后台任务正在处理'
           : hasProcessingDetails ? '当前没有待处理或失败的任务' : '暂时无法确认后台任务状态'
       return h(React.Fragment, null,
         h(BackBar, { label: backLabel, onBack }),
         h('div', { className: 'sg-intro' }, h('h2', null, '后台任务'), h('p', null, summary)),
-        h('div', { className: 'sg-process-summary' }, h('strong', null, '后台整理状态'), h('span', null, '已有记忆可继续查看；具体来源以实际可读取内容为准。')),
+        h('div', { className: 'sg-process-summary' }, h('strong', null, '后台处理状态'), h('span', null, '原始对话与已有记忆均安全保留；单条后台任务失败不影响正常对话和查看已有记忆。')),
         detailsUnavailable ? h('div', { className: 'sg-process-notice', role: 'status' },
           h('strong', null, versionMismatch ? '前后端版本尚未同步' : '暂时无法读取完整任务详情'),
           h('span', null, versionMismatch
@@ -939,7 +948,7 @@
                   h('div', { className: 'sg-process-job-head' }, h('strong', null, taskLabel(job.kind)), h('span', { className: 'sg-stage-value ' + (terminalFailedKeys.has(key) ? 'failed' : job.status === 'running' || job.state === 'retryable' ? 'processing' : 'waiting') }, technicalStatusText(job.status, job))),
                   h('div', { className: 'sg-process-job-meta sg-code' }, '任务 ' + job.id + ' · 已尝试 ' + String(job.attempts ?? 0) + ' 次 · 更新于 ' + formatTime(job.updatedAt)),
                   job.nextRetryAt ? h('div', { className: 'sg-process-job-meta' }, '计划重试：' + formatTime(job.nextRetryAt)) : null,
-                  failed && !job.nextRetryAt ? h('div', { className: 'sg-process-job-meta' }, '自动重试已停止') : null,
+                  failed && !job.nextRetryAt ? h('div', { className: 'sg-process-job-meta' }, '自动重试已暂停，原始对话与已有记忆不受影响，可随时手动重试') : null,
                   failed ? h('pre', { className: 'sg-job-error sg-code' }, job.lastErrorFull || job.lastError || '没有记录技术错误。') : null,
                   job.kind === 'topic-projection' && job.diagnostics ? h('pre', { className: 'sg-code' }, JSON.stringify(job.diagnostics, null, 2)) : null,
                   job.kind === 'topic-projection' && overview.topicDirectoryReadError ? h('p', { className: 'sg-muted' }, '暂时无法读取目录状态，请重新检查状态。') : null,
@@ -948,7 +957,7 @@
             )
           })
         ))) : detailsUnavailable
-          ? h('div', { className: 'sg-process-unavailable' }, h('strong', null, '任务仍在整理，具体会话暂不可用'), h('span', null, '这不代表对话丢失；重启并加载同一版本后即可显示详情。'))
+          ? h('div', { className: 'sg-process-unavailable' }, h('strong', null, '任务仍在后台处理，具体会话暂不可用'), h('span', null, '这不代表对话丢失；重启并加载同一版本后即可显示详情。'))
           : h(Empty, { title: hasProcessingDetails ? '当前没有待处理或失败的任务' : '暂时无法读取任务详情', copy: '目录与图谱的覆盖情况请以对应页面为准。' }),
         h('div', { className: 'sg-process-footer' }, h('button', { type: 'button', className: 'sg-quiet-button', disabled: refreshing, onClick: () => void checkStatus() }, refreshing ? '正在读取…' : '↻ 重新检查状态'), h('span', { className: 'sg-muted' }, '只读取最新状态，不会触发模型调用。'), feedback.text ? h('span', { className: 'sg-status-feedback ' + feedback.kind, role: feedback.kind === 'failed' ? 'alert' : 'status' }, feedback.text) : null)
       )
