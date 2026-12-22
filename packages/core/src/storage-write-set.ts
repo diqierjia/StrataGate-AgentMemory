@@ -104,6 +104,14 @@ function metadata(record: unknown, collection: RecordCollection): unknown {
 }
 
 export interface MessageWrite { message: RawMessage; blockId: string | null; position: number }
+export interface SnapshotWriteSet {
+  changed: Map<RecordCollection, Set<string>>;
+  removed: Map<RecordCollection, Set<string>>;
+  messages: MessageWrite[];
+  deletedMessages: Set<string>;
+  graph: boolean;
+  topics: boolean;
+}
 function messageLocations(state: StrataGateSnapshot): Map<string, MessageWrite> {
   const rows = new Map<string, MessageWrite>();
   const add = (messages: readonly RawMessage[], blockId: string | null): void => {
@@ -114,7 +122,7 @@ function messageLocations(state: StrataGateSnapshot): Map<string, MessageWrite> 
   return rows;
 }
 
-export function snapshotWriteSet(before: StrataGateSnapshot, after: StrataGateSnapshot, rawDelta?: RawMessageIndexDelta) {
+export function snapshotWriteSet(before: StrataGateSnapshot, after: StrataGateSnapshot, rawDelta?: RawMessageIndexDelta): SnapshotWriteSet {
   const changed = new Map<RecordCollection, Set<string>>();
   const removed = new Map<RecordCollection, Set<string>>();
   for (const collection of RECORD_COLLECTIONS) {

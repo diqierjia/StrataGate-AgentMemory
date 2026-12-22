@@ -260,8 +260,13 @@ export type RecordMutation =
   | { kind: 'pin-event'; id: string; agent: boolean; pinned: boolean; updatedAt: string }
   | { kind: 'event-retrieved'; eventIds: string[]; agentEventIds: string[]; lastRetrievedAt: string; updatedAt: string }
   | { kind: 'memory-use'; eventIds: string[]; agentEventIds: string[]; elementIds: string[];
-      receipt?: UsageReceipt; updatedAt: string };
-export interface RecordMutationResult { revision: number; changed: boolean }
+      receipt?: UsageReceipt; updatedAt: string }
+  | { kind: 'derivation-job'; block?: Pick<MemoryBlock, 'id' | 'shouldExtract' | 'l0Title' | 'l0Tags' | 'l1Summary' | 'l2Keypoints' | 'pointerCurrentLevel' | 'surfaceCurrentLevel' | 'pointerAnchorBlockPosition' | 'lastLiftedBy' | 'processingStatus'>;
+      summaryJob?: BlockSummaryJob; extractionJob?: ExtractionJob; leaseGuard?: DerivationLeaseGuard; updatedAt: string }
+  | { kind: 'extraction-complete'; block: Pick<MemoryBlock, 'id' | 'shouldExtract' | 'l0Title' | 'l0Tags' | 'l1Summary' | 'l2Keypoints' | 'pointerCurrentLevel' | 'surfaceCurrentLevel' | 'pointerAnchorBlockPosition' | 'lastLiftedBy' | 'processingStatus'>;
+      extractionJob: ExtractionJob; events: EventCard[]; elementProjectionJob?: ElementProjectionJob; graphProjectionJobs?: GraphProjectionJob[];
+      graphEpoch?: number; leaseGuard?: DerivationLeaseGuard; markIncrementalTopicDue: boolean; updatedAt: string };
+export interface RecordMutationResult { revision: number; changed: boolean; suppressedGraphJobs?: boolean }
 
 export interface StorageAdapter {
   /** Read-only adapters never initialize or recover writer-owned state. */
@@ -293,6 +298,7 @@ export interface StorageAdapter {
     namespace: string, before: StrataGateSnapshot, snapshot: StrataGateSnapshot,
     expectedRevision: number, rawMessageIndexDelta?: RawMessageIndexDelta,
     leaseGuards?: readonly DerivationLeaseGuard[], graphEpoch?: number,
+    topicWakeTimes?: { incremental: number | null; bootstrap: number | null },
   ): Promise<number>;
   /** saveChanges writes only changed rows and can omit unchanged historical payloads from both snapshots. */
   readonly supportsDeferredChanges?: boolean;
@@ -405,6 +411,48 @@ function migrateLegacyBlocks(blocks: readonly LegacyMemoryBlock[]): MemoryBlock[
       candidate.threadId === block.threadId && candidate.endTurn <= pointerAnchorTurn).length;
     return { ...current, processingStatus: 'ready', pointerAnchorBlockPosition: Math.max(1, position), lastLiftedBy: null };
   });
+}
+
+/** Normalize and validate the same Block fields used by snapshot loading. */
+export function normalizeSnapshotBlock(block: MemoryBlock, summarySkipped: boolean): void {
+  if (block.processingStatus !== 'pending' && block.processingStatus !== 'ready') {
+    throw new TypeError('Invalid StrataGate snapshot: Block processingStatus must be pending or ready');
+  }
+  if (block.processingStatus === 'ready' && !summarySkipped
+    && (!block.l0Title || !block.l1Summary || !Array.isArray(block.l0Tags) || !Array.isArray(block.l2Keypoints)
+      || typeof block.shouldExtract !== 'boolean')) {
+    throw new TypeError('Invalid StrataGate snapshot: ready Block must contain validated L0-L2 layers');
+  }
+  if (!Number.isSafeInteger(block.pointerAnchorBlockPosition) || block.pointerAnchorBlockPosition < 1) {
+    throw new TypeError('Invalid StrataGate snapshot: pointerAnchorBlockPosition must be a positive integer');
+  }
+  if (block.surfaceCurrentLevel === undefined) block.surfaceCurrentLevel = block.pointerCurrentLevel;
+  if (!Number.isSafeInteger(block.surfaceCurrentLevel) || block.surfaceCurrentLevel < 0 || block.surfaceCurrentLevel > 5) {
+    throw new TypeError('Invalid StrataGate snapshot: surfaceCurrentLevel must be a Block level');
+  }
+  if (block.lastLiftedBy !== null && block.lastLiftedBy !== 'user' && block.lastLiftedBy !== 'agent') {
+    throw new TypeError('Invalid StrataGate snapshot: lastLiftedBy must be user, agent, or null');
+  }
+}
+
+/** Normalize one Event with the source Block used by snapshot migration. */
+export function normalizeSnapshotEvent(event: EventCard, sourceBlock?: MemoryBlock): void {
+  const metadata = normalizeEventMetadata(event);
+  delete event.catalogHints;
+  delete event.extractorVersion;
+  delete event.quotesOrigin;
+  Object.assign(event, metadata);
+  delete (event as EventCard & { narrative?: string }).narrative;
+  delete (event as EventCard & { confidence?: number }).confidence;
+  const temporal = normalizeEventTemporal(event.temporal);
+  event.temporal = { ...temporal, eventType: normalizeStandardEventType(temporal.eventType) };
+  if (event.formedTurn === undefined) {
+    const reliableSource = sourceBlock && !isSyntheticSourceThreadId(sourceBlock.threadId)
+      && Number.isSafeInteger(sourceBlock.endTurn) && sourceBlock.endTurn >= 0;
+    if (reliableSource) event.formedTurn = sourceBlock.endTurn;
+  } else if (!Number.isSafeInteger(event.formedTurn) || event.formedTurn < 0) {
+    throw new TypeError('Invalid StrataGate snapshot: Event formedTurn must be a non-negative integer');
+  }
 }
 
 export function normalizeSnapshot(value: unknown, options?: { clone?: boolean }): StrataGateSnapshot {
@@ -561,48 +609,13 @@ export function normalizeSnapshot(value: unknown, options?: { clone?: boolean })
   }
   const sourceBlockMap = new Map(snapshot.blocks.map((block) => [block.id, block]));
   for (const event of [...snapshot.events, ...snapshot.agentEvents]) {
-    const metadata = normalizeEventMetadata(event);
-    delete event.catalogHints;
-    delete event.extractorVersion;
-    delete event.quotesOrigin;
-    Object.assign(event, metadata);
-    // Older snapshots can carry these retired Event fields. Keep their other
-    // metadata intact while removing them from the live Event model.
-    delete (event as EventCard & { narrative?: string }).narrative;
-    delete (event as EventCard & { confidence?: number }).confidence;
-    const temporal = normalizeEventTemporal(event.temporal);
-    event.temporal = { ...temporal, eventType: normalizeStandardEventType(temporal.eventType) };
-    if (event.formedTurn === undefined) {
-      const sourceBlock = event.sourceBlockId !== undefined ? sourceBlockMap.get(event.sourceBlockId) : undefined;
-      const reliableSource = sourceBlock && !isSyntheticSourceThreadId(sourceBlock.threadId)
-        && Number.isSafeInteger(sourceBlock.endTurn) && sourceBlock.endTurn >= 0;
-      if (reliableSource) event.formedTurn = sourceBlock.endTurn;
-    } else if (!Number.isSafeInteger(event.formedTurn) || event.formedTurn < 0) {
-      throw new TypeError('Invalid StrataGate snapshot: Event formedTurn must be a non-negative integer');
-    }
+    normalizeSnapshotEvent(event, event.sourceBlockId !== undefined ? sourceBlockMap.get(event.sourceBlockId) : undefined);
   }
   const skippedSummaryBlockIds = new Set(
     snapshot.summaryJobs.filter((job) => job.status === 'skipped').map((job) => job.blockId),
   );
   for (const block of snapshot.blocks) {
-    if (block.processingStatus !== 'pending' && block.processingStatus !== 'ready') {
-      throw new TypeError('Invalid StrataGate snapshot: Block processingStatus must be pending or ready');
-    }
-    if (block.processingStatus === 'ready' && !skippedSummaryBlockIds.has(block.id)
-      && (!block.l0Title || !block.l1Summary || !Array.isArray(block.l0Tags) || !Array.isArray(block.l2Keypoints)
-        || typeof block.shouldExtract !== 'boolean')) {
-      throw new TypeError('Invalid StrataGate snapshot: ready Block must contain validated L0-L2 layers');
-    }
-    if (!Number.isSafeInteger(block.pointerAnchorBlockPosition) || block.pointerAnchorBlockPosition < 1) {
-      throw new TypeError('Invalid StrataGate snapshot: pointerAnchorBlockPosition must be a positive integer');
-    }
-    if (block.surfaceCurrentLevel === undefined) block.surfaceCurrentLevel = block.pointerCurrentLevel;
-    if (!Number.isSafeInteger(block.surfaceCurrentLevel) || block.surfaceCurrentLevel < 0 || block.surfaceCurrentLevel > 5) {
-      throw new TypeError('Invalid StrataGate snapshot: surfaceCurrentLevel must be a Block level');
-    }
-    if (block.lastLiftedBy !== null && block.lastLiftedBy !== 'user' && block.lastLiftedBy !== 'agent') {
-      throw new TypeError('Invalid StrataGate snapshot: lastLiftedBy must be user, agent, or null');
-    }
+    normalizeSnapshotBlock(block, skippedSummaryBlockIds.has(block.id));
   }
   if (snapshot.successfulModelResponses.length > 5) {
     snapshot.successfulModelResponses = snapshot.successfulModelResponses.slice(-5);

@@ -61,6 +61,7 @@ import {
   type GraphRuntimePolicy,
   type IngestionReceipt,
   type SuccessfulModelResponse,
+  type RecordMutation,
   type StorageAdapter,
   type StrataGateSnapshot,
   type UsageAudit,
@@ -498,6 +499,7 @@ export class StrataGate {
   private committedTopicRevision = -1;
   private savingMetadata: StrataGateSnapshot | undefined;
   private mutationQueue: Promise<void> = Promise.resolve();
+  private cachedTopicWakeTimes: { incremental: number | null; bootstrap: number | null } | null = null;
 
   private constructor(options: StrataGateOptions, token: symbol) {
     if (token !== STRATAGATE_CONSTRUCTOR_TOKEN) {
@@ -893,7 +895,7 @@ export class StrataGate {
     if (value === this.blockTurnSizeValue) return;
     await this.commitMutation(() => {
       this.blockTurnSizeValue = value;
-    });
+    }, undefined, { skipTopicSync: true });
   }
 
   get blockDecayLambda(): number {
@@ -907,7 +909,7 @@ export class StrataGate {
     if (value === this.blockDecayLambdaValue) return;
     await this.commitMutation(() => {
       this.blockDecayLambdaValue = value;
-    });
+    }, undefined, { skipTopicSync: true });
   }
 
   get eventDecayLambda(): number {
@@ -2525,6 +2527,9 @@ export class StrataGate {
         return { sealedBlocks, readyBlocks, extractedEvents, projectedElements };
       }
       for (const item of (await this.projectEligibleElements() ?? [])) projectedElements.push(item);
+      // Transactions and the mutation queue have both been released here.
+      // Let timers and I/O run between blocks during a large backfill.
+      await new Promise<void>((resolve) => setImmediate(resolve));
     }
     while (!shouldYield()) {
       const projected = await this.projectEligibleElements();
@@ -4800,22 +4805,27 @@ export class StrataGate {
   }
 
   private addEventInMemory(input: EventCardInput, pool: EventCard[] = this.events): EventCard {
+    const event = this.buildPassiveEventCard(input);
+    if (this.listAllEvents().some((candidate) => candidate.id === event.id)) throw new Error(`Duplicate event ID: ${event.id}`);
+    pool.push(event);
+    for (const supersededId of event.temporal.supersedesEventIds ?? []) {
+      const old = this.findEvent(supersededId);
+      if (!old || old.id === event.id) continue;
+      old.status = 'superseded'; old.supersededBy = event.id; old.weight.forcedCap = 0.1; old.updatedAt = event.createdAt;
+    }
+    return event;
+  }
+
+  private buildPassiveEventCard(input: EventCardInput): EventCard {
     const sourceBlock = this.blocks.find((block) => block.id === input.sourceBlockId);
     if (!sourceBlock) throw new Error(`Unknown source block: ${input.sourceBlockId}`);
     const validIds = new Set(sourceBlock.l5Raw.map((message) => message.id));
     const requestedRefs = [...new Set(input.sourceMessageIds.filter((id) => validIds.has(id)))];
-    const sourceMessageIds = requestedRefs.length > 0 ? requestedRefs : sourceBlock.l5Raw.map((message) => message.id);
-    const now = toUtc8Iso(this.now());
-    const criticality = input.criticality ?? 'routine';
-    const formedTurn = isSyntheticSourceThreadId(sourceBlock.threadId)
-      ? this.currentTurn
-      : sourceBlock.endTurn;
-    return this.storeEventCard(input, pool, {
-      sourceMessageIds,
+    return this.buildEventCard(input, {
+      sourceMessageIds: requestedRefs.length > 0 ? requestedRefs : sourceBlock.l5Raw.map((message) => message.id),
       sourceBlockId: sourceBlock.id,
-      formedTurn,
-      now,
-      criticality,
+      formedTurn: isSyntheticSourceThreadId(sourceBlock.threadId) ? this.currentTurn : sourceBlock.endTurn,
+      now: toUtc8Iso(this.now()), criticality: input.criticality ?? 'routine',
     });
   }
 
@@ -4853,8 +4863,26 @@ export class StrataGate {
       criticality: MemoryCriticality
     },
   ): EventCard {
+    const event = this.buildEventCard(input, parts);
+    if (this.listAllEvents().some((candidate) => candidate.id === event.id)) throw new Error(`Duplicate event ID: ${event.id}`);
+    pool.push(event);
+
+    for (const supersededId of event.temporal.supersedesEventIds ?? []) {
+      const old = this.findEvent(supersededId);
+      if (!old || old.id === event.id) continue;
+      old.status = 'superseded';
+      old.supersededBy = event.id;
+      old.weight.forcedCap = 0.1;
+      old.updatedAt = parts.now;
+    }
+    return event;
+  }
+
+  private buildEventCard(input: EventCardInput | AgentEventCardInput, parts: {
+    sourceMessageIds: string[]; sourceBlockId?: string; formedTurn: number; now: string; criticality: MemoryCriticality;
+  }): EventCard {
     const temporal = normalizeEventTemporal(input.temporal);
-    const event: EventCard = {
+    return {
       id: input.id ?? this.idFactory('evt'),
       formedTurn: parts.formedTurn,
       title: input.title.trim(),
@@ -4883,18 +4911,6 @@ export class StrataGate {
       createdAt: parts.now,
       updatedAt: parts.now,
     };
-    if (this.listAllEvents().some((candidate) => candidate.id === event.id)) throw new Error(`Duplicate event ID: ${event.id}`);
-    pool.push(event);
-
-    for (const supersededId of event.temporal.supersedesEventIds ?? []) {
-      const old = this.findEvent(supersededId);
-      if (!old || old.id === event.id) continue;
-      old.status = 'superseded';
-      old.supersededBy = event.id;
-      old.weight.forcedCap = 0.1;
-      old.updatedAt = parts.now;
-    }
-    return event;
   }
 
   private requireEvent(id: string): EventCard {
@@ -5208,6 +5224,64 @@ export class StrataGate {
         updatedAt,
       });
       return block;
+    }, undefined, { skipTopicSync: true });
+  }
+
+  private async commitDerivationMutation<T>(blockId: string, prepare: (state: { block: MemoryBlock | undefined; summaryJob: BlockSummaryJob | undefined; extractionJob: ExtractionJob | undefined }) => T): Promise<T> {
+    return this.withMutationQueue(async () => {
+      const run = () => {
+        const originalBlock = this.blocks.find(item => item.id === blockId);
+        const oldSummary = this.summaryJobs.get(blockId);
+        const oldExtraction = this.extractionJobs.get(blockId);
+        const state = { block: originalBlock ? copyBlockWithoutRaw(originalBlock) : undefined,
+          summaryJob: oldSummary ? { ...oldSummary } : undefined, extractionJob: oldExtraction ? { ...oldExtraction } : undefined };
+        const result = prepare(state);
+        const blockChanged = state.block && originalBlock && !isDeepStrictEqual(state.block, copyBlockWithoutRaw(originalBlock));
+        const summaryChanged = !isDeepStrictEqual(state.summaryJob, oldSummary);
+        const extractionChanged = !isDeepStrictEqual(state.extractionJob, oldExtraction);
+        const guardJob = summaryChanged && oldSummary?.status === 'running' ? ['summary', oldSummary] as const
+          : extractionChanged && oldExtraction?.status === 'running' ? ['extraction', oldExtraction] as const : undefined;
+        const mutation: Extract<RecordMutation, { kind: 'derivation-job' }> = {
+          kind: 'derivation-job', updatedAt: toUtc8Iso(this.now()),
+          ...(blockChanged ? { block: state.block! } : {}),
+          ...(summaryChanged && state.summaryJob ? { summaryJob: state.summaryJob } : {}),
+          ...(extractionChanged && state.extractionJob ? { extractionJob: state.extractionJob } : {}),
+          ...(guardJob ? { leaseGuard: { kind: guardJob[0], id: blockId, attempts: guardJob[1].attempts, leaseUntil: guardJob[1].leaseUntil ?? null } } : {}),
+        };
+        const apply = () => {
+          if (blockChanged && originalBlock && state.block) {
+            for (const field of ['shouldExtract', 'l0Title', 'l0Tags', 'l1Summary', 'l2Keypoints', 'pointerCurrentLevel', 'surfaceCurrentLevel', 'processingStatus'] as const) {
+              Object.assign(originalBlock, { [field]: state.block[field] });
+            }
+          }
+          if (summaryChanged && state.summaryJob) this.summaryJobs.set(blockId, state.summaryJob);
+          if (extractionChanged && state.extractionJob) this.extractionJobs.set(blockId, state.extractionJob);
+          return result;
+        };
+        return { mutation, apply, changed: Boolean(blockChanged || summaryChanged || extractionChanged) };
+      };
+      if (!this.storage?.commitRecords || !this.namespace || this.hasPendingRecordChanges()) {
+        return this.applyMutation(() => run().apply(), undefined, { skipTopicSync: true });
+      }
+      const prepared = run();
+      if (!prepared.changed) return prepared.apply();
+      const committed = await this.storage.commitRecords(this.namespace, this.revision, prepared.mutation);
+      this.revision = committed.revision;
+      const result = prepared.apply();
+      const baseline = this.committedMetadata!;
+      if (prepared.mutation.block) {
+        const index = baseline.blocks.findIndex(item => item.id === blockId);
+        const raw = baseline.blocks[index]!.l5Raw;
+        baseline.blocks[index] = structuredClone(copyBlockWithoutRaw(this.blocks.find(item => item.id === blockId)!));
+        baseline.blocks[index]!.l5Raw = raw;
+      }
+      for (const [job, collection] of [[prepared.mutation.summaryJob, baseline.summaryJobs], [prepared.mutation.extractionJob, baseline.extractionJobs]] as const) {
+        if (!job) continue;
+        const index = collection.findIndex(item => item.blockId === blockId);
+        if (index < 0) collection.push({ ...job } as never); else collection[index] = { ...job } as never;
+      }
+      if (prepared.mutation.block?.processingStatus === 'ready') this.registerCommittedReadyPayloads();
+      return result;
     });
   }
 
@@ -5222,8 +5296,8 @@ export class StrataGate {
     const summary = this.summaryJobs.get(blockId);
     if (summary?.status === 'skipped') {
       if (liveBlock.shouldExtract !== true) {
-        await this.commitMutation(() => {
-          const currentBlock = findLiveBlock();
+        await this.commitDerivationMutation(blockId, (state) => {
+          const currentBlock = state.block;
           if (!currentBlock || currentBlock.processingStatus === 'ready') return;
           currentBlock.shouldExtract = true;
         });
@@ -5231,28 +5305,28 @@ export class StrataGate {
     } else if (!summary || summary.status !== 'succeeded') {
       if (!this.isSessionMemoryEnabled()) {
         if (!this.jobCanRun(summary, options.retryFailed)) return [];
-        await this.commitMutation(() => {
-          const currentBlock = findLiveBlock();
-          const current = this.summaryJobs.get(blockId);
+        await this.commitDerivationMutation(blockId, (state) => {
+          const currentBlock = state.block;
+          const current = state.summaryJob;
           if (!currentBlock || currentBlock.processingStatus === 'ready' || !current || !this.jobCanRun(current, options.retryFailed)) return;
           currentBlock.shouldExtract = true;
-          this.summaryJobs.set(blockId, {
+          state.summaryJob = {
             ...current,
             status: 'skipped',
             lastError: null,
             nextRetryAt: null,
             updatedAt: toUtc8Iso(this.now()),
-          });
+          };
         });
       } else {
         if (!this.summarizer || !this.jobCanRun(summary, options.retryFailed)) return [];
-        const claimed = await this.commitMutation(() => {
-          const currentBlock = findLiveBlock();
-          const current = this.summaryJobs.get(blockId);
+        const claimed = await this.commitDerivationMutation(blockId, (state) => {
+          const currentBlock = state.block;
+          const current = state.summaryJob;
           if (!currentBlock || currentBlock.processingStatus === 'ready' || !current || !this.jobCanRun(current, options.retryFailed)) return null;
           const attempts = current.attempts + 1;
           const updatedAt = toUtc8Iso(this.now());
-          this.summaryJobs.set(blockId, {
+          state.summaryJob = {
             ...current,
             status: 'running',
             dismissedAt: undefined,
@@ -5261,7 +5335,7 @@ export class StrataGate {
             nextRetryAt: null,
             leaseUntil: new Date(this.now().getTime() + DERIVATION_LEASE_MS).toISOString(),
             updatedAt,
-          });
+          };
           return { attempts, updatedAt };
         });
         if (!claimed) return [];
@@ -5273,9 +5347,9 @@ export class StrataGate {
             || typeof generated.shouldExtract !== 'boolean') {
             throw new Error('Block summarizer returned invalid L0-L2 layers');
           }
-          await this.commitMutation(() => {
-            const currentBlock = findLiveBlock();
-            const current = this.summaryJobs.get(blockId);
+          await this.commitDerivationMutation(blockId, (state) => {
+            const currentBlock = state.block;
+            const current = state.summaryJob;
             if (!currentBlock || !current || current.status !== 'running'
               || current.attempts !== claimed.attempts || current.updatedAt !== claimed.updatedAt) {
               throw new StorageConflictError(this.namespace ?? '', this.revision, this.revision);
@@ -5285,13 +5359,13 @@ export class StrataGate {
             currentBlock.l1Summary = generated.l1Summary;
             currentBlock.l2Keypoints = [...generated.l2Keypoints];
             currentBlock.shouldExtract = generated.shouldExtract;
-            this.summaryJobs.set(blockId, {
+            state.summaryJob = {
               ...current,
               status: 'succeeded',
               lastError: null,
               nextRetryAt: null,
               updatedAt: toUtc8Iso(this.now()),
-            });
+            };
           });
         } catch (error) {
           if (error instanceof StorageConflictError) throw error;
@@ -5303,18 +5377,18 @@ export class StrataGate {
     liveBlock = findLiveBlock();
     if (!liveBlock || liveBlock.processingStatus === 'ready') return [];
     if (liveBlock.shouldExtract === false) {
-      await this.commitMutation(() => {
-        const currentBlock = findLiveBlock();
+      await this.commitDerivationMutation(blockId, (state) => {
+        const currentBlock = state.block;
         if (!currentBlock || currentBlock.processingStatus === 'ready' || currentBlock.shouldExtract !== false) return;
         const now = toUtc8Iso(this.now());
-        this.extractionJobs.set(blockId, {
+        state.extractionJob = {
           blockId,
           status: 'skipped',
-          attempts: this.extractionJobs.get(blockId)?.attempts ?? 0,
+          attempts: state.extractionJob?.attempts ?? 0,
           lastError: null,
           nextRetryAt: null,
           updatedAt: now,
-        });
+        };
         this.markBlockReady(currentBlock);
       });
       return [];
@@ -5339,19 +5413,19 @@ export class StrataGate {
   }
 
   private async failSummary(blockId: string, error: unknown, claimed?: { attempts: number; updatedAt: string }): Promise<void> {
-    await this.commitMutation(() => {
-      const job = this.summaryJobs.get(blockId);
+    await this.commitDerivationMutation(blockId, (state) => {
+      const job = state.summaryJob;
       if (!job) return;
       if (claimed && (job.status !== 'running' || job.attempts !== claimed.attempts || job.updatedAt !== claimed.updatedAt)) {
         throw new StorageConflictError(this.namespace ?? '', this.revision, this.revision);
       }
-      this.summaryJobs.set(blockId, {
+      state.summaryJob = {
         ...job,
         status: 'failed',
         lastError: errorMessage(error),
         nextRetryAt: isTerminalModelError(error) ? null : this.retryAt(job.attempts),
         updatedAt: toUtc8Iso(this.now()),
-      });
+      };
     });
   }
 
@@ -5388,18 +5462,18 @@ export class StrataGate {
     if (!initialTarget) return null;
     const blockId = initialTarget.id;
     const findLiveBlock = () => this.blocks.find((candidate) => candidate.id === blockId);
-    const claimed = await this.commitMutation(() => {
-      const currentBlock = findLiveBlock();
+    const claimed = await this.commitDerivationMutation(blockId, (state) => {
+      const currentBlock = state.block;
       if (!currentBlock || currentBlock.processingStatus === 'ready' || currentBlock.shouldExtract !== true) {
         return null;
       }
-      const current = this.extractionJobs.get(blockId);
+      const current = state.extractionJob;
       if (current !== undefined && !this.jobCanRun(current, options.retryFailed === true)) {
         return null;
       }
       const attempts = (current?.attempts ?? 0) + 1;
       const updatedAt = toUtc8Iso(this.now());
-      this.extractionJobs.set(blockId, {
+      state.extractionJob = {
         blockId,
         status: 'running',
         attempts,
@@ -5407,7 +5481,7 @@ export class StrataGate {
         nextRetryAt: null,
         leaseUntil: new Date(this.now().getTime() + DERIVATION_LEASE_MS).toISOString(),
         updatedAt,
-      });
+      };
       return { attempts, updatedAt };
     });
     if (!claimed) return null;
@@ -5461,38 +5535,38 @@ export class StrataGate {
       }));
     } catch (error) {
       if (error instanceof StorageConflictError) throw error;
-      await this.commitMutation(() => {
-        const job = this.extractionJobs.get(blockId);
+      await this.commitDerivationMutation(blockId, (state) => {
+        const job = state.extractionJob;
         if (!job) return;
         if (job.status !== 'running' || job.attempts !== claimed.attempts || job.updatedAt !== claimed.updatedAt) {
           throw new StorageConflictError(this.namespace ?? '', this.revision, this.revision);
         }
-        this.extractionJobs.set(blockId, {
+        state.extractionJob = {
           ...job,
           status: 'failed',
           lastError: errorMessage(error),
           nextRetryAt: isTerminalModelError(error) ? null : this.retryAt(job.attempts),
           updatedAt: toUtc8Iso(this.now()),
-        });
+        };
       });
       throw error;
     }
 
     if (result.shouldExtract && result.events.length === 0) {
       const reason = `Extractor requested extraction but returned no valid events${result.reason.trim() ? `: ${result.reason.trim()}` : '.'}`;
-      await this.commitMutation(() => {
-        const job = this.extractionJobs.get(blockId);
+      await this.commitDerivationMutation(blockId, (state) => {
+        const job = state.extractionJob;
         if (!job) return;
         if (job.status !== 'running' || job.attempts !== claimed.attempts || job.updatedAt !== claimed.updatedAt) {
           throw new StorageConflictError(this.namespace ?? '', this.revision, this.revision);
         }
-        this.extractionJobs.set(blockId, {
+        state.extractionJob = {
           ...job,
           status: 'failed',
           lastError: reason,
           nextRetryAt: this.retryAt(job.attempts),
           updatedAt: toUtc8Iso(this.now()),
-        });
+        };
       });
       throw new Error(reason);
     }
@@ -5528,7 +5602,104 @@ export class StrataGate {
       });
     }
 
-    return this.commitMutation(() => {
+    return this.withMutationQueue(async () => {
+      const currentBlock = findLiveBlock();
+      const job = this.extractionJobs.get(blockId);
+      if (!currentBlock || currentBlock.processingStatus === 'ready' || !job || job.status !== 'running'
+        || job.attempts !== claimed.attempts || job.updatedAt !== claimed.updatedAt) {
+        throw new StorageConflictError(this.namespace ?? '', this.revision, this.revision);
+      }
+      let fast = Boolean(this.storage?.commitRecords && this.namespace && !this.hasPendingRecordChanges()
+        && this.canReuseCommittedTopicState() && this.cachedTopicWakeTimes !== null);
+      const allowedIds = new Set([...allowedTimelineEventIds].filter(id => {
+        const event = this.findEvent(id); return event?.status === 'active' || event?.status === 'superseded';
+      }));
+      const candidates: EventCardInput[] = [];
+      const comparisons: EventCard[] = [];
+      const seen = new Set<string>();
+      if (fast) for (const event of result.shouldExtract ? result.events : []) {
+        const candidate = { ...event, sourceBlockId: blockId,
+          ...(event.temporal ? { temporal: restrictExtractionRelations(event.temporal, allowedIds) } : {}) };
+        if ((!candidate.quotes || candidate.quotes.length === 0) && candidate.sourceMessageIds.length > 0) {
+          const sourceIds = new Set(candidate.sourceMessageIds);
+          const quote = findBestVerbatimQuote(`${candidate.title} ${candidate.summary}`, currentBlock.l5Raw.filter(message => sourceIds.has(message.id)));
+          if (quote) { candidate.quotes = [quote]; candidate.quotesOrigin = 'auto_extracted'; }
+        }
+        const key = JSON.stringify(candidate);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const review = duplicateReviews.get(event);
+        const existing = review ? this.findEvent(review.id) : undefined;
+        if (review && existing?.status === 'active' && eventDuplicateStructuralCompatible(candidate, existing)
+          && eventDuplicateFingerprint(existing) === review.fingerprint) { fast = false; break; }
+        if (this.listAllEvents().some(current => current.status === 'active' && current.sourceBlockId === blockId && isExactEventDuplicate(candidate, current))
+          || comparisons.some(current => isExactEventDuplicate(candidate, current))) continue;
+        if (candidate.temporal?.supersedesEventIds?.some(id => (this.findEvent(id) || candidates.some(previous => previous.id === id)) && id !== candidate.id)) { fast = false; break; }
+        candidates.push(candidate);
+        comparisons.push(this.buildPassiveEventCard({ ...candidate, id: candidate.id ?? '__staged_comparison__' }));
+      }
+      if (fast) {
+        const wake = this.cachedTopicWakeTimes!;
+        const fresh = (time: number | null) => time === null || time === 0 || time > Date.now();
+        fast = candidates.length === 0 ? Object.values(wake).every(fresh)
+          : this.topicDirectory.canFastAppendVisibleEvents() && fresh(wake.bootstrap);
+      }
+      if (fast) {
+        const stagedEvents = candidates.map(candidate => this.buildPassiveEventCard(candidate));
+        const ids = new Set(this.listAllEvents().map(event => event.id));
+        for (const event of stagedEvents) {
+          if (ids.has(event.id)) throw new Error(`Duplicate event ID: ${event.id}`);
+          ids.add(event.id);
+        }
+        const blockCopy = { ...currentBlock };
+        this.markBlockReady(blockCopy);
+        const nextExtractionJob: ExtractionJob = { ...job, status: result.shouldExtract ? 'succeeded' : 'skipped',
+          lastError: null, nextRetryAt: null, updatedAt: toUtc8Iso(this.now()) };
+        const eventIds = stagedEvents.map(event => event.id);
+        let elementProjectionJob: ElementProjectionJob | undefined;
+        if (eventIds.length && !this.disableElementProjection) {
+          const now = toUtc8Iso(this.now());
+          elementProjectionJob = { id: this.elementIdFactory('proj'), sourceEventIds: eventIds, status: 'pending', attempts: 0,
+            elementIds: [], reason: null, lastError: null, createdAt: now, updatedAt: now };
+        }
+        const graphProjectionJobs: GraphProjectionJob[] = [];
+        if (eventIds.length && this.graphProjector && this.graphCanProcess()) {
+          const now = toUtc8Iso(this.now());
+          for (let i = 0; i < eventIds.length; i += GRAPH_PROJECTION_BATCH_SIZE) graphProjectionJobs.push({
+            id: this.graphIdFactory('gproj'), sourceEventIds: eventIds.slice(i, i + GRAPH_PROJECTION_BATCH_SIZE),
+            projectorVersion: KNOWLEDGE_GRAPH_PROJECTOR_VERSION, status: 'pending', attempts: 0, priority: 1000, nodeIds: [], edgeIds: [],
+            createdEpoch: this.currentGraphPolicy().epoch, nameProvenanceRecoveryVersion: 1,
+            reason: null, lastError: null, nextRetryAt: null, createdAt: now, updatedAt: now,
+          });
+        }
+        const markIncrementalTopicDue = stagedEvents.length > 0;
+        const committed = await this.storage!.commitRecords!(this.namespace!, this.revision, {
+          kind: 'extraction-complete', block: blockCopy, extractionJob: nextExtractionJob, events: stagedEvents,
+          ...(elementProjectionJob ? { elementProjectionJob } : {}), graphProjectionJobs, graphEpoch: this.graphEpoch,
+          leaseGuard: { kind: 'extraction', id: blockId, attempts: job.attempts, leaseUntil: job.leaseUntil ?? null },
+          markIncrementalTopicDue, updatedAt: toUtc8Iso(this.now()),
+        });
+        this.revision = committed.revision;
+        this.events.push(...stagedEvents);
+        const baseline = this.committedMetadata!;
+        baseline.events.push(...structuredClone(stagedEvents));
+        currentBlock.processingStatus = blockCopy.processingStatus;
+        currentBlock.pointerCurrentLevel = blockCopy.pointerCurrentLevel;
+        Object.assign(currentBlock, { surfaceCurrentLevel: blockCopy.surfaceCurrentLevel });
+        const index = baseline.blocks.findIndex(block => block.id === blockId);
+        const raw = baseline.blocks[index]!.l5Raw;
+        baseline.blocks[index] = structuredClone(copyBlockWithoutRaw(currentBlock));
+        baseline.blocks[index]!.l5Raw = raw;
+        this.extractionJobs.set(blockId, nextExtractionJob);
+        const jobIndex = baseline.extractionJobs.findIndex(item => item.blockId === blockId);
+        if (jobIndex < 0) baseline.extractionJobs.push({ ...nextExtractionJob }); else baseline.extractionJobs[jobIndex] = { ...nextExtractionJob };
+        if (elementProjectionJob) { this.elementProjectionJobs.set(elementProjectionJob.id, elementProjectionJob); baseline.elementProjectionJobs.push(structuredClone(elementProjectionJob)); }
+        if (!committed.suppressedGraphJobs) for (const graphJob of graphProjectionJobs) { this.graphProjectionJobs.set(graphJob.id, graphJob); baseline.graphProjectionJobs.push(structuredClone(graphJob)); }
+        if (markIncrementalTopicDue) this.cachedTopicWakeTimes = { ...this.cachedTopicWakeTimes!, incremental: 0 };
+        this.registerCommittedReadyPayloads();
+        return stagedEvents;
+      }
+      return this.applyMutation(() => {
       const currentBlock = findLiveBlock();
       const job = this.extractionJobs.get(blockId);
       if (!currentBlock || currentBlock.processingStatus === 'ready' || !job || job.status !== 'running'
@@ -5600,6 +5771,7 @@ export class StrataGate {
       this.markBlockReady(currentBlock);
       return extracted;
     });
+    });
   }
 
   private async projectEligibleElements(): Promise<ElementCard[] | null> {
@@ -5648,7 +5820,12 @@ export class StrataGate {
             return;
           }
           if (kind === 'topic') this.topicDirectory.renewLease(id, attempts, claimedAt, until);
-          else current.leaseUntil = until;
+          else {
+            current.leaseUntil = until;
+            const baseline = kind === 'summary' ? this.committedMetadata?.summaryJobs : kind === 'extraction' ? this.committedMetadata?.extractionJobs : undefined;
+            const saved = baseline?.find(job => job.blockId === id && job.status === 'running' && job.attempts === attempts && job.updatedAt === claimedAt);
+            if (saved) saved.leaseUntil = until;
+          }
           failure = undefined;
         }).catch((error: unknown) => { failure = error; }).finally(() => { pending = undefined; });
     }, (kind === 'topic' ? TOPIC_LEASE_MS : DERIVATION_LEASE_MS) / 3);
@@ -5663,8 +5840,8 @@ export class StrataGate {
     } finally { clearInterval(timer); await pending; }
   }
 
-  private async commitMutation<T>(mutation: () => T | Promise<T>, graphEpoch?: number): Promise<T> {
-    return this.withMutationQueue(() => this.applyMutation(mutation, graphEpoch));
+  private async commitMutation<T>(mutation: () => T | Promise<T>, graphEpoch?: number, options?: { skipTopicSync?: boolean }): Promise<T> {
+    return this.withMutationQueue(() => this.applyMutation(mutation, graphEpoch, options));
   }
 
   private hasPendingRecordChanges(): boolean {
@@ -5713,10 +5890,16 @@ export class StrataGate {
   }
 
   /** The caller owns mutationQueue, including any no-op preflight. */
-  private async applyMutation<T>(mutation: () => T | Promise<T>, graphEpoch?: number): Promise<T> {
+  private synchronizeTopics(): void {
+    const events = this.listAllEvents();
+    const versions = this.topicDirectory.synchronize(events, toUtc8Iso(this.now()));
+    this.cachedTopicWakeTimes = this.topicDirectory.nextWakeTimes(events, Date.now(), versions);
+  }
+
+  private async applyMutation<T>(mutation: () => T | Promise<T>, graphEpoch?: number, options?: { skipTopicSync?: boolean }): Promise<T> {
     if (!this.storage) {
       const result = await mutation();
-      this.topicDirectory.synchronize(this.listAllEvents(), toUtc8Iso(this.now()));
+      this.synchronizeTopics();
       return result;
     }
 
@@ -5730,7 +5913,12 @@ export class StrataGate {
     try {
       const result = await mutation();
       this.pruneDeletedDeferredPayloads();
-      this.topicDirectory.synchronize(this.listAllEvents(), toUtc8Iso(this.now()));
+      const cached = this.cachedTopicWakeTimes;
+      const canSkip = options?.skipTopicSync === true && cached !== null && this.canReuseCommittedTopicState()
+        && Object.values(cached).every(time => time === null || time === 0 || time > Date.now())
+        && isDeepStrictEqual(this.events, this.committedMetadata?.events)
+        && isDeepStrictEqual(this.agentEvents, this.committedMetadata?.agentEvents);
+      if (!canSkip) this.synchronizeTopics();
       await this.persist(before, graphEpoch);
       this.registerCommittedReadyPayloads();
       return result;
@@ -5797,7 +5985,7 @@ export class StrataGate {
     this.savingMetadata = snapshot;
     try {
       this.revision = before && this.storage.saveChanges
-        ? await this.storage.saveChanges(this.namespace, this.committedMetadata ?? before, snapshot, this.revision, delta, guards, graphEpoch)
+        ? await this.storage.saveChanges(this.namespace, this.committedMetadata ?? before, snapshot, this.revision, delta, guards, graphEpoch, this.cachedTopicWakeTimes ?? undefined)
         : await this.storage.save(this.namespace, snapshot, this.revision, delta, guards, graphEpoch);
     } finally {
       this.savingMetadata = undefined;
@@ -5815,7 +6003,9 @@ export class StrataGate {
       const current = this.graphProjectionJobs.get(job.id);
       if (current?.status === 'running' && current.attempts === job.attempts && current.updatedAt === job.updatedAt) current.leaseUntil = job.leaseUntil ?? null;
     }
+    const topicRevisionBeforeMerge = this.topicDirectory.revision;
     for (const job of snapshot.memoryTopicState?.jobs ?? []) if (job.leaseUntil) this.topicDirectory.renewLease(job.id, job.attempts, job.updatedAt, job.leaseUntil);
+    if (this.topicDirectory.revision !== topicRevisionBeforeMerge) this.cachedTopicWakeTimes = null;
     this.pendingRawUpserts.clear();
     this.pendingRawDeletes.clear();
     this.committedMetadata = snapshot;
@@ -5870,7 +6060,7 @@ export class StrataGate {
       ? structuredClone(copy.memoryTopicState)
       : undefined;
     this.topicDirectory.restore(copy.memoryTopicState);
-    this.topicDirectory.synchronize(this.listAllEvents(), toUtc8Iso(this.now()));
+    this.synchronizeTopics();
     this.validateReferences();
     if (committed) {
       this.committedMetadata = captureMutationState(this.snapshotView());
