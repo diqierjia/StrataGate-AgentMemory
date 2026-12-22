@@ -4391,7 +4391,7 @@ export class StrataGate {
     const block: MemoryBlock = {
       id: blockId,
       threadId,
-      sequence: Math.max(0, ...this.blocks.map(({ sequence }) => sequence)) + 1,
+      sequence: this.nextBlockSequence(),
       startTurn: 1,
       endTurn: 1,
       createdAt: importedAt,
@@ -4430,7 +4430,7 @@ export class StrataGate {
     const block: MemoryBlock = {
       id: blockId,
       threadId,
-      sequence: Math.max(0, ...this.blocks.map(({ sequence }) => sequence)) + 1,
+      sequence: this.nextBlockSequence(),
       startTurn: 1,
       endTurn: 1,
       createdAt: recordedAt,
@@ -5135,25 +5135,33 @@ export class StrataGate {
     return selected;
   }
 
+  private nextBlockSequence(): number {
+    let maxSequence = 0;
+    for (const block of this.blocks) {
+      if (block.sequence > maxSequence) maxSequence = block.sequence;
+    }
+    return maxSequence + 1;
+  }
+
   private async sealOpenTail(threadId: string | undefined): Promise<MemoryBlock> {
     const raw = this.pendingBlockMessages(threadId);
     if (raw.filter((message) => message.role === 'user').length < this.blockTurnSize) {
       throw new Error('Open tail does not contain enough turns to seal a block');
     }
     const deterministic = deterministicBlockLayers(raw);
-    const sequence = this.blocks.length + 1;
-    const threadBlocks = this.threadBlocks(threadId);
-    const previous = threadBlocks.at(-1);
-    const compressedCount = threadBlocks.filter((candidate) => this.isCompressedBlock(candidate)).length;
-    const blockPosition = compressedCount + 1;
-    const startTurn = previous ? previous.endTurn + 1 : 1;
-    const endTurn = startTurn + this.blockTurnSize - 1;
-    const sessionMemoryEnabled = this.isSessionMemoryEnabled();
     return this.commitMutation(() => {
       const currentRaw = this.pendingBlockMessages(threadId);
       if (!sameIds(currentRaw.map((message) => message.id), raw.map((message) => message.id))) {
         throw new Error('Open tail changed while the block summary was being prepared');
       }
+      const sequence = this.nextBlockSequence();
+      const threadBlocks = this.threadBlocks(threadId);
+      const previous = threadBlocks.at(-1);
+      const compressedCount = threadBlocks.filter((candidate) => this.isCompressedBlock(candidate)).length;
+      const blockPosition = compressedCount + 1;
+      const startTurn = previous ? previous.endTurn + 1 : 1;
+      const endTurn = startTurn + this.blockTurnSize - 1;
+      const sessionMemoryEnabled = this.isSessionMemoryEnabled();
       const block: MemoryBlock = {
         id: this.idFactory('blk'),
         ...(threadId ? { threadId } : {}),

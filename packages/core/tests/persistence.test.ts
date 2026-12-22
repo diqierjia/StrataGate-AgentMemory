@@ -979,4 +979,124 @@ describe('SQLite persistence', () => {
     expect(restored.listElementProjectionJobs()[0]?.status).toBe('completed');
     await restored.close();
   });
+
+  it('seals open tail using max block sequence + 1 when persisted sequences are sparse', async () => {
+    const filename = await databasePath();
+    const idFactory = ids();
+    const storage = new SqliteStorage({ filename });
+    const first = await StrataGate.openWithStorage({
+      storage,
+      namespace: 'project:sparse-seq',
+      blockTurnSize: 1,
+      summarizer,
+      extractor,
+      idFactory,
+      now: fixedNow,
+    });
+    try {
+      await first.appendTurn({ user: 'Turn 1', assistant: 'Reply 1' });
+      await first.appendTurn({ user: 'Turn 2', assistant: 'Reply 2' });
+    } finally {
+      await first.close();
+    }
+
+    // Simulate sparse historical block sequences (e.g. after offline pruning) where sequence = length + 1 already exists.
+    const rawDb = new Database(filename);
+    try {
+      rawDb.prepare(`
+        UPDATE blocks
+        SET sequence = CASE sequence WHEN 1 THEN 3 WHEN 2 THEN 10 ELSE sequence END
+        WHERE namespace = 'project:sparse-seq'
+      `).run();
+    } finally {
+      rawDb.close();
+    }
+
+    const reopenedStorage = new SqliteStorage({ filename });
+    const reopened = await StrataGate.openWithStorage({
+      storage: reopenedStorage,
+      namespace: 'project:sparse-seq',
+      blockTurnSize: 1,
+      summarizer,
+      extractor,
+      idFactory,
+      now: fixedNow,
+    });
+    try {
+      await reopened.appendTurn({ user: 'Turn 3', assistant: 'Reply 3' });
+      const sequences = reopened.listBlocks().map((block) => block.sequence);
+      expect(sequences).toEqual([3, 10, 11]);
+    } finally {
+      await reopened.close();
+    }
+
+    const restored = await StrataGate.openWithStorage({
+      storage: new SqliteStorage({ filename }), namespace: 'project:sparse-seq',
+      blockTurnSize: 1, summarizer, extractor, idFactory, now: fixedNow,
+    });
+    try {
+      expect(restored.listBlocks().map((block) => block.sequence)).toEqual([3, 10, 11]);
+      const preview = await restored.previewExternalMemoryImport({
+        text: 'Imported memory about gardening.',
+        extractor: async () => ({ candidates: [{ title: 'Gardening', summary: 'The user grows roses.' }] }),
+        decider: async () => ({ action: 'ADD' }),
+      });
+      const imported = await restored.commitExternalMemoryImport({
+        text: 'Imported memory about gardening.', importedAt: preview.importedAt, baseRevision: preview.baseRevision,
+        candidates: preview.decisions.map(({ candidate }) => candidate), decisions: preview.decisions,
+      });
+      expect(restored.listBlocks().find((block) => block.id === imported.sourceBlockId)?.sequence).toBe(12);
+      const recorded = await restored.recordAgentEvent({ content: 'The user collects rare stamps.' });
+      expect(recorded.recorded).toBe(true);
+      const agentEvent = restored.listAgentEvents().find((event) => event.id === recorded.eventId);
+      expect(restored.listBlocks().find((block) => block.id === agentEvent?.sourceBlockId)?.sequence).toBe(13);
+      expect(restored.listBlocks().map((block) => block.sequence)).toEqual([3, 10, 11, 12, 13]);
+    } finally {
+      await restored.close();
+    }
+    const final = await StrataGate.openWithStorage({
+      storage: new SqliteStorage({ filename }), namespace: 'project:sparse-seq',
+    });
+    try {
+      expect(final.listBlocks().map((block) => block.sequence)).toEqual([3, 10, 11, 12, 13]);
+    } finally {
+      await final.close();
+    }
+  });
+
+  it('assigns unique block sequences when different threads seal and agent events write concurrently', async () => {
+    const filename = await databasePath();
+    const namespace = 'project:concurrent-seq';
+    const memory = await StrataGate.openWithStorage({
+      storage: new SqliteStorage({ filename }), namespace, blockTurnSize: 1,
+      summarizer: nonExtractingSummarizer, idFactory: ids(), now: fixedNow,
+      disableElementProjection: true,
+    });
+    let blockIds: string[] = [];
+    try {
+      const [turnA, turnB, recorded] = await Promise.all([
+        memory.appendTurn({ threadId: 'thread-a', user: 'A', assistant: 'Reply A' }),
+        memory.appendTurn({ threadId: 'thread-b', user: 'B', assistant: 'Reply B' }),
+        memory.recordAgentEvent({ content: 'The user prefers tea over coffee.' }),
+      ]);
+      expect(turnA.sealedBlock).toBeTruthy();
+      expect(turnB.sealedBlock).toBeTruthy();
+      expect(recorded.recorded).toBe(true);
+      const blocks = memory.listBlocks();
+      expect(blocks.map((block) => block.sequence)).toEqual([1, 2, 3]);
+      const conversationBlocks = blocks.filter((block) => block.threadId === 'thread-a' || block.threadId === 'thread-b');
+      expect(conversationBlocks.map((block) => block.threadId).sort()).toEqual(['thread-a', 'thread-b']);
+      expect(conversationBlocks.map((block) => [block.startTurn, block.endTurn, block.pointerAnchorBlockPosition])).toEqual([[1, 1, 1], [1, 1, 1]]);
+      blockIds = blocks.map((block) => block.id);
+    } finally {
+      await memory.close();
+    }
+    const restored = await StrataGate.openWithStorage({ storage: new SqliteStorage({ filename }), namespace });
+    try {
+      expect(restored.listBlocks().map((block) => block.sequence)).toEqual([1, 2, 3]);
+      expect(restored.listBlocks().map((block) => block.id)).toEqual(blockIds);
+    } finally {
+      await restored.close();
+    }
+  });
 });
