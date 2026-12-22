@@ -5149,19 +5149,19 @@ export class StrataGate {
       throw new Error('Open tail does not contain enough turns to seal a block');
     }
     const deterministic = deterministicBlockLayers(raw);
-    const sequence = this.nextBlockSequence();
-    const threadBlocks = this.threadBlocks(threadId);
-    const previous = threadBlocks.at(-1);
-    const compressedCount = threadBlocks.filter((candidate) => this.isCompressedBlock(candidate)).length;
-    const blockPosition = compressedCount + 1;
-    const startTurn = previous ? previous.endTurn + 1 : 1;
-    const endTurn = startTurn + this.blockTurnSize - 1;
-    const sessionMemoryEnabled = this.isSessionMemoryEnabled();
     return this.commitMutation(() => {
       const currentRaw = this.pendingBlockMessages(threadId);
       if (!sameIds(currentRaw.map((message) => message.id), raw.map((message) => message.id))) {
         throw new Error('Open tail changed while the block summary was being prepared');
       }
+      const sequence = this.nextBlockSequence();
+      const threadBlocks = this.threadBlocks(threadId);
+      const previous = threadBlocks.at(-1);
+      const compressedCount = threadBlocks.filter((candidate) => this.isCompressedBlock(candidate)).length;
+      const blockPosition = compressedCount + 1;
+      const startTurn = previous ? previous.endTurn + 1 : 1;
+      const endTurn = startTurn + this.blockTurnSize - 1;
+      const sessionMemoryEnabled = this.isSessionMemoryEnabled();
       const block: MemoryBlock = {
         id: this.idFactory('blk'),
         ...(threadId ? { threadId } : {}),
