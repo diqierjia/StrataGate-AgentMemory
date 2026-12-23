@@ -8,7 +8,6 @@ import {
   jsonBody,
   numeric,
   readJsonBody,
-  requiredSnapshot,
   sendJson,
   type WebRequest,
   type WebResponse,
@@ -211,7 +210,7 @@ export async function handleFeedback(runtime: StrataGateRuntime, req: WebRequest
 export async function handleDuplicates(runtime: StrataGateRuntime, req: WebRequest, url: URL, res: WebResponse): Promise<void> {
   const namespace = url.searchParams.get('namespace')?.trim() ?? ''
   if (!namespace) throw new AdminHttpError(400, 'namespace is required')
-  await requiredSnapshot(runtime, namespace)
+  if (!(runtime.hasAdminNamespace ? await runtime.hasAdminNamespace(namespace) : await runtime.adminReadModel(namespace))) throw new AdminHttpError(404, `Unknown StrataGate namespace: ${namespace}`)
   if (req.method === 'GET') {
     const queue = url.searchParams.get('queue') ?? 'all'
     if (!DUPLICATE_QUEUES.has(queue)) throw new AdminHttpError(400, 'Invalid duplicate queue')
@@ -399,7 +398,7 @@ export async function handleJobDismiss(runtime: StrataGateRuntime, req: WebReque
     && (typeof input.kind !== 'string' || !DISMISSIBLE_JOB_KINDS.has(input.kind) || typeof input.id !== 'string' || !input.id.trim()))) {
     throw new AdminHttpError(400, 'Invalid job dismissal')
   }
-  await requiredSnapshot(runtime, namespace)
+  if (!(runtime.hasAdminNamespace ? await runtime.hasAdminNamespace(namespace) : await runtime.adminReadModel(namespace))) throw new AdminHttpError(404, `Unknown StrataGate namespace: ${namespace}`)
   sendJson(res, 200, await runtime.adminDismissFailedJob(namespace, input.dismissAll === true ? { dismissAll: true } : {
     kind: input.kind as 'block-summary' | 'event-extraction' | 'graph-projection' | 'topic-projection',
     id: input.id as string,

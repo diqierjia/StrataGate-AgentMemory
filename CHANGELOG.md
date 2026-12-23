@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.38
+
+- 补齐 SQLite 复合索引、消除管理台/Dreaming/设置同步全量读取，并建立永久大库基准与 CI 扩展性防线（Issue #265 性能根治第三波，PR #282）：
+  - 在 `SqliteStorage` 增量新增 8 个向后兼容复合索引（`events/agent_events/memory_topics/memory_topic_jobs` 的 `(namespace, position)`，`event_sources/agent_event_sources` 的 `(namespace, event_id, position)` 与 `(namespace, message_id)`），19 条核心查询计划全部消除 `SCAN` 与 `USE TEMP B-TREE`；将启动全表 `SCAN event_vectors` 改为由触发器维护的按命名空间脏表按需清理；`reviewDuplicateEvents` 与 `undoDuplicateReview` 改为仅捕获受影响集合，不再调用双全量 `exportSnapshot()`。
+  - `syncConfiguredSettings` 及三项衰减/块大小设置保存改为直接 SQL 更新 `memory_spaces`；Dreaming 轮询、Agent 记忆列表、图谱预览、重复整理页（含嵌套扫描改为 `O(1)` 映射）、冷启动目录与 Web 管理台全路由全面切换至轻量导航模型与按需消息水合，常规管理台读取零 `storage.load()` / 零 `exportSnapshot()`。
+  - 新增 `npm run benchmark:large-db`（`scripts/benchmark-large-db.mjs`）万级大库一键基准与永久性 CI 守卫单测（`scalability-guardrails.test.ts` / `scalability-static-guardrails.test.ts`），持续拦截查询计划退化、无上限 `...arr` 展开爆栈与热路径回退全量读取。
+
 ## 0.4.37
 
 - 优化大库后台写入事务与主题同步热路径，消除高频任务认领与事件落库时的全量快照克隆、全量校验与重复主题指纹重算（Issue #265 性能根治第二波，PR #280）：

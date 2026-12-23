@@ -91,7 +91,7 @@ export function sourceMessages(snapshot: AdminReadModel, ids?: ReadonlySet<strin
 }
 
 export async function requiredSnapshot(runtime: StrataGateRuntime, namespace: string): Promise<AdminReadModel> {
-  const snapshot = await runtime.adminSnapshot(namespace)
+  const snapshot = await (runtime.adminReadModel ? runtime.adminReadModel(namespace) : runtime.adminSnapshot(namespace))
   if (!snapshot) throw new AdminHttpError(404, `Unknown StrataGate namespace: ${namespace}`)
   return snapshot
 }

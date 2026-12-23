@@ -381,11 +381,12 @@ const undoJson = (value: unknown): string => JSON.stringify(value ?? null, (_key
   item && typeof item === 'object' && !Array.isArray(item)
     ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a.localeCompare(b))) : item);
 const undoHash = (value: unknown): string => createHash('sha256').update(undoJson(value)).digest('hex');
-function duplicateUndoProjections(snapshot: StrataGateSnapshot, ids: string[]): string {
+type DuplicateReviewSlice = Pick<StrataGateSnapshot, 'events' | 'agentEvents' | 'elementProjectionJobs' | 'graphProjectionJobs' | 'experiences' | 'memoryTopicState' | 'elements' | 'graphNodes' | 'graphEdges'>;
+function duplicateUndoProjections(snapshot: DuplicateReviewSlice, ids: string[]): string {
   return undoHash([snapshot.elementProjectionJobs, snapshot.graphProjectionJobs].map(jobs => jobs
     .filter(job => job.sourceEventIds.some(id => ids.includes(id))).sort((a, b) => a.id.localeCompare(b.id))));
 }
-function duplicateUndoDerived(snapshot: StrataGateSnapshot, ids: string[]): string {
+function duplicateUndoDerived(snapshot: DuplicateReviewSlice, ids: string[]): string {
   return undoHash([snapshot.elements, snapshot.graphNodes, snapshot.graphEdges].map(values => values
     .filter(value => value.sourceEventIds.some(id => ids.includes(id))).sort((a, b) => a.id.localeCompare(b.id))));
 }
@@ -4118,17 +4119,40 @@ export class StrataGate {
     return this.commitMutation(() => this.selectDuplicateEventInMemory(pair, keepId));
   }
 
+  private duplicateReviewSlice(): DuplicateReviewSlice {
+    return {
+      events: structuredClone(this.events), agentEvents: structuredClone(this.agentEvents),
+      elementProjectionJobs: structuredClone([...this.elementProjectionJobs.values()]),
+      graphProjectionJobs: structuredClone([...this.graphProjectionJobs.values()]),
+      experiences: structuredClone(this.experiences),
+      memoryTopicState: this.topicDirectory.snapshot(this.listAllEvents()),
+      elements: this.elements, graphNodes: this.graphNodes, graphEdges: this.graphEdges,
+    };
+  }
+
+  private restoreDuplicateReviewSlice(slice: DuplicateReviewSlice): void {
+    replaceArray(this.events, slice.events);
+    replaceArray(this.agentEvents, slice.agentEvents ?? []);
+    this.elementProjectionJobs.clear();
+    for (const job of slice.elementProjectionJobs ?? []) this.elementProjectionJobs.set(job.id, job);
+    this.graphProjectionJobs.clear();
+    for (const job of slice.graphProjectionJobs ?? []) this.graphProjectionJobs.set(job.id, job);
+    replaceArray(this.experiences, slice.experiences ?? []);
+    this.topicDirectory.restore(slice.memoryTopicState);
+    this.eventSearchCache.clear();
+  }
+
   /** The server journals the inverse before the core commit, so a crash cannot lose undo evidence. */
   async reviewDuplicateEvents(pair: EventDuplicatePair, keepId: string, mode: 'merge' | 'select',
     prepareUndo: (undo: DuplicateReviewUndo) => void, draft?: EventMergeDraft, origin: 'automatic' | 'manual' = 'automatic'): Promise<boolean> {
     if (draft !== undefined && !validEventMergeDraft(draft)) throw new TypeError('Invalid merged memory draft');
     const applied = await this.commitMutation(() => {
-      const before = this.exportSnapshot();
+      const before = this.duplicateReviewSlice();
       const ok = mode === 'select' ? this.selectDuplicateEventInMemory(pair, keepId)
         : this.archiveDuplicateEventInMemory(pair, keepId, true, true, draft, origin === 'manual');
       if (!ok) return false;
       this.topicDirectory.synchronize(this.listAllEvents(), toUtc8Iso(this.now()));
-      const after = this.exportSnapshot();
+      const after = this.duplicateReviewSlice();
       const changes: DuplicateReviewUndo['changes'] = [];
       for (const collection of ['events', 'agentEvents', 'elementProjectionJobs', 'graphProjectionJobs', 'experiences'] as const) {
         const old = new Map<string, unknown>((before[collection] ?? []).map(value => [value.id, value]));
@@ -4143,7 +4167,7 @@ export class StrataGate {
         prepareUndo({ version: 1, changes, affectedEventIds,
           derivedFingerprint: duplicateUndoDerived(after, affectedEventIds),
           projectionFingerprint: duplicateUndoProjections(after, affectedEventIds), topicBefore: before.memoryTopicState, topicAfter: after.memoryTopicState });
-      } catch (error) { this.restoreSnapshot(before); throw error; }
+      } catch (error) { this.restoreDuplicateReviewSlice(before); throw error; }
       return true;
     });
     // A merge rewrites the kept card's body (merged title/summary), so its
@@ -4158,7 +4182,7 @@ export class StrataGate {
   /** Restore only this operation's changed records. Unrelated writes and original evidence survive. */
   async undoDuplicateReview(undo: DuplicateReviewUndo): Promise<boolean> {
     return this.commitMutation(() => {
-      const current = this.exportSnapshot();
+      const current = this.duplicateReviewSlice();
       const find = ({ collection, id }: DuplicateReviewUndo['changes'][number]) => current[collection]?.find(value => value.id === id);
       // Already restored after an interrupted journal checkpoint is safe to acknowledge again.
       if (undo.changes.every(change => undoJson(find(change)) === undoJson(change.before))) return true;

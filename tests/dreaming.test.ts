@@ -2150,7 +2150,7 @@ describe('Dreaming Agent orchestration and admin API', () => {
     const internal = runtime as any
     internal.config.dailyNotesEnabled = false
     vi.spyOn(runtime, 'adminNamespaces').mockResolvedValue(['aaa-old', 'zzz-new'])
-    vi.spyOn(runtime, 'adminSnapshot').mockImplementation(async namespace => ({
+    vi.spyOn(runtime, 'adminReadModel').mockImplementation(async namespace => ({
       blocks: [], events: [], openTail: [{ createdAt: namespace === 'aaa-old' ? '2026-01-01T00:00:00Z' : '2026-02-01T00:00:00Z' }],
     } as any))
     expect(await internal.automaticDreamingNamespaces()).toEqual(['zzz-new', 'aaa-old'])
@@ -2195,7 +2195,7 @@ describe('Dreaming Agent orchestration and admin API', () => {
     internal.config.dailyNotesEnabled = false
     runtime.setDreamingHost({ run: async () => {}, open: async () => '', close: async () => {} }, 'memory')
     const paused = { id: 'paused', status: 'paused', scope: 'memory', trigger: 'automatic', reason, ...(!resumes ? { interrupted: true } : {}), ...(pauseReason ? { pauseReason } : {}) }
-    vi.spyOn(runtime, 'adminSnapshot').mockResolvedValue({ memoryTopicState: { dreaming: paused } } as any)
+    vi.spyOn(runtime, 'adminTopicStateMeta').mockResolvedValue({ revision: 0, dreaming: paused } as any)
     vi.spyOn(internal, 'automaticDreamingNamespaces').mockResolvedValue(['workspace'])
     const dreaming = vi.fn(async () => ({ ...paused, status: 'running' }))
     vi.spyOn(internal, 'retryExternalImportWrite').mockImplementation(async (...args: unknown[]) => (args[1] as any)({ dreaming, canStartAutomaticMemoryDreaming: () => false }))
@@ -2243,8 +2243,8 @@ describe('Dreaming Agent orchestration and admin API', () => {
       checkWorkspace: async namespace => ({ available: namespace !== 'missing' }),
       isSessionArchived: id => id === 'archived-session' }, 'memory')
     vi.spyOn(internal, 'automaticDreamingNamespaces').mockResolvedValue(['missing', 'archived', 'valid'])
-    vi.spyOn(runtime, 'adminSnapshot').mockImplementation(async namespace => ({ memoryTopicState: namespace === 'archived'
-      ? { dreaming: { status: 'paused', scope: 'memory', sessionId: 'archived-session' } } : {} } as any))
+    vi.spyOn(runtime, 'adminTopicStateMeta').mockImplementation(async namespace => ({ revision: 0, ...(namespace === 'archived'
+      ? { dreaming: { status: 'paused', scope: 'memory', sessionId: 'archived-session' } } : {}) } as any))
     const started = { id: 'new', status: 'running', trigger: 'automatic' }
     const startRun = vi.fn(async () => started)
     vi.spyOn(internal, 'retryExternalImportWrite').mockImplementation(async (...args: unknown[]) => (args[1] as any)({

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 import {
   EVENT_DUPLICATE_REPAIR_VERSION, EVENT_DUPLICATE_AUTO_CONFIDENCE, eventDuplicateStructuralCompatible, eventDuplicateFingerprint, validEventMergeDraft,
-  scanEventDuplicates, type EventCard, type EventDuplicateDecision, type EventDuplicatePair, type StrataGateSnapshot, type DuplicateReviewUndo, type EventMergeDraft,
+  scanEventDuplicates, type EventCard, type EventDuplicateDecision, type EventDuplicatePair, type StrataGateSnapshot, type AdminReadModel, type DuplicateReviewUndo, type EventMergeDraft,
 } from '@diqier/stratagate'
 
 type WorkPair = EventDuplicatePair & { outcome?: 'merged' | 'selected' | 'kept' | 'failed'; keepId?: string; reason?: string; attempts?: number; nextAt?: number;
@@ -51,7 +51,7 @@ export class EventDuplicateMaintenance {
   /** Read-only details are separate from the compact overview and paginated by the caller. */
   details(namespace: string) { return structuredClone(this.read(namespace)?.pairs ?? []) }
 
-  async rescan(namespace: string, snapshot: StrataGateSnapshot, preserveReviewed = false): Promise<void> {
+  async rescan(namespace: string, snapshot: AdminReadModel, preserveReviewed = false): Promise<void> {
     const initial: RepairState = { version: EVENT_DUPLICATE_REPAIR_VERSION, scannedAt: new Date().toISOString(),
       scannedEvents: 0, status: 'pending', cursor: 0, pairs: [] }
     this.database.prepare(`INSERT OR IGNORE INTO stratagate_dsh_event_duplicate_repair (namespace, version, state_json) VALUES (?, ?, ?)`)
@@ -200,7 +200,7 @@ export class EventDuplicateMaintenance {
   }
 
   /** Checkpoint an interrupted human action without rerunning a model or applying a new choice. */
-  recoverManualChoices(namespace: string, snapshot: StrataGateSnapshot): boolean {
+  recoverManualChoices(namespace: string, snapshot: AdminReadModel): boolean {
     if (!this.read(namespace)?.pairs.some(pair => pair.manualResolution)) return false
     const owner = this.claim(namespace)
     if (!owner) return false
@@ -442,7 +442,7 @@ export class EventDuplicateMaintenance {
   }
 }
 
-export function sourceContext(event: EventCard, snapshot: StrataGateSnapshot) {
+export function sourceContext(event: EventCard, snapshot: AdminReadModel) {
   const ids = new Set(event.sourceMessageIds)
   const messages = [...snapshot.blocks.flatMap(({ l5Raw }) => l5Raw), ...snapshot.openTail].filter(({ id }) => ids.has(id))
   // No factual truncation: if evidence is too large the caller keeps both cards.
