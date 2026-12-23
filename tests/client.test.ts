@@ -64,6 +64,14 @@ function deepElementProps(tree: unknown): any[] {
 }
 
 describe('StrataGate Web client contract', () => {
+  it('keeps overview typography bounded on wide screens', () => {
+    const css = readFileSync(new URL('../src/client/01-navigation-and-styles.js', import.meta.url), 'utf8')
+    expect(css).toContain('--sg-overview-unit:clamp(.48px,.052cqi,.55px)')
+    expect(css).toContain('.sg-unified-top .sg-tab{font-size:max(13.5px,calc(26 * var(--sg-overview-unit)))}')
+    expect(css).toContain('.sg-unified-top .sg-brand-name{font-size:max(18px,calc(34 * var(--sg-overview-unit)))}')
+    expect(css).toContain('font:400 calc(124 * var(--sg-overview-unit))/.925')
+    expect(css).toContain('.sg-overview-page .sg-ov{max-width:1200px;margin-inline:auto}')
+  })
   it('dismisses one or all failures, refreshes the overview, and retains useful repair history', async () => {
     const fetch = vi.fn(async (_url: string, _options: { body: string }) => ({ ok: true, json: async () => ({ dismissed: 1 }) }))
     const refresh = vi.fn(async () => ({}))
