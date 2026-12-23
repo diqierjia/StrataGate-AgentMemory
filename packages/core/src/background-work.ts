@@ -19,6 +19,7 @@ export interface BackgroundWorkInput {
   agentEvents: readonly EventCard[];
   memoryTopicState?: MemoryTopicState;
   sealableTail: boolean;
+  precomputedTopicWakeTimes?: { incremental: number | null; bootstrap: number | null };
 }
 
 export interface BackgroundWorkTimes { core: number | null; incremental: number | null; bootstrap: number | null }
@@ -66,6 +67,9 @@ export function backgroundWorkTimes(input: BackgroundWorkInput, now = Date.now()
     if (time !== null) due.push(time);
     if (graphProjectionNeedsRecovery(job, events)) due.push(0);
   }
+  const finite = due.filter(Number.isFinite);
+  const core = finite.length ? finite.reduce((min, value) => Math.min(min, value), Infinity) : null;
+  if (input.precomputedTopicWakeTimes) return { core, ...input.precomputedTopicWakeTimes };
   const directory = new MemoryTopicDirectory();
   if (input.memoryTopicState) {
     // Scheduling only inspects job/version/membership eligibility; strip bulky
@@ -81,10 +85,6 @@ export function backgroundWorkTimes(input: BackgroundWorkInput, now = Date.now()
     directory.restore(undefined);
   }
   if (directory.needsInitialization()) directory.initializeBootstrap(events, new Date(now).toISOString());
-  else directory.synchronize(events, new Date(now).toISOString());
-  const finite = due.filter(Number.isFinite);
-  return {
-    core: finite.length ? finite.reduce((min, value) => Math.min(min, value), Infinity) : null,
-    ...directory.nextWakeTimes(events, now),
-  };
+  const versions = directory.synchronize(events, new Date(now).toISOString());
+  return { core, ...directory.nextWakeTimes(events, now, versions) };
 }

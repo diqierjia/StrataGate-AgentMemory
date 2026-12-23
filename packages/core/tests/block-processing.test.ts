@@ -10,6 +10,25 @@ const validSummary: BlockSummarizer = async (messages) => ({
 });
 
 describe('sealed Block processing boundary', () => {
+  it('yields to the event loop between pending blocks', async () => {
+    const observed: string[] = [];
+    let calls = 0;
+    const memory = StrataGate.inMemory({
+      blockTurnSize: 1,
+      summarizer: async () => {
+        calls++;
+        observed.push(`block:${calls}`);
+        if (calls === 1) setImmediate(() => observed.push('immediate'));
+        return { l0Title: 'stored', l0Tags: [], l1Summary: 'stored', l2Keypoints: [], shouldExtract: false };
+      },
+    });
+    try {
+      await memory.appendTurn({ user: 'one', assistant: 'a' }, { deferDerivation: true });
+      await memory.appendTurn({ user: 'two', assistant: 'b' }, { deferDerivation: true });
+      await memory.resumePendingWork();
+      expect(observed).toEqual(['block:1', 'immediate', 'block:2']);
+    } finally { await memory.close(); }
+  });
   it('seals three independent pending Blocks from 19 turns and preserves an open tail', async () => {
     const memory = StrataGate.inMemory({
       blockTurnSize: 6,

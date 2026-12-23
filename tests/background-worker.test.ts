@@ -440,16 +440,17 @@ describe('Issue #128 indexed background discovery', () => {
       await external.reloadFromStorage()
       await external.appendTurn({ user: 'external message', assistant: 'stored', threadId: 'external' }, { deferDerivation: true })
 
-      const saveChanges = vi.spyOn(SqliteStorage.prototype, 'saveChanges')
+      const commitRecords = vi.spyOn(SqliteStorage.prototype, 'commitRecords')
       releaseFirst?.()
       await firstPoll
 
       // Single failed commit aborts cleanly; finally still reloads live to the latest durable revision.
-      expect(saveChanges).toHaveBeenCalledTimes(1)
+      expect(commitRecords).toHaveBeenCalledTimes(1)
+      expect(commitRecords.mock.calls[0]![2].kind).toBe('extraction-complete')
       expect(extractor).toHaveBeenCalledTimes(1)
       expect(errors).not.toHaveBeenCalled()
       expect(live.storageRevision).toBe(external.storageRevision)
-      saveChanges.mockRestore()
+      commitRecords.mockRestore()
 
       const opens = vi.spyOn(StrataGate, 'open')
       await poll(runtime)
@@ -506,15 +507,16 @@ describe('Issue #128 indexed background discovery', () => {
       await external.reloadFromStorage()
       await external.appendTurn({ user: 'external write', assistant: 'stored', threadId: 'external' }, { deferDerivation: true })
 
-      const saveChanges = vi.spyOn(SqliteStorage.prototype, 'saveChanges')
+      const commitRecords = vi.spyOn(SqliteStorage.prototype, 'commitRecords')
       releaseFirst?.()
       await firstPoll
 
-      expect(saveChanges).toHaveBeenCalledTimes(1)
+      expect(commitRecords).toHaveBeenCalledTimes(1)
+      expect(commitRecords.mock.calls[0]![2].kind).toBe('extraction-complete')
       expect(extractor).toHaveBeenCalledTimes(1)
       expect(errors).not.toHaveBeenCalled()
       expect(live.storageRevision).toBe(external.storageRevision)
-      saveChanges.mockRestore()
+      commitRecords.mockRestore()
 
       await poll(runtime)
       expect(errors).not.toHaveBeenCalled()

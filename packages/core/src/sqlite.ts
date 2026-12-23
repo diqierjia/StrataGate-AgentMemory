@@ -12,6 +12,8 @@ import {
   assertValidSnapshot,
   cloneSnapshot,
   normalizeSnapshot,
+  normalizeSnapshotBlock,
+  normalizeSnapshotEvent,
   type ElementProjectionJob,
   type EventVectorEntry,
   type DerivationLeaseGuard,
@@ -1527,14 +1529,16 @@ export class SqliteStorage implements StorageAdapter {
     leaseGuards?: readonly DerivationLeaseGuard[],
     graphEpoch?: number,
     before?: StrataGateSnapshot,
+    topicWakeTimes?: { incremental: number | null; bootstrap: number | null },
   ): Promise<number> {
-    return this.saveUnit(namespace, snapshot, expectedRevision, rawMessageIndexDelta, leaseGuards, graphEpoch, before);
+    return this.saveUnit(namespace, snapshot, expectedRevision, rawMessageIndexDelta, leaseGuards, graphEpoch, before, topicWakeTimes);
   }
 
   async saveChanges(namespace: string, before: StrataGateSnapshot, snapshot: StrataGateSnapshot,
     expectedRevision: number, rawMessageIndexDelta?: RawMessageIndexDelta,
-    leaseGuards?: readonly DerivationLeaseGuard[], graphEpoch?: number): Promise<number> {
-    return this.save(namespace, snapshot, expectedRevision, rawMessageIndexDelta, leaseGuards, graphEpoch, before);
+    leaseGuards?: readonly DerivationLeaseGuard[], graphEpoch?: number,
+    topicWakeTimes?: { incremental: number | null; bootstrap: number | null }): Promise<number> {
+    return this.save(namespace, snapshot, expectedRevision, rawMessageIndexDelta, leaseGuards, graphEpoch, before, topicWakeTimes);
   }
 
   async commitRecords(namespace: string, expectedRevision: number, mutation: RecordMutation): Promise<RecordMutationResult> {
@@ -1544,6 +1548,9 @@ export class SqliteStorage implements StorageAdapter {
     const result = this.immediateTransaction(() => {
       const space = this.database.prepare('SELECT revision, current_turn FROM memory_spaces WHERE namespace = ?').get(key) as { revision: number; current_turn: number } | undefined;
       if (!space || space.revision !== expectedRevision) throw new StorageConflictError(key, expectedRevision, space?.revision ?? null);
+      let refreshCore = false;
+      let markIncrementalTopicDue = false;
+      let suppressedGraphJobs = false;
       if (mutation.kind === 'append') {
         if (mutation.receipt && this.database.prepare('SELECT 1 FROM ingestion_receipts WHERE namespace = ? AND receipt_id = ?').get(key, mutation.receipt.id)) {
           return { revision: space.revision, changed: false };
@@ -1585,7 +1592,7 @@ export class SqliteStorage implements StorageAdapter {
           const update = this.database.prepare(`UPDATE ${table} SET last_retrieved_at = ? WHERE namespace = ? AND id = ?`);
           for (const id of new Set(ids)) update.run(mutation.lastRetrievedAt, key, id);
         }
-      } else {
+      } else if (mutation.kind === 'memory-use') {
         if (mutation.receipt) {
           const existing = this.database.prepare('SELECT event_ids_json, element_ids_json, audit_json FROM usage_receipts WHERE namespace = ? AND receipt_id = ?').get(key, mutation.receipt.id) as { event_ids_json: string; element_ids_json: string; audit_json: string } | undefined;
           if (existing) {
@@ -1601,14 +1608,133 @@ export class SqliteStorage implements StorageAdapter {
         }
         if (mutation.receipt) this.database.prepare('INSERT INTO usage_receipts(namespace, receipt_id, event_ids_json, element_ids_json, audit_json, created_at) VALUES (?, ?, ?, ?, ?, ?)')
           .run(key, mutation.receipt.id, JSON.stringify(mutation.receipt.eventIds), JSON.stringify(mutation.receipt.elementIds), JSON.stringify(mutation.receipt.audit ?? {}), mutation.receipt.createdAt);
+      } else if (mutation.kind === 'extraction-complete') {
+        refreshCore = !this.database.prepare('SELECT 1 FROM background_work_dirty WHERE namespace = ?').get(key);
+        markIncrementalTopicDue = refreshCore && mutation.markIncrementalTopicDue;
+        const status = (this.database.prepare('SELECT status FROM block_summary_jobs WHERE namespace = ? AND block_id = ?').get(key, mutation.block.id) as { status: string } | undefined)?.status;
+        normalizeSnapshotBlock({ ...mutation.block } as MemoryBlock, status === 'skipped');
+        for (const event of mutation.events) {
+          if (typeof event.sourceBlockId !== 'string' || !event.sourceBlockId.trim()) throw new TypeError('Event source block is required');
+          normalizeSnapshotEvent(structuredClone(event));
+        }
+        this.assertSingleDerivationLease(key, 'extraction_jobs', 'extraction', mutation.extractionJob, expectedRevision, mutation.leaseGuard);
+        if (mutation.leaseGuard?.kind === 'extraction' && mutation.leaseGuard.id !== mutation.extractionJob.blockId) {
+          const guard = mutation.leaseGuard;
+          this.assertSingleDerivationLease(key, 'extraction_jobs', 'extraction', { blockId: guard.id, status: 'failed', attempts: guard.attempts, updatedAt: '', leaseUntil: guard.leaseUntil }, expectedRevision, guard);
+        }
+        if (mutation.events.length) {
+          const start = (this.database.prepare('SELECT COALESCE(MAX(position), -1) + 1 AS position FROM events WHERE namespace = ?').get(key) as { position: number }).position;
+          const insert = this.database.prepare(`INSERT INTO events (namespace, id, position, title, summary, narrative, tags_json, quotes_json, quotes_origin, source_block_id,
+            formed_turn, temporal_json, scope, criticality, confidence, status, superseded_by, mention_count, last_adopted_turn, last_retrieved_at, pinned, floor_weight, forced_cap, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+          for (const [index, event] of mutation.events.entries()) {
+            insert.run(key, event.id, start + index, event.title, event.summary, event.summary, JSON.stringify(event.tags), JSON.stringify(event.quotes), event.quotesOrigin ?? null,
+              event.sourceBlockId!, event.formedTurn ?? null, JSON.stringify(event.temporal), event.scope, event.criticality, 1, event.status, event.supersededBy,
+              event.weight.mentionCount, event.weight.lastAdoptedTurn, event.weight.lastRetrievedAt, Number(event.weight.pinned), event.weight.floorWeight, event.weight.forcedCap, event.createdAt, event.updatedAt);
+            for (const [position, id] of event.sourceMessageIds.entries()) this.database.prepare('INSERT INTO event_sources (namespace, event_id, message_id, position) VALUES (?, ?, ?, ?)').run(key, event.id, id, position);
+            if (event.mergedFromEventIds?.length) this.database.prepare('INSERT INTO event_merge_sources (namespace, event_id, source_ids_json) VALUES (?, ?, ?)').run(key, event.id, JSON.stringify(event.mergedFromEventIds));
+            if (event.sourceBlockIds?.length) this.database.prepare('INSERT INTO event_source_blocks (namespace, event_id, block_ids_json) VALUES (?, ?, ?)').run(key, event.id, JSON.stringify(event.sourceBlockIds));
+            const metadata = normalizeEventMetadata(event);
+            if (metadata.catalogHints !== undefined || metadata.extractorVersion !== undefined) this.database.prepare('INSERT INTO event_metadata (namespace, event_id, catalog_hints_json, extractor_version, quotes_origin) VALUES (?, ?, ?, ?, ?)')
+              .run(key, event.id, metadata.catalogHints === undefined ? null : JSON.stringify(metadata.catalogHints), metadata.extractorVersion ?? null, metadata.quotesOrigin ?? null);
+          }
+        }
+        if (mutation.elementProjectionJob) {
+          const job = mutation.elementProjectionJob;
+          this.database.prepare(`INSERT INTO element_projection_jobs (namespace, id, source_event_ids_json, status, attempts, element_ids_json, reason, last_error, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (namespace, id) DO UPDATE SET source_event_ids_json = excluded.source_event_ids_json, status = excluded.status,
+            attempts = excluded.attempts, element_ids_json = excluded.element_ids_json, reason = excluded.reason, last_error = excluded.last_error, updated_at = excluded.updated_at`)
+            .run(key, job.id, JSON.stringify(job.sourceEventIds), job.status, job.attempts, JSON.stringify(job.elementIds), job.reason, job.lastError, job.createdAt, job.updatedAt);
+        }
+        if (mutation.graphProjectionJobs?.length) {
+          const storedPolicy = this.database.prepare('SELECT graph_enabled, graph_epoch FROM memory_spaces WHERE namespace = ?').get(key) as SpaceRow | undefined;
+          const policy = this.graphPolicy?.(key) ?? { enabled: Boolean(storedPolicy?.graph_enabled), paused: false, epoch: storedPolicy?.graph_epoch ?? mutation.graphEpoch ?? 0 };
+          if ((!policy.enabled || policy.paused) && (this.graphPolicy || mutation.graphEpoch === storedPolicy?.graph_epoch)) suppressedGraphJobs = true;
+          else {
+            const row = this.database.prepare('SELECT jobs_json FROM graph_state WHERE namespace = ?').get(key) as { jobs_json: string } | undefined;
+            const jobs = row ? parseJson<GraphProjectionJob[]>(row.jobs_json, 'graph_state.jobs_json') : [];
+            const ids = new Set(jobs.map(job => job.id));
+            for (const job of mutation.graphProjectionJobs) if (!ids.has(job.id)) { jobs.push(job); ids.add(job.id); }
+            this.database.prepare(`INSERT INTO graph_state (namespace, nodes_json, edges_json, jobs_json, updated_at) VALUES (?, '[]', '[]', ?, ?)
+              ON CONFLICT (namespace) DO UPDATE SET jobs_json = excluded.jobs_json, updated_at = excluded.updated_at`).run(key, JSON.stringify(jobs), mutation.updatedAt);
+          }
+        }
+        const b = mutation.block;
+        const update = this.database.prepare('UPDATE blocks SET should_extract = ?, l0_title = ?, l0_tags_json = ?, l1_summary = ?, l2_keypoints_json = ?, pointer_current_level = ?, surface_current_level = ?, processing_status = ? WHERE namespace = ? AND id = ?')
+          .run(Number(b.shouldExtract ?? false), b.l0Title ?? '', JSON.stringify(b.l0Tags ?? []), b.l1Summary ?? '', JSON.stringify(b.l2Keypoints ?? []), b.pointerCurrentLevel, b.surfaceCurrentLevel ?? b.pointerCurrentLevel, b.processingStatus, key, b.id);
+        if (Number(update.changes) !== 1) throw new Error(`Unknown block ${b.id}`);
+        const job = mutation.extractionJob;
+        this.database.prepare(`INSERT INTO extraction_jobs (namespace, block_id, status, attempts, last_error, next_retry_at, updated_at, lease_until, dismissed_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (namespace, block_id) DO UPDATE SET status = excluded.status, attempts = excluded.attempts,
+          last_error = excluded.last_error, next_retry_at = excluded.next_retry_at, updated_at = excluded.updated_at, lease_until = excluded.lease_until, dismissed_at = excluded.dismissed_at`)
+          .run(key, job.blockId, job.status, job.attempts, job.lastError, job.nextRetryAt, job.updatedAt, job.leaseUntil ?? null, job.dismissedAt ?? null);
+      } else if (mutation.kind === 'derivation-job') {
+        refreshCore = !this.database.prepare('SELECT 1 FROM background_work_dirty WHERE namespace = ?').get(key);
+        if (!mutation.block && !mutation.summaryJob && !mutation.extractionJob) throw new TypeError('Empty derivation mutation');
+        if (mutation.block) {
+          const status = mutation.summaryJob?.status ?? (this.database.prepare('SELECT status FROM block_summary_jobs WHERE namespace = ? AND block_id = ?').get(key, mutation.block.id) as { status: string } | undefined)?.status;
+          normalizeSnapshotBlock({ ...mutation.block } as MemoryBlock, status === 'skipped');
+        }
+        for (const [table, kind, job] of [['block_summary_jobs', 'summary', mutation.summaryJob], ['extraction_jobs', 'extraction', mutation.extractionJob]] as const) {
+          if (job) this.assertSingleDerivationLease(key, table, kind, job, expectedRevision, mutation.leaseGuard);
+          if (mutation.leaseGuard?.kind === kind && mutation.leaseGuard.id !== job?.blockId) {
+            const guard = mutation.leaseGuard;
+            this.assertSingleDerivationLease(key, table, kind, { blockId: guard.id, status: 'failed', attempts: guard.attempts, updatedAt: '', leaseUntil: guard.leaseUntil }, expectedRevision, guard);
+          }
+        }
+        if (mutation.block) {
+          const b = mutation.block;
+          const result = this.database.prepare('UPDATE blocks SET should_extract = ?, l0_title = ?, l0_tags_json = ?, l1_summary = ?, l2_keypoints_json = ?, pointer_current_level = ?, surface_current_level = ?, processing_status = ? WHERE namespace = ? AND id = ?')
+            .run(Number(b.shouldExtract ?? false), b.l0Title ?? '', JSON.stringify(b.l0Tags ?? []), b.l1Summary ?? '', JSON.stringify(b.l2Keypoints ?? []), b.pointerCurrentLevel, b.surfaceCurrentLevel ?? b.pointerCurrentLevel, b.processingStatus, key, b.id);
+          if (Number(result.changes) !== 1) throw new Error(`Unknown block ${b.id}`);
+        }
+        for (const [table, job] of [['block_summary_jobs', mutation.summaryJob], ['extraction_jobs', mutation.extractionJob]] as const) {
+          if (!job) continue;
+          this.database.prepare(`INSERT INTO ${table} (namespace, block_id, status, attempts, last_error, next_retry_at, updated_at, lease_until, dismissed_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (namespace, block_id) DO UPDATE SET status = excluded.status, attempts = excluded.attempts,
+            last_error = excluded.last_error, next_retry_at = excluded.next_retry_at, updated_at = excluded.updated_at, lease_until = excluded.lease_until, dismissed_at = excluded.dismissed_at`)
+            .run(key, job.blockId, job.status, job.attempts, job.lastError, job.nextRetryAt, job.updatedAt, job.leaseUntil ?? null, job.dismissedAt ?? null);
+        }
+
       }
       const revision = expectedRevision + 1;
       this.database.prepare('UPDATE memory_spaces SET revision = ?, current_turn = ?, updated_at = ? WHERE namespace = ?')
         .run(revision, space.current_turn + Number(mutation.kind === 'append'), mutation.updatedAt, key);
-      return { revision, changed: true };
+      if (refreshCore) {
+          const core = this.computeCoreBackgroundWorkTime(key);
+          if (core !== null && Number.isFinite(core)) this.database.prepare("INSERT INTO background_work_schedule(namespace, kind, due_at) VALUES (?, 'core', ?) ON CONFLICT(namespace, kind) DO UPDATE SET due_at = excluded.due_at").run(key, core);
+          else this.database.prepare("DELETE FROM background_work_schedule WHERE namespace = ? AND kind = 'core'").run(key);
+          if (markIncrementalTopicDue) this.database.prepare("INSERT INTO background_work_schedule(namespace, kind, due_at) VALUES (?, 'incremental', 0) ON CONFLICT(namespace, kind) DO UPDATE SET due_at = 0").run(key);
+          this.database.prepare('DELETE FROM background_work_dirty WHERE namespace = ?').run(key);
+        }
+      return { revision, changed: true, ...(suppressedGraphJobs ? { suppressedGraphJobs: true } : {}) };
     });
     if (result.changed) this.notifyWorkChanged();
     return result;
+  }
+
+  private assertSingleDerivationLease(key: string, table: 'block_summary_jobs' | 'extraction_jobs', kind: 'summary' | 'extraction', incoming: { blockId: string; status: string; attempts: number; updatedAt: string; leaseUntil?: string | null }, revision: number, leaseGuard?: DerivationLeaseGuard): void {
+    const durable = this.database.prepare(`SELECT status, attempts, updated_at, lease_until FROM ${table} WHERE namespace = ? AND block_id = ?`).get(key, incoming.blockId) as { status: string; attempts: number; updated_at: string; lease_until: string | null } | undefined;
+    const guard = leaseGuard?.kind === kind && leaseGuard.id === incoming.blockId ? leaseGuard : undefined;
+    if (durable?.status === 'running' && (incoming.attempts !== durable.attempts || (incoming.status === 'running' && incoming.updatedAt !== durable.updated_at)
+      || (incoming.status !== 'running' && ((guard && guard.attempts !== durable.attempts) || (guard ? guard.leaseUntil : incoming.leaseUntil ?? null) !== (durable.lease_until ?? null))))) {
+      const error = new StorageConflictError(key, revision, revision);
+      error.message = `Storage lease conflict for ${key}: ${kind}:${incoming.blockId} no longer owns the current lease`;
+      throw error;
+    }
+  }
+
+  private computeCoreBackgroundWorkTime(key: string): number | null {
+    const space = this.database.prepare('SELECT block_turn_size FROM memory_spaces WHERE namespace = ?').get(key) as { block_turn_size: number };
+    const sealableTail = Boolean(this.database.prepare("SELECT 1 FROM messages WHERE namespace = ? AND block_id IS NULL AND role = 'user' GROUP BY thread_id HAVING COUNT(*) >= ? LIMIT 1").get(key, space.block_turn_size));
+    const blocks = (this.database.prepare("SELECT id, processing_status, should_extract FROM blocks WHERE namespace = ? AND processing_status != 'ready'").all(key) as Array<{ id: string; processing_status: string; should_extract: number | null }>).map(b => ({ id: b.id, processingStatus: b.processing_status, ...(b.should_extract === null ? {} : { shouldExtract: Boolean(b.should_extract) }) }));
+    const jobs = (table: string) => (this.database.prepare(`SELECT j.* FROM ${table} j JOIN blocks b ON b.namespace = j.namespace AND b.id = j.block_id WHERE j.namespace = ? AND b.processing_status != 'ready'`).all(key) as unknown as BlockSummaryJobRow[]).map(row => ({ blockId: row.block_id, status: row.status, attempts: row.attempts, lastError: row.last_error, nextRetryAt: row.next_retry_at, updatedAt: row.updated_at, ...(row.lease_until == null ? {} : { leaseUntil: row.lease_until }) }));
+    const policy = this.graphSchedulingPolicy(key);
+    const graph = policy.graphEnabled ? this.database.prepare('SELECT jobs_json FROM graph_state WHERE namespace = ?').get(key) as { jobs_json: string } | undefined : undefined;
+    const graphProjectionJobs = graph ? parseJson<GraphProjectionJob[]>(graph.jobs_json, 'graph_state.jobs_json') : [];
+    const ids = [...new Set([...(policy.graphEnabled ? policy.graphBackfillEventIds ?? [] : []), ...graphProjectionJobs.flatMap(job => job.sourceEventIds)])];
+    const events = (table: string) => ids.length ? this.database.prepare(`SELECT id, status FROM ${table} WHERE namespace = ? AND id IN (SELECT value FROM json_each(?))`).all(key, JSON.stringify(ids)) as unknown as EventCard[] : [];
+    return backgroundWorkTimes({ ...policy, blocks, summaryJobs: jobs('block_summary_jobs'), extractionJobs: jobs('extraction_jobs') as ExtractionJob[], graphProjectionJobs, events: events('events'), agentEvents: events('agent_events'), sealableTail, precomputedTopicWakeTimes: { incremental: null, bootstrap: null } }).core;
   }
 
   private notifyWorkChanged(): void {
@@ -1619,7 +1745,8 @@ export class SqliteStorage implements StorageAdapter {
 
   private saveUnit(namespace: string, snapshot: StrataGateSnapshot, expectedRevision: number,
     rawMessageIndexDelta?: RawMessageIndexDelta, leaseGuards?: readonly DerivationLeaseGuard[],
-    graphEpoch?: number, before?: StrataGateSnapshot): number {
+    graphEpoch?: number, before?: StrataGateSnapshot,
+    topicWakeTimes?: { incremental: number | null; bootstrap: number | null }): number {
     this.assertOpen();
     // Validation normalizes a detached copy. Historical raw values and topic
     // state are not validated by normalizeSnapshot; omit them to avoid cloning
@@ -1646,7 +1773,7 @@ export class SqliteStorage implements StorageAdapter {
         const retained = new Set((JSON.parse(row?.jobs_json ?? '[]') as GraphProjectionJob[]).map(job => job.id));
         snapshot.graphProjectionJobs = snapshot.graphProjectionJobs.filter(job => retained.has(job.id));
       }
-      return this.persistSnapshot(key, snapshot, expectedRevision, rawMessageIndexDelta, leaseGuards, before);
+      return this.persistSnapshot(key, snapshot, expectedRevision, rawMessageIndexDelta, leaseGuards, before, topicWakeTimes);
     });
     this.notifyWorkChanged();
     return revision;
@@ -1824,6 +1951,7 @@ export class SqliteStorage implements StorageAdapter {
     rawMessageIndexDelta?: RawMessageIndexDelta,
     leaseGuards?: readonly DerivationLeaseGuard[],
     before?: StrataGateSnapshot,
+    topicWakeTimes?: { incremental: number | null; bootstrap: number | null },
   ): number {
     const current = this.database.prepare('SELECT revision FROM memory_spaces WHERE namespace = ?')
       .get(namespace) as { revision: number } | undefined;
@@ -1835,7 +1963,7 @@ export class SqliteStorage implements StorageAdapter {
     const nextRevision = expectedRevision + 1;
     // Lease heartbeats deliberately do not change the business revision. Merge
     // them into unchanged running attempts; fence stale recovery/completion.
-    this.mergeDerivationLeases(namespace, snapshot, expectedRevision, leaseGuards);
+    const topicLeaseMerged = this.mergeDerivationLeases(namespace, snapshot, expectedRevision, leaseGuards);
     // Compute after merging live leases: an unversioned heartbeat must never be
     // overwritten or mistaken for an unchanged task.
     const changes = before && current ? snapshotWriteSet(before, snapshot, rawMessageIndexDelta) : undefined;
@@ -2456,6 +2584,8 @@ export class SqliteStorage implements StorageAdapter {
     this.writeBackgroundWorkTimes(namespace, backgroundWorkTimes({
       ...snapshot, sealableTail: [...tails.values()].some((count) => count >= snapshot.blockTurnSize),
       ...this.graphSchedulingPolicy(namespace),
+      ...(!topicLeaseMerged && topicWakeTimes && Object.values(topicWakeTimes).every(time => time === null || time === 0 || time > Date.now())
+        ? { precomputedTopicWakeTimes: topicWakeTimes } : {}),
     }));
     return nextRevision;
   }
@@ -2473,7 +2603,8 @@ export class SqliteStorage implements StorageAdapter {
     };
   }
 
-  private mergeDerivationLeases(namespace: string, snapshot: StrataGateSnapshot, revision: number, guards: readonly DerivationLeaseGuard[] = []): void {
+  private mergeDerivationLeases(namespace: string, snapshot: StrataGateSnapshot, revision: number, guards: readonly DerivationLeaseGuard[] = []): boolean {
+    let topicLeaseMerged = false;
     const expected = new Map(guards.map((guard) => [`${guard.kind}\u0000${guard.id}`, guard]));
     const merge = (incoming: { status: string; attempts: number; updatedAt: string; leaseUntil?: string | null },
       durable: { status: string; attempts: number; updatedAt: string; leaseUntil?: string | null } | undefined, key: string) => {
@@ -2512,8 +2643,13 @@ export class SqliteStorage implements StorageAdapter {
         const row = this.database.prepare("SELECT json_extract(state_json, '$.jobs') AS jobs_json FROM memory_topic_state WHERE namespace = ?").get(namespace) as { jobs_json: string | null } | undefined;
         byId = new Map((row?.jobs_json ? parseJson<MemoryTopicState['jobs']>(row.jobs_json, 'memory_topic_state.jobs') : []).map((job) => [job.id, job]));
       }
-      for (const job of snapshot.memoryTopicState.jobs) merge(job, byId.get(job.id), `topic\u0000${job.id}`);
+      for (const job of snapshot.memoryTopicState.jobs) {
+        const beforeLease = job.leaseUntil;
+        merge(job, byId.get(job.id), `topic\u0000${job.id}`);
+        if (job.leaseUntil !== beforeLease) topicLeaseMerged = true;
+      }
     }
+    return topicLeaseMerged;
   }
 
   private hasTable(name: string): boolean {

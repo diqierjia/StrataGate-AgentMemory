@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { StrataGate, DERIVATION_LEASE_MS, StorageConflictError, searchTokens, MemoryTopicDirectory, LEGACY_TOPIC_OVERVIEW_SECTION_ERROR,
   TopicProjectionError, TOPIC_RECOVERY_VERSION, type TopicProjectionResult } from '../src/index.js';
 import { SqliteStorage } from '../src/sqlite.js';
+import { backgroundWorkTimes } from '../src/background-work.js';
 
 const roots: string[] = [];
 afterEach(async () => { vi.useRealTimers(); vi.restoreAllMocks(); await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true }))); });
@@ -15,6 +16,81 @@ async function filename() { const root = await mkdtemp(join(tmpdir(), 'schedule-
 const summary = async () => ({ l0Title: 'stored', l0Tags: [], l1Summary: 'stored', l2Keypoints: [], shouldExtract: false });
 
 describe('rebuildable SQLite background schedule', () => {
+  it('reuses Topic wake times before a retry and resynchronizes when it becomes due', async () => {
+    let clock = Date.now();
+    vi.spyOn(Date, 'now').mockImplementation(() => clock);
+    const database = await filename();
+    const namespace = 'topic-retry-cache';
+    const memory = await StrataGate.open({ database, namespace, blockTurnSize: 1, summarizer: summary, now: () => new Date(clock) });
+    try {
+      const block = (await memory.appendTurn({ user: 'source', assistant: 'saved' })).sealedBlock!;
+      await memory.addEvent({ title: 'Decision', summary: 'Evidence', sourceBlockId: block.id,
+        sourceMessageIds: [block.l5Raw[0]!.id] });
+      const claim = (await memory.claimNextTopicProjection())!;
+      await memory.failTopicProjection(claim.jobId, new Error('temporary'));
+      const job = memory.exportSnapshot().memoryTopicState!.jobs.find(item => item.id === claim.jobId)!;
+      const retryAt = Date.parse(job.nextRetryAt!);
+      expect(retryAt).toBeGreaterThan(clock);
+      const internals = memory as unknown as { topicDirectory: MemoryTopicDirectory;
+        commitMutation(fn: () => void, graphEpoch: undefined, options: { skipTopicSync: boolean }): Promise<void> };
+      const spy = vi.spyOn(internals.topicDirectory, 'synchronize');
+      const db = new DatabaseSync(database);
+      try {
+        const verify = () => {
+          const snapshot = memory.exportSnapshot();
+          const expected = backgroundWorkTimes({ ...snapshot, sealableTail: false }, clock);
+          const rows = db.prepare('SELECT kind, due_at FROM background_work_schedule WHERE namespace = ?').all(namespace) as Array<{ kind: string; due_at: number }>;
+          for (const kind of ['core', 'incremental', 'bootstrap'] as const)
+            expect(rows.find(row => row.kind === kind)?.due_at ?? null).toBe(expected[kind]);
+        };
+        await internals.commitMutation(() => {}, undefined, { skipTopicSync: true });
+        expect(spy).not.toHaveBeenCalled();
+        verify();
+        spy.mockClear();
+        clock = retryAt;
+        await internals.commitMutation(() => {}, undefined, { skipTopicSync: true });
+        expect(spy).toHaveBeenCalled();
+        verify();
+        spy.mockClear();
+        memory.listEvents()[0]!.temporal.originalText = '外部原地修改';
+        await internals.commitMutation(() => {}, undefined, { skipTopicSync: true });
+        expect(spy).toHaveBeenCalled();
+        verify();
+      } finally { db.close(); }
+    } finally { await memory.close(); }
+  });
+
+  it('recomputes supplied Topic wake times when another writer extends a Topic lease', async () => {
+    const database = await filename();
+    const namespace = 'topic-heartbeat-precomputed';
+    const memory = await StrataGate.open({ database, namespace, blockTurnSize: 1, summarizer: summary });
+    const block = (await memory.appendTurn({ user: 'source', assistant: 'saved' })).sealedBlock!;
+    await memory.addEvent({ title: 'Decision', summary: 'Evidence', sourceBlockId: block.id,
+      sourceMessageIds: [block.l5Raw[0]!.id] });
+    const claim = (await memory.claimNextTopicProjection())!;
+    const before = memory.exportSnapshot();
+    const job = before.memoryTopicState!.jobs.find(item => item.id === claim.jobId)!;
+    const storage = new SqliteStorage({ filename: database });
+    try {
+      const renewed = await storage.renewDerivationLease(namespace, 'topic', job.id, job.attempts,
+        job.updatedAt, Date.now() + DERIVATION_LEASE_MS / 3);
+      expect(renewed).not.toBeNull();
+      const snapshot = structuredClone(before);
+      snapshot.currentTurn++;
+      await storage.saveChanges(namespace, before, snapshot, memory.storageRevision, undefined, undefined, undefined,
+        { incremental: null, bootstrap: null });
+      expect(snapshot.memoryTopicState!.jobs.find(item => item.id === job.id)!.leaseUntil).toBe(renewed);
+      const expected = backgroundWorkTimes({ ...snapshot, sealableTail: false });
+      const db = new DatabaseSync(database);
+      try {
+        const rows = db.prepare('SELECT kind, due_at FROM background_work_schedule WHERE namespace = ?').all(namespace) as Array<{ kind: string; due_at: number }>;
+        for (const kind of ['core', 'incremental', 'bootstrap'] as const)
+          expect(rows.find(row => row.kind === kind)?.due_at ?? null).toBe(expected[kind]);
+        expect(expected.bootstrap ?? expected.incremental).toBe(Date.parse(renewed!));
+      } finally { db.close(); }
+    } finally { await storage.close(); await memory.close(); }
+  });
+
   it.each(['missing', 'outdated'] as const)('invalidates %s index rules once so an idle legacy Topic failure is recovered without loading history', async (version) => {
     const database = await filename();
     const namespace = 'legacy-topic-recovery';
@@ -784,11 +860,11 @@ describe('rebuildable SQLite background schedule', () => {
       peer = await StrataGate.open({ database, namespace, blockTurnSize: 1 });
       await peer.appendTurn({ user: 'concurrent turn', assistant: 'stored' }, { deferDerivation: true });
 
-      const saveChanges = vi.spyOn(SqliteStorage.prototype, 'saveChanges');
+      const commitRecords = vi.spyOn(SqliteStorage.prototype, 'commitRecords');
       await expect(worker.resumePendingWork()).rejects.toBeInstanceOf(StorageConflictError);
-      expect(saveChanges).toHaveBeenCalledTimes(1);
+      expect(commitRecords).toHaveBeenCalledTimes(1);
       expect(extractor).not.toHaveBeenCalled();
-      saveChanges.mockRestore();
+      commitRecords.mockRestore();
 
       await worker.reloadFromStorage();
       await worker.resumePendingWork();
@@ -829,10 +905,12 @@ describe('rebuildable SQLite background schedule', () => {
       await peer.appendTurn({ user: 'concurrent turn', assistant: 'stored' }, { deferDerivation: true });
 
       const saveChanges = vi.spyOn(SqliteStorage.prototype, 'saveChanges');
+      const commitRecords = vi.spyOn(SqliteStorage.prototype, 'commitRecords');
       settled = true;
       finish?.((kind === 'summary' ? { ...(await summary()), shouldExtract: false } : { shouldExtract: false, reason: 'none', events: [] }) as never);
       await expect(running).rejects.toBeInstanceOf(StorageConflictError);
-      expect(saveChanges).toHaveBeenCalledTimes(1);
+      expect(saveChanges).toHaveBeenCalledTimes(0);
+      expect(commitRecords).toHaveBeenCalledTimes(1);
       expect(model).toHaveBeenCalledTimes(1);
       const jobs = kind === 'summary' ? worker.listSummaryJobs() : worker.listExtractionJobs();
       expect(jobs.filter((job) => job.status === 'failed')).toHaveLength(0);

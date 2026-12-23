@@ -163,7 +163,23 @@ export interface MemoryTopicState {
 }
 
 const DIGEST_CACHE = new Map<string, string>();
-const DIGEST_CACHE_LIMIT = 20_000;
+const DIGEST_CACHE_LIMIT = 80_000;
+// Include the original order in the cache key: localeCompare can consider two
+// distinct keys equal, in which case the stable sort preserves their order.
+const SORTED_KEYS_CACHE = new Map<string, string[]>();
+const SORTED_KEYS_CACHE_LIMIT = 512;
+
+function canonicalKeys(obj: Record<string, unknown>): string[] {
+  const keys = Object.keys(obj);
+  if (keys.length < 2) return keys;
+  const signature = JSON.stringify(keys);
+  const cached = SORTED_KEYS_CACHE.get(signature);
+  if (cached) return cached;
+  keys.sort((a, b) => a.localeCompare(b));
+  if (SORTED_KEYS_CACHE.size >= SORTED_KEYS_CACHE_LIMIT) SORTED_KEYS_CACHE.clear();
+  SORTED_KEYS_CACHE.set(signature, keys);
+  return keys;
+}
 
 /**
  * Allocation-light canonical JSON serializer matching JSON.stringify(canonical(value))
@@ -181,8 +197,7 @@ function canonicalJson(value: unknown): string | undefined {
     return `${out}]`;
   }
   const obj = value as Record<string, unknown>;
-  const keys = Object.keys(obj);
-  if (keys.length > 1) keys.sort((a, b) => a.localeCompare(b));
+  const keys = canonicalKeys(obj);
   let out = '{';
   let written = false;
   for (let i = 0; i < keys.length; i++) {
@@ -197,7 +212,10 @@ function canonicalJson(value: unknown): string | undefined {
 }
 
 function digest(value: unknown): string {
-  const encoded = canonicalJson(value) ?? 'undefined';
+  return digestEncoded(canonicalJson(value) ?? 'undefined');
+}
+
+function digestEncoded(encoded: string): string {
   const cached = DIGEST_CACHE.get(encoded);
   if (cached !== undefined) return cached;
   const hash = createHash('sha256').update(encoded).digest('hex');
@@ -213,20 +231,41 @@ function digest(value: unknown): string {
   return hash;
 }
 
+// Cache only key order, never object values: nested edits must be visible immediately.
+const EVENT_KEY_CACHE = new Map<string, string[]>();
+function eventFingerprint(event: EventCard, legacy: boolean): string {
+  const keys = Object.keys(event).filter(key => key !== 'weight' && key !== 'updatedAt' && key !== 'formedTurn'
+    && (legacy || (key !== 'quotes' && key !== 'quotesOrigin' && key !== 'sourceMessageIds' && key !== 'extractorVersion')));
+  if (!keys.includes('temporal')) keys.push('temporal');
+  const signature = JSON.stringify(keys);
+  let sorted = EVENT_KEY_CACHE.get(signature);
+  if (!sorted) {
+    sorted = keys.sort((a, b) => a.localeCompare(b));
+    if (EVENT_KEY_CACHE.size >= SORTED_KEYS_CACHE_LIMIT) EVENT_KEY_CACHE.clear();
+    EVENT_KEY_CACHE.set(signature, sorted);
+  }
+  const temporal = topicTemporal(event);
+  const record = event as unknown as Record<string, unknown>;
+  let encoded = '{';
+  let written = false;
+  for (const key of sorted) {
+    const value = canonicalJson(key === 'temporal' ? temporal : record[key]);
+    if (value === undefined) continue;
+    if (written) encoded += ',';
+    encoded += `${JSON.stringify(key)}:${value}`;
+    written = true;
+  }
+  return digestEncoded(`${encoded}}`);
+}
+
 /** Adoption and retrieval bookkeeping never change semantic identity. */
 export function legacyMemoryTopicEventFingerprint(event: EventCard): string {
-  const { weight: _weight, updatedAt: _updated, formedTurn: _formed, ...semantic } = event;
-  return digest({ ...semantic, temporal: topicTemporal(event) });
+  return eventFingerprint(event, true);
 }
 
 /** Only fields consumed by topic projection/organization participate in the fingerprint. */
 export function memoryTopicEventFingerprint(event: EventCard): string {
-  const {
-    weight: _weight, updatedAt: _updated, formedTurn: _formed,
-    quotes: _quotes, quotesOrigin: _quotesOrigin, sourceMessageIds: _sourceMessageIds,
-    extractorVersion: _extractorVersion, ...semantic
-  } = event;
-  return digest({ ...semantic, temporal: topicTemporal(event) });
+  return eventFingerprint(event, false);
 }
 
 /** Legacy fingerprint equivalents accepted during seamless upgrade migration without rescanning history. */
@@ -637,7 +676,7 @@ export class MemoryTopicDirectory {
     this.synchronize(events, now);
   }
 
-  synchronize(events: readonly EventCard[], now: string): void {
+  synchronize(events: readonly EventCard[], now: string): ReadonlyMap<string, string> {
     let changed = false;
     const sources = new Map(events.filter(visible).map((event) => [event.id, event]));
     const versions = sourceVersions(sources);
@@ -814,6 +853,7 @@ export class MemoryTopicDirectory {
       }
     }
     if (changed) this.stateRevision++;
+    return versions;
   }
 
   recover(now: string): void {
@@ -883,6 +923,14 @@ export class MemoryTopicDirectory {
     return this.hasPendingWithVersions(events, versions, now, mode);
   }
 
+  canFastAppendVisibleEvents(): boolean {
+    return this.state.bootstrap?.projectorVersion === MEMORY_TOPIC_PROJECTOR_VERSION
+      && !this.dreamingReservesDirectory()
+      && !this.state.jobs.some((job) => job.status === 'running')
+      && this.state.topics.every((topic) => topic.projectorVersion === MEMORY_TOPIC_PROJECTOR_VERSION)
+      && this.state.jobs.every((job) => job.projectorVersion === MEMORY_TOPIC_PROJECTOR_VERSION);
+  }
+
   private dreamingReservesDirectory(): boolean {
     const run = this.state.dreaming;
     return !!run && (run.status === 'running' || run.status === 'pausing' || run.scope === 'directory' && run.status === 'paused');
@@ -901,8 +949,8 @@ export class MemoryTopicDirectory {
   }
 
   /** Derived wake time, using exactly the claim eligibility rules, including work without a Job. */
-  nextWakeTimes(events: readonly EventCard[], now: number): { incremental: number | null; bootstrap: number | null } {
-    const versions = sourceVersions(new Map(events.filter(visible).map((event) => [event.id, event])));
+  nextWakeTimes(events: readonly EventCard[], now: number, precomputedVersions?: ReadonlyMap<string, string>): { incremental: number | null; bootstrap: number | null } {
+    const versions = precomputedVersions ?? sourceVersions(new Map(events.filter(visible).map((event) => [event.id, event])));
     const times = new Set([now]);
     for (const job of this.state.jobs) {
       const time = Date.parse(job.status === 'running' ? job.leaseUntil ?? job.updatedAt : job.nextRetryAt ?? '');
