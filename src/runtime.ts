@@ -29,6 +29,7 @@ import {
   renderBlock,
   memoryWeightAt,
   rrfRank,
+  MemoryTopicDirectory,
   StorageConflictError,
   StrataGate,
   AUTO_EXTRACTED_QUOTES_NOTICE,
@@ -594,6 +595,7 @@ export class StrataGateRuntime {
   private readonly checkpointTokenCache = new WeakMap<Session, Map<SessionSeq, number>>()
   private readonly surfaceAssemblyReaders = new WeakMap<Session, number>()
   private readonly adminSnapshotCache = new Map<string, AdminSnapshotEntry>()
+  private readonly adminReadModelCache = new Map<string, import('@diqier/stratagate').AdminReadEntry>()
   private readonly externalImportRuns = new Map<string, Promise<void>>()
   private readonly dreamingRuns = new Map<string, Promise<void>>()
   private readonly dreamingControllers = new Map<string, AbortController>()
@@ -685,7 +687,7 @@ export class StrataGateRuntime {
     if (action === 'preview') {
       const approved: Record<string, string[]> = {}
       let count = 0
-      for (const { namespace, snapshot } of await this.adminSnapshotEntries()) {
+      for (const { namespace, snapshot } of await this.adminReadModelEntries()) {
         const completed = new Set(snapshot.graphProjectionJobs.filter(job => job.status === 'completed' && job.projectorVersion === KNOWLEDGE_GRAPH_PROJECTOR_VERSION).flatMap(job => job.sourceEventIds))
         approved[namespace] = [...snapshot.events, ...snapshot.agentEvents].filter(event => event.status !== 'forgotten' && event.status !== 'archived' && !completed.has(event.id)).map(event => event.id)
         count += approved[namespace]!.length
@@ -865,7 +867,7 @@ export class StrataGateRuntime {
           try { return await this.duplicateMaintenance.undo(namespace, pendingUndo, pendingUndo.undo.id, data => memory.undoDuplicateReview(data)) }
           finally { if (owned) await memory.close() }
         }
-        const snapshot = await this.adminSnapshot(namespace)
+        const snapshot = await this.adminReadModel(namespace)
         if (snapshot && this.duplicateMaintenance.recoverManualChoices(namespace, snapshot)) return true
       }
       return false
@@ -881,14 +883,24 @@ export class StrataGateRuntime {
   }
 
   async adminDuplicateRepairPairs(namespace: string, offset = 0, limit = 20, queue = 'all', focus?: { leftId: string; rightId: string }) {
-    const snapshot = await this.adminSnapshot(namespace)
+    const snapshot = await this.adminReadModel(namespace)
     if (!snapshot) throw new Error('Unknown namespace')
     const pairs = this.config.database === ':memory:' ? [] : this.duplicateMaintenance?.details(namespace)
       ?? EventDuplicateMaintenance.readDetails(this.config.database, namespace)
     const cards = new Map([...snapshot.events, ...snapshot.agentEvents].map(card => [card.id, card]))
+    const mergedKeepersByOriginal = new Map<string, Set<string>>()
+    for (const card of cards.values()) for (const originalId of card.mergedFromEventIds ?? []) {
+      const keepers = mergedKeepersByOriginal.get(originalId) ?? new Set<string>()
+      keepers.add(card.id)
+      mergedKeepersByOriginal.set(originalId, keepers)
+    }
+    const hasOtherMergedKeeper = (originalId: string, excludedId: string) => {
+      const keepers = mergedKeepersByOriginal.get(originalId)
+      return Boolean(keepers && (keepers.size > 1 || !keepers.has(excludedId)))
+    }
     const joined = (original: EventCard | undefined, kept: EventCard | undefined) => original?.status === 'archived' && kept
       && (kept.mergedFromEventIds?.includes(original.id) || original.supersededBy === kept.id
-        && ![...cards.values()].some(card => card.id !== kept.id && card.mergedFromEventIds?.includes(original.id)))
+        && !hasOtherMergedKeeper(original.id, kept.id))
     const items = pairs.map(pair => {
       const left = cards.get(pair.leftId); const right = cards.get(pair.rightId)
       const merged = joined(left, right) || joined(right, left)
@@ -900,10 +912,10 @@ export class StrataGateRuntime {
         const selectBlockedReason = !kept || !other ? '原卡已不可用'
           : ![kept, other].every(card => card.status === 'active' || card.status === 'superseded') ? '该组已处理，或原卡已归档'
             : other.weight.pinned ? '另一张已置顶，请先取消置顶再归档'
-              : [...cards.values()].some(card => card.id !== other.id && card.mergedFromEventIds?.includes(other.id)) ? '另一张是已合并记忆的原始证据，不能独立处理' : ''
+              : hasOtherMergedKeeper(other.id, other.id) ? '另一张是已合并记忆的原始证据，不能独立处理' : ''
         const mergeBlockedReason = !kept || !other ? '原卡已不可用'
           : eventDuplicateManualMergeBlockReason(kept, other)
-            || ([...cards.values()].some(card => card.id !== other.id && card.mergedFromEventIds?.includes(other.id)) ? '另一张是已合并记忆的原始证据，不能再次独立合并。' : '')
+            || (hasOtherMergedKeeper(other.id, other.id) ? '另一张是已合并记忆的原始证据，不能再次独立合并。' : '')
         return { canSelect: !selectBlockedReason, selectBlockedReason,
           canMerge: !merged && !mergeBlockedReason, mergeBlockedReason }
       }
@@ -932,7 +944,7 @@ export class StrataGateRuntime {
 
   async adminDuplicateRepairControl(namespace: string, action: 'rescan' | 'merge' | 'select' | 'keep' | 'undo' | 'draft' | 'takeover', pair?: EventDuplicatePair, keepId?: string, undoId?: string, draft?: EventMergeDraft, regenerate = false) {
     if (this.config.database === ':memory:') throw new Error('一次性整理需要持久化数据库')
-    const snapshot = await this.adminSnapshot(namespace)
+    const snapshot = await this.adminReadModel(namespace)
     if (!snapshot) throw new Error('Unknown namespace')
     this.duplicateMaintenance ??= new EventDuplicateMaintenance(this.config.database)
     if (action === 'rescan') { await this.duplicateMaintenance.rescan(namespace, snapshot); this.wakeBackgroundWorker(); return { ok: true } }
@@ -950,7 +962,9 @@ export class StrataGateRuntime {
     }
     if (action === 'takeover') { this.duplicateMaintenance.takeOver(namespace, pair); return { ok: true } }
     if (action === 'draft') {
-      const context = { purpose: 'manual-merge-preview', instruction: '若包含历史版本，仅将仍有效的信息补入当前事实；保留时间、变化与不确定性，不把已失效事实写成当前事实。', left: sourceContext(left, snapshot), right: sourceContext(right, snapshot) }
+      const contents = await this.adminHydrateMessageContents(namespace, [...left.sourceMessageIds, ...right.sourceMessageIds])
+      const hydrated = this.withAdminMessageContents(snapshot, contents)
+      const context = { purpose: 'manual-merge-preview', instruction: '若包含历史版本，仅将仍有效的信息补入当前事实；保留时间、变化与不确定性，不把已失效事实写成当前事实。', left: sourceContext(left, hydrated), right: sourceContext(right, hydrated) }
       const cached = this.duplicateMaintenance.details(namespace).find(item => item.leftId === pair.leftId && item.rightId === pair.rightId)
       if ((regenerate || !(cached?.draftFingerprints === pair.leftFingerprint + pair.rightFingerprint && validEventMergeDraft(cached.draft))) && !this.models.isReady()) throw new Error('AI 暂不可用。你可以直接编辑完整记忆，也可以保留两张。')
       const result = await this.duplicateMaintenance.prepareDraft(namespace, pair, async () => {
@@ -1555,8 +1569,11 @@ export class StrataGateRuntime {
     const storage = new SqliteStorage({ filename: this.config.database, readonly: true })
     try {
       if (!active && this.config.namespaceMode !== 'global') {
-        const memory = await StrataGate.openWithStorage({ storage, namespace })
-        directory = renderMemoryDirectory(this.visibleTopics(memory), memory.listAllEvents())
+        const loaded = storage.readEventModelWithRevision(namespace)
+        if (loaded) {
+          const allEvents = [...loaded.model.events, ...loaded.model.agentEvents]
+          directory = renderMemoryDirectory(this.visibleTopicsFromModel(loaded.model), allEvents)
+        }
       }
       const names: string[] = []
       for (const other of storage.listNamespaces()) {
@@ -1574,6 +1591,23 @@ export class StrataGateRuntime {
     } finally {
       await storage.close()
     }
+  }
+
+  private visibleTopicsFromModel(model: import('@diqier/stratagate').AdminReadModel): MemoryTopic[] {
+    const directory = new MemoryTopicDirectory()
+    directory.restore(model.memoryTopicState)
+    const allEvents = [...model.events, ...model.agentEvents]
+    if (this.agentMemoryRetrievalWeight > 0) return directory.list(allEvents)
+    const events = model.events.filter((event) => event.status === 'active' || event.status === 'superseded')
+    const allowed = new Set(events.map(({ id }) => id))
+    const visible = directory.list(allEvents.filter((event) => allowed.has(event.id))).filter((topic) => !topic.isFallback
+      && topic.sourceEventIds.every((id) => allowed.has(id)))
+    const assigned = new Set(visible.flatMap(({ sourceEventIds }) => sourceEventIds))
+    return [...visible, ...events.filter(({ id }) => !assigned.has(id)).map((event): MemoryTopic => ({
+      id: `fallback:${event.id}`, title: previewMemoryTitle(event.title, 120), description: '查看事件获得详情。',
+      sourceEventIds: [event.id], overview: [], createdAt: event.createdAt, updatedAt: event.updatedAt,
+      coverage: { totalEvents: 1, summarizedEvents: 0, omittedEvents: 1 }, isFallback: true,
+    }))]
   }
 
   private visibleTopics(memory: StrataGate): MemoryTopic[] {
@@ -3021,7 +3055,7 @@ export class StrataGateRuntime {
     const base = { ...collected, sharedOrUnattributed: { stages: shared.stages,
       note: '数据库共享画像维护或无法归属的模型操作，单列展示，未分摊到当前工作区。' } }
     try {
-      const snapshot = await this.adminSnapshot(namespace)
+      const snapshot = await this.adminReadModel(namespace)
       if (!snapshot) return { ...base, pipeline: { available: false } }
       const stages = {
         summarizer: snapshot.summaryJobs, extractor: snapshot.extractionJobs,
@@ -3041,8 +3075,11 @@ export class StrataGateRuntime {
       const sampledBlocks = snapshot.blocks
         .filter((block) => isBlockLayeredReady(block) && !skippedSummaries.has(block.id) && block.l0Title && block.l1Summary && block.l0Tags && block.l2Keypoints)
         .slice(-64)
+      const hydrated = await this.adminHydrateReadModel(namespace, snapshot, sampledBlocks.flatMap(block => block.l5Raw.map(message => message.id)), sampledBlocks.map(block => block.id))
+      const sampledIds = new Set(sampledBlocks.map(block => block.id))
+      const hydratedBlocks = hydrated.blocks.filter(block => sampledIds.has(block.id))
       const layerTokenEstimates = Object.fromEntries([0, 1, 2, 3, 4, 5].map(level => [
-        `L${level}`, sampledBlocks.reduce((sum, block) => sum + estimateTokens(renderBlock(block, level as BlockLevel)), 0),
+        `L${level}`, hydratedBlocks.reduce((sum, block) => sum + estimateTokens(renderBlock(block, level as BlockLevel)), 0),
       ]))
       return { ...base, pipeline: { available: true, stages: pipeline }, benefits: {
         retrievalReceipts: adoptions.length, adoptionReceipts: adopted.length, adoptedEvents: adopted.reduce((n, r) => n + r.eventIds.length, 0),
@@ -3228,7 +3265,7 @@ export class StrataGateRuntime {
 
   async adminAgentMemories(options: { sessionId?: string; includeArchived?: boolean } = {}): Promise<unknown> {
     const items: Array<Record<string, unknown>> = []
-    for (const { namespace, snapshot } of await this.adminSnapshotEntries()) {
+    for (const { namespace, snapshot } of await this.adminReadModelEntries()) {
       for (const event of snapshot.agentEvents) {
         const sessionId = typeof event.temporal.threadId === 'string' ? event.temporal.threadId : ''
         if (options.sessionId !== undefined && options.sessionId !== '' && sessionId !== options.sessionId) continue
@@ -3314,7 +3351,7 @@ export class StrataGateRuntime {
     } catch {
       activity.clear()
       for (const namespace of namespaces) {
-        const snapshot = await this.adminSnapshot(namespace)
+        const snapshot = await this.adminReadModel(namespace)
         if (!snapshot) continue
         const timestamps = [
           ...snapshot.blocks.map(block => block.createdAt),
@@ -3325,8 +3362,7 @@ export class StrataGateRuntime {
         for (const timestamp of timestamps) if (timestamp && timestamp > (activity.get(namespace) ?? '')) activity.set(namespace, timestamp)
       }
     }
-    const lastAuto = new Map<string, string>()
-    for (const namespace of namespaces) lastAuto.set(namespace, (await this.adminSnapshot(namespace))?.memoryTopicState?.lastAutoDreamingAt ?? '')
+    const lastAuto = new Map((await this.adminTopicStateMetas()).map(meta => [meta.namespace, meta.lastAutoDreamingAt ?? '']))
     return namespaces.sort((a, b) => (activity.get(b) ?? '').localeCompare(activity.get(a) ?? '')
       || (lastAuto.get(a) ?? '').localeCompare(lastAuto.get(b) ?? '') || a.localeCompare(b))
   }
@@ -3526,18 +3562,10 @@ export class StrataGateRuntime {
     try {
       for (const namespace of storage.listNamespaces()) {
         try {
-          const loaded = await storage.load(namespace)
-          if (!loaded || (
-            loaded.snapshot.blockTurnSize === this.blockTurnSize
-            && loaded.snapshot.blockDecayLambda === this.blockDecayLambda
-            && (loaded.snapshot.eventDecayLambda ?? DEFAULT_EVENT_DECAY_LAMBDA) === this.eventDecayLambda
-          )) continue
-          await storage.save(namespace, {
-            ...loaded.snapshot,
-            blockTurnSize: this.blockTurnSize,
-            blockDecayLambda: this.blockDecayLambda,
-            eventDecayLambda: this.eventDecayLambda,
-          }, loaded.revision)
+          if (storage.updateSpaceSettings(namespace, { blockTurnSize: this.blockTurnSize, blockDecayLambda: this.blockDecayLambda, eventDecayLambda: this.eventDecayLambda })) {
+            this.adminSnapshotCache.delete(namespace)
+            this.adminReadModelCache.delete(namespace)
+          }
         } catch (error) {
           this.onIngestError(error)
         }
@@ -3576,6 +3604,90 @@ export class StrataGateRuntime {
     } finally {
       await storage.close()
     }
+  }
+
+  async hasAdminNamespace(namespace: string): Promise<boolean> {
+    const key = namespace.trim()
+    if (!key) throw new TypeError('StrataGate admin namespace must not be empty')
+    if (this.spaces.has(key)) return true
+    if (this.config.database === ':memory:' || !existsSync(this.config.database)) return false
+    const storage = new SqliteStorage({ filename: this.config.database, readonly: true })
+    try { return storage.hasNamespace(key) } finally { await storage.close() }
+  }
+
+  async adminTopicStateMeta(namespace: string) {
+    const key = namespace.trim()
+    if (!key) throw new TypeError('StrataGate admin namespace must not be empty')
+    if (this.config.database === ':memory:' || !existsSync(this.config.database)) return null
+    const storage = new SqliteStorage({ filename: this.config.database, readonly: true })
+    try { return storage.readTopicStateMeta(key) } finally { await storage.close() }
+  }
+
+  async adminTopicStateMetas() {
+    if (this.config.database === ':memory:' || !existsSync(this.config.database)) return []
+    const storage = new SqliteStorage({ filename: this.config.database, readonly: true })
+    try { return storage.listTopicStateMetas() } finally { await storage.close() }
+  }
+
+  async adminReadModel(namespace: string): Promise<import('@diqier/stratagate').AdminReadModel | null> {
+    const key = namespace.trim()
+    if (!key) throw new TypeError('StrataGate admin namespace must not be empty')
+    if (this.config.database === ':memory:' || !existsSync(this.config.database)) return null
+    const opening = this.spaces.get(key)
+    if (opening) await this.refreshExternalImportMemory(key, await opening)
+    const storage = new SqliteStorage({ filename: this.config.database, readonly: true })
+    try {
+      const revision = storage.namespaceRevision(key)
+      if (revision === null) return null
+      const cached = this.adminReadModelCache.get(key)
+      if (cached?.revision === revision) return cached.snapshot
+      const loaded = storage.readEventModelWithRevision(key)
+      if (!loaded) return null
+      this.adminReadModelCache.set(key, { namespace: key, revision: loaded.revision, snapshot: loaded.model })
+      return loaded.model
+    } finally { await storage.close() }
+  }
+
+  async adminReadModelEntries(): Promise<import('@diqier/stratagate').AdminReadEntry[]> {
+    if (this.config.database === ':memory:' || !existsSync(this.config.database)) return []
+    const storage = new SqliteStorage({ filename: this.config.database, readonly: true })
+    try {
+      const entries: import('@diqier/stratagate').AdminReadEntry[] = []
+      for (const { namespace } of storage.listNamespaceRevisions()) {
+        try {
+          const snapshot = await this.adminReadModel(namespace)
+          const entry = this.adminReadModelCache.get(namespace)
+          if (snapshot && entry) entries.push(entry)
+        } catch (error) { this.onIngestError(error) }
+      }
+      const active = new Set(entries.map(entry => entry.namespace))
+      for (const namespace of this.adminReadModelCache.keys()) if (!active.has(namespace)) this.adminReadModelCache.delete(namespace)
+      return entries
+    } finally { await storage.close() }
+  }
+
+  async adminHydrateMessageContents(namespace: string, ids: readonly string[]): Promise<Map<string, string>> {
+    if (this.config.database === ':memory:' || !existsSync(this.config.database)) return new Map()
+    const storage = new SqliteStorage({ filename: this.config.database, readonly: true })
+    try { return storage.loadMessageContents(namespace, ids) } finally { await storage.close() }
+  }
+
+  async adminHydrateReadModel(namespace: string, snapshot: import('@diqier/stratagate').AdminReadModel, messageIds: readonly string[], blockIds: readonly string[] = []): Promise<import('@diqier/stratagate').AdminReadModel> {
+    if (this.config.database === ':memory:' || !existsSync(this.config.database)) return snapshot
+    const storage = new SqliteStorage({ filename: this.config.database, readonly: true })
+    try {
+      const contents = storage.loadMessageContents(namespace, messageIds)
+      const toolCalls = storage.loadMessageToolCalls(namespace, messageIds)
+      const payloads = storage.loadBlockPayloads(namespace, blockIds)
+      const hydrated = this.withAdminMessageContents(snapshot, contents)
+      const addTools = (message: typeof hydrated.openTail[number]) => toolCalls.has(message.id) ? { ...message, toolCalls: toolCalls.get(message.id)! } : message
+      return { ...hydrated, openTail: hydrated.openTail.map(addTools), blocks: hydrated.blocks.map(block => ({ ...block, ...payloads.get(block.id), l5Raw: block.l5Raw.map(addTools) })) }
+    } finally { await storage.close() }
+  }
+
+  withAdminMessageContents(snapshot: import('@diqier/stratagate').AdminReadModel, contents: ReadonlyMap<string, string>): import('@diqier/stratagate').AdminReadModel {
+    const hydrate = (message: typeof snapshot.openTail[number]) => contents.has(message.id) ? { ...message, content: contents.get(message.id)! } : message
+    return { ...snapshot, blocks: snapshot.blocks.map(block => ({ ...block, l5Raw: block.l5Raw.map(hydrate) })), openTail: snapshot.openTail.map(hydrate) }
   }
 
   async adminReadBlockPage(namespace: string, options: { threadId?: string; offset: number; limit: number },
@@ -3645,7 +3757,7 @@ export class StrataGateRuntime {
   }
 
   async adminDreamingStatus(namespace: string): Promise<unknown> {
-    const snapshot = await this.adminSnapshot(namespace)
+    const snapshot = await this.adminReadModel(namespace)
     if (!snapshot) throw new Error('Unknown memory namespace')
     const run = snapshot.memoryTopicState?.dreaming
     const snapshots = snapshot.memoryTopicState?.dreamingSnapshots ?? []
@@ -3787,7 +3899,7 @@ export class StrataGateRuntime {
       ...this.dreamingControllers.keys(),
     ])
     for (const targetNamespace of namespaces) {
-      const current = (await this.adminSnapshot(targetNamespace))?.memoryTopicState?.dreaming
+      const current = (await this.adminTopicStateMeta(targetNamespace))?.dreaming
       if (!current || !['running', 'pausing'].includes(current.status)) continue
       if (options.filter === 'automatic' && current.trigger !== 'automatic') continue
       await this.retryExternalImportWrite(
@@ -3816,7 +3928,7 @@ export class StrataGateRuntime {
 
   async adminUpdateDreamingSettings(namespace: string, patch: Partial<DreamingSettings> & { workspaceAutoEnabled?: boolean }): Promise<unknown> {
     if (this.closed) throw new Error('Runtime is closed')
-    const snapshot = await this.adminSnapshot(namespace)
+    const snapshot = await this.adminReadModel(namespace)
     if (!snapshot) throw new Error('Unknown memory namespace')
     const sanitized: Partial<DreamingSettings> = {}
     if (patch.workspaceAutoEnabled !== undefined) {
@@ -3860,7 +3972,7 @@ export class StrataGateRuntime {
       })
     }
     if (patch.workspaceAutoEnabled === false) {
-      const current = (await this.adminSnapshot(namespace))?.memoryTopicState?.dreaming
+      const current = (await this.adminTopicStateMeta(namespace))?.dreaming
       if (current?.trigger === 'automatic' && ['running', 'pausing'].includes(current.status)) {
         const reason = '本工作区已关闭自动 Dreaming，已暂停并保留断点。'
         await this.retryExternalImportWrite(namespace, memory => memory.dreaming({ kind: 'pause', id: current.id, reason, pauseReason: 'auto_disabled' }))
@@ -3888,7 +4000,7 @@ export class StrataGateRuntime {
   async adminDailyLetterView(namespace: string, date: string): Promise<ArchivedLetter | null> {
     const letter = this.adminDailyLetter(namespace, date)
     if (!letter) return null
-    const snapshot = await this.adminSnapshot(namespace)
+    const snapshot = await this.adminReadModel(namespace)
     const snapshots = snapshot?.memoryTopicState?.dreamingSnapshots ?? []
     if (!snapshots.length || !letter.reports?.length) return letter
     return {
@@ -4024,7 +4136,7 @@ export class StrataGateRuntime {
       if (!idle()) return
       if (!this.isWorkspaceAutoDreamingEnabled(namespace)) continue
       if ((await this.dreamingHost?.checkWorkspace?.(namespace))?.available === false) continue
-      const existing = (await this.adminSnapshot(namespace))?.memoryTopicState?.dreaming
+      const existing = (await this.adminTopicStateMeta(namespace))?.dreaming
       if (existing?.sessionId && ['running', 'paused', 'pausing'].includes(existing.status)
         && this.dreamingHost?.isSessionArchived?.(existing.sessionId) === true) continue
       const recoverablePause = existing?.status === 'paused' && (existing.interrupted === true && (existing.pauseReason === undefined || existing.pauseReason === 'error') || existing.pauseReason === 'budget'
@@ -4069,7 +4181,7 @@ export class StrataGateRuntime {
   isDreamingSession(session: Session): boolean { return String(session.id).startsWith('stratagate-dreaming:') }
 
   async dreamingRun(namespace: string, id: string): Promise<DreamingRun> {
-    const run = (await this.adminSnapshot(namespace))?.memoryTopicState?.dreaming
+    const run = (await this.adminTopicStateMeta(namespace))?.dreaming
     if (!run || run.id !== id) throw new Error('Dreaming run changed')
     return structuredClone(run)
   }
@@ -4312,7 +4424,7 @@ export class StrataGateRuntime {
     else if (action === 'resume' && id) command = { kind: 'resume', id, owner: this.dreamingOwner, trigger: 'manual' }
     else if ((action === 'pause' || action === 'terminate') && id) command = { kind: action, id }
     else throw new Error('Invalid Dreaming control')
-    const existingRun = action === 'start' ? (await this.adminSnapshot(namespace))?.memoryTopicState?.dreaming : undefined
+    const existingRun = action === 'start' ? (await this.adminTopicStateMeta(namespace))?.dreaming : undefined
     const recovery = action === 'start' && !['running', 'pausing', 'paused'].includes(existingRun?.status ?? '')
       ? await this.recoverFailedJobsForDreaming(namespace) : undefined
     const dates = action === 'start' && this.dreamingScope === 'memory' && this.dailyNotesEnabled ? await this.dailyNotes.versions(namespace) : {}
@@ -5377,9 +5489,10 @@ export class StrataGateRuntime {
       try {
         for (const namespace of storage.listNamespaces()) {
           if (openNamespaces.has(namespace)) continue
-          const loaded = await storage.load(namespace)
-          if (!loaded || loaded.snapshot.blockDecayLambda === value) continue
-          await storage.save(namespace, { ...loaded.snapshot, blockDecayLambda: value }, loaded.revision)
+          if (storage.updateSpaceSettings(namespace, { blockDecayLambda: value })) {
+            this.adminSnapshotCache.delete(namespace)
+            this.adminReadModelCache.delete(namespace)
+          }
         }
       } finally {
         await storage.close()
@@ -5410,9 +5523,10 @@ export class StrataGateRuntime {
       try {
         for (const namespace of storage.listNamespaces()) {
           if (openNamespaces.has(namespace)) continue
-          const loaded = await storage.load(namespace)
-          if (!loaded || (loaded.snapshot.eventDecayLambda ?? DEFAULT_EVENT_DECAY_LAMBDA) === value) continue
-          await storage.save(namespace, { ...loaded.snapshot, eventDecayLambda: value }, loaded.revision)
+          if (storage.updateSpaceSettings(namespace, { eventDecayLambda: value })) {
+            this.adminSnapshotCache.delete(namespace)
+            this.adminReadModelCache.delete(namespace)
+          }
         }
       } finally {
         await storage.close()
@@ -5443,9 +5557,10 @@ export class StrataGateRuntime {
       try {
         for (const namespace of storage.listNamespaces()) {
           if (openNamespaces.has(namespace)) continue
-          const loaded = await storage.load(namespace)
-          if (!loaded || loaded.snapshot.blockTurnSize === value) continue
-          await storage.save(namespace, { ...loaded.snapshot, blockTurnSize: value }, loaded.revision)
+          if (storage.updateSpaceSettings(namespace, { blockTurnSize: value })) {
+            this.adminSnapshotCache.delete(namespace)
+            this.adminReadModelCache.delete(namespace)
+          }
         }
       } finally {
         await storage.close()

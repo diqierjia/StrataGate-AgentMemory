@@ -215,9 +215,9 @@ export class DshDreamingSessions implements DreamingHost {
     ctx.on('agent/created', async ({ agent }) => {
       const sessionId = String(agent.id)
       if (!sessionId.startsWith('stratagate-dreaming:') || this.bindings.has(sessionId)) return
-      const entry = (await runtime.adminSnapshotEntries()).find(entry => entry.snapshot.memoryTopicState?.dreaming?.sessionId === sessionId)
+      const entry = (await runtime.adminTopicStateMetas()).find(entry => entry.dreaming?.sessionId === sessionId)
       if (entry) {
-        const run = entry.snapshot.memoryTopicState!.dreaming!
+        const run = entry.dreaming!
         const workspaceRoot = run.scope === 'memory' && runtime.isWorkspaceNamespace(entry.namespace)
           ? await this.workspaceCwd(entry.namespace, false).catch(() => undefined) : undefined
         const binding: Binding = { namespace: entry.namespace, id: run.id, scope: run.scope, agent, finalStep: false, workspaceRoot }

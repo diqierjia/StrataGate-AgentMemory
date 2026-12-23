@@ -512,6 +512,7 @@ CREATE TABLE IF NOT EXISTS event_vectors (
   PRIMARY KEY (namespace, event_id, model)
 ) STRICT;
 CREATE INDEX IF NOT EXISTS event_vectors_namespace_model_idx ON event_vectors(namespace, model);
+CREATE TABLE IF NOT EXISTS event_vectors_orphan_dirty (namespace TEXT PRIMARY KEY) STRICT;
 
 CREATE TABLE IF NOT EXISTS elements (
   namespace TEXT NOT NULL,
@@ -757,6 +758,14 @@ CREATE TABLE IF NOT EXISTS stratagate_graph_policy_migrations (
   id INTEGER PRIMARY KEY CHECK (id = 1),
   completed_at TEXT NOT NULL
 ) STRICT;
+CREATE INDEX IF NOT EXISTS events_namespace_position_idx ON events(namespace, position);
+CREATE INDEX IF NOT EXISTS agent_events_namespace_position_idx ON agent_events(namespace, position);
+CREATE INDEX IF NOT EXISTS event_sources_namespace_event_position_idx ON event_sources(namespace, event_id, position);
+CREATE INDEX IF NOT EXISTS event_sources_namespace_message_idx ON event_sources(namespace, message_id);
+CREATE INDEX IF NOT EXISTS agent_event_sources_namespace_event_position_idx ON agent_event_sources(namespace, event_id, position);
+CREATE INDEX IF NOT EXISTS agent_event_sources_namespace_message_idx ON agent_event_sources(namespace, message_id);
+CREATE INDEX IF NOT EXISTS memory_topics_namespace_position_idx ON memory_topics(namespace, position);
+CREATE INDEX IF NOT EXISTS memory_topic_jobs_namespace_position_idx ON memory_topic_jobs(namespace, position);
 `;
 
 const RAW_MESSAGE_FTS_SCHEMA = `
@@ -771,6 +780,23 @@ CREATE VIRTUAL TABLE IF NOT EXISTS raw_message_fts USING fts5(
 const THREAD_INDEXES = `
 CREATE INDEX IF NOT EXISTS messages_thread_idx ON messages(namespace, thread_id, position);
 CREATE INDEX IF NOT EXISTS blocks_thread_idx ON blocks(namespace, thread_id, sequence);
+`;
+
+const ORPHAN_VECTOR_TRIGGERS = `
+CREATE TRIGGER IF NOT EXISTS event_vectors_orphan_insert AFTER INSERT ON event_vectors
+WHEN NOT EXISTS (SELECT 1 FROM events WHERE namespace = new.namespace AND id = new.event_id)
+ AND NOT EXISTS (SELECT 1 FROM agent_events WHERE namespace = new.namespace AND id = new.event_id)
+BEGIN INSERT OR IGNORE INTO event_vectors_orphan_dirty(namespace) VALUES (new.namespace); END;
+CREATE TRIGGER IF NOT EXISTS event_vectors_orphan_update AFTER UPDATE OF namespace, event_id ON event_vectors
+WHEN NOT EXISTS (SELECT 1 FROM events WHERE namespace = new.namespace AND id = new.event_id)
+ AND NOT EXISTS (SELECT 1 FROM agent_events WHERE namespace = new.namespace AND id = new.event_id)
+BEGIN INSERT OR IGNORE INTO event_vectors_orphan_dirty(namespace) VALUES (new.namespace); END;
+CREATE TRIGGER IF NOT EXISTS events_orphan_delete AFTER DELETE ON events
+WHEN EXISTS (SELECT 1 FROM event_vectors WHERE namespace = old.namespace AND event_id = old.id)
+BEGIN INSERT OR IGNORE INTO event_vectors_orphan_dirty(namespace) VALUES (old.namespace); END;
+CREATE TRIGGER IF NOT EXISTS agent_events_orphan_delete AFTER DELETE ON agent_events
+WHEN EXISTS (SELECT 1 FROM event_vectors WHERE namespace = old.namespace AND event_id = old.id)
+BEGIN INSERT OR IGNORE INTO event_vectors_orphan_dirty(namespace) VALUES (old.namespace); END;
 `;
 
 function parseJson<T>(value: string, label: string): T {
@@ -920,6 +946,54 @@ export class SqliteStorage implements StorageAdapter {
     }
   }
 
+  hasNamespace(namespace: string): boolean {
+    this.assertOpen();
+    return Boolean(this.database.prepare('SELECT 1 FROM memory_spaces WHERE namespace = ? LIMIT 1').get(nonEmptyNamespace(namespace)));
+  }
+
+  updateSpaceSettings(namespace: string, patch: { blockTurnSize?: number; blockDecayLambda?: number; eventDecayLambda?: number }): boolean {
+    this.assertOpen();
+    const key = nonEmptyNamespace(namespace);
+    if (patch.blockTurnSize !== undefined && (!Number.isSafeInteger(patch.blockTurnSize) || patch.blockTurnSize < 1)) throw new TypeError('blockTurnSize must be a positive integer');
+    if (patch.blockDecayLambda !== undefined && (!Number.isFinite(patch.blockDecayLambda) || patch.blockDecayLambda < 0)) throw new TypeError('blockDecayLambda must be a non-negative finite number');
+    if (patch.eventDecayLambda !== undefined && (!Number.isFinite(patch.eventDecayLambda) || patch.eventDecayLambda < 0)) throw new TypeError('eventDecayLambda must be a non-negative finite number');
+    const changed = this.immediateTransaction(() => {
+      const row = this.database.prepare('SELECT block_turn_size, block_decay_lambda, event_decay_lambda, revision FROM memory_spaces WHERE namespace = ?').get(key) as { block_turn_size: number; block_decay_lambda: number; event_decay_lambda: number; revision: number } | undefined;
+      if (!row) return false;
+      const size = patch.blockTurnSize ?? row.block_turn_size;
+      const block = patch.blockDecayLambda ?? row.block_decay_lambda;
+      const event = patch.eventDecayLambda ?? row.event_decay_lambda;
+      if (size === row.block_turn_size && block === row.block_decay_lambda && event === row.event_decay_lambda) return false;
+      this.database.prepare('UPDATE memory_spaces SET block_turn_size = ?, block_decay_lambda = ?, event_decay_lambda = ?, revision = ?, updated_at = ? WHERE namespace = ?').run(size, block, event, row.revision + 1, nowUtc8(), key);
+      return true;
+    });
+    if (changed) this.notifyWorkChanged();
+    return changed;
+  }
+
+  readTopicStateMeta(namespace: string): { revision: number; dreaming?: MemoryTopicState['dreaming']; lastAutoDreamingAt?: string } | null {
+    this.assertOpen();
+    const sql = this.hasTable('memory_topic_state')
+      ? 'SELECT s.revision, t.state_json FROM memory_spaces s LEFT JOIN memory_topic_state t ON t.namespace = s.namespace WHERE s.namespace = ?'
+      : 'SELECT revision, NULL AS state_json FROM memory_spaces WHERE namespace = ?';
+    const row = this.database.prepare(sql).get(nonEmptyNamespace(namespace)) as { revision: number; state_json: string | null } | undefined;
+    if (!row) return null;
+    const state = row.state_json === null ? {} : parseJson<Pick<MemoryTopicState, 'dreaming' | 'lastAutoDreamingAt'>>(row.state_json, 'memory_topic_state.state_json');
+    return { revision: row.revision, ...(state.dreaming === undefined ? {} : { dreaming: state.dreaming }), ...(state.lastAutoDreamingAt === undefined ? {} : { lastAutoDreamingAt: state.lastAutoDreamingAt }) };
+  }
+
+  listTopicStateMetas(): Array<{ namespace: string; revision: number; dreaming?: MemoryTopicState['dreaming']; lastAutoDreamingAt?: string }> {
+    this.assertOpen();
+    const sql = this.hasTable('memory_topic_state')
+      ? 'SELECT s.namespace, s.revision, t.state_json FROM memory_spaces s LEFT JOIN memory_topic_state t ON t.namespace = s.namespace ORDER BY s.namespace'
+      : 'SELECT namespace, revision, NULL AS state_json FROM memory_spaces ORDER BY namespace';
+    const rows = this.database.prepare(sql).all() as Array<{ namespace: string; revision: number; state_json: string | null }>;
+    return rows.map(row => {
+      const state = row.state_json === null ? {} : parseJson<Pick<MemoryTopicState, 'dreaming' | 'lastAutoDreamingAt'>>(row.state_json, 'memory_topic_state.state_json');
+      return { namespace: row.namespace, revision: row.revision, ...(state.dreaming === undefined ? {} : { dreaming: state.dreaming }), ...(state.lastAutoDreamingAt === undefined ? {} : { lastAutoDreamingAt: state.lastAutoDreamingAt }) };
+    });
+  }
+
   hasNamespaceMemory(namespace: string): boolean {
     this.assertOpen();
     const key = nonEmptyNamespace(namespace);
@@ -1009,6 +1083,23 @@ export class SqliteStorage implements StorageAdapter {
       if (!state) return null;
       const { schemaVersion: storedSchemaVersion, ...model } = state.snapshot;
       return { ...model, storedSchemaVersion };
+    } catch (error) {
+      try { this.database.exec('ROLLBACK'); } catch { /* preserve read error */ }
+      throw error;
+    }
+  }
+
+  readEventModelWithRevision(namespace: string): { revision: number; model: AdminReadModel } | null {
+    this.assertOpen();
+    const key = nonEmptyNamespace(namespace);
+    this.database.exec('BEGIN');
+    try {
+      const head = this.database.prepare('SELECT revision, schema_version FROM memory_spaces WHERE namespace = ?').get(key) as { revision: number; schema_version: number } | undefined;
+      const state = head ? this.readState(key, 'navigation') : null;
+      this.database.exec('COMMIT');
+      if (!state) return null;
+      const { schemaVersion: storedSchemaVersion, ...model } = state.snapshot;
+      return { revision: state.revision, model: { ...model, storedSchemaVersion } };
     } catch (error) {
       try { this.database.exec('ROLLBACK'); } catch { /* preserve read error */ }
       throw error;
@@ -1318,10 +1409,16 @@ export class SqliteStorage implements StorageAdapter {
         ...openTail.map((message) => [message.id, message] as const),
         ...blocks.flatMap((block) => block.l5Raw.map((message) => [message.id, message] as const)),
       ]);
+      // Navigation intentionally omits raw message contents. Check old quote
+      // provenance in SQLite without materializing the source texts in memory.
+      const hasQuote = navigation ? this.database.prepare(`SELECT 1 FROM messages
+        WHERE namespace = ? AND id IN (SELECT value FROM json_each(?)) AND instr(content, ?) > 0 LIMIT 1`) : null;
       for (const event of [...events, ...agentEvents]) {
         if (event.quotesOrigin === 'auto_extracted' || event.quotes.length === 0) continue;
-        const sourceTexts = event.sourceMessageIds.flatMap((id) => messages.get(id)?.content ?? []);
-        if (event.quotes.some((quote) => sourceTexts.some((content) => content.includes(quote)))) {
+        const sourceTexts = navigation ? [] : event.sourceMessageIds.flatMap((id) => messages.get(id)?.content ?? []);
+        if (event.quotes.some((quote) => hasQuote
+          ? Boolean(hasQuote.get(key, JSON.stringify(event.sourceMessageIds), quote))
+          : sourceTexts.some((content) => content.includes(quote)))) {
           event.quotesOrigin = 'auto_extracted';
         }
       }
@@ -3171,19 +3268,23 @@ export class SqliteStorage implements StorageAdapter {
 
   private migrate(): void {
     const version = this.userVersion();
+    const hadOrphanTracking = Boolean(this.database.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'event_vectors_orphan_dirty'").get());
     if (version > STRATAGATE_STORAGE_SCHEMA_VERSION) {
       throw new Error(`SQLite schema ${version} is newer than supported schema ${STRATAGATE_STORAGE_SCHEMA_VERSION}`);
     }
     if (version === 0) {
       this.immediateTransaction(() => {
         this.database.exec(SCHEMA);
+        if (!hadOrphanTracking) this.database.exec('INSERT OR IGNORE INTO event_vectors_orphan_dirty SELECT DISTINCT namespace FROM event_vectors');
         this.database.exec(THREAD_INDEXES);
+        this.database.exec(ORPHAN_VECTOR_TRIGGERS);
         this.enableRawSearchFts();
         this.database.exec(`PRAGMA user_version = ${STRATAGATE_STORAGE_SCHEMA_VERSION}`);
       });
     } else if (version >= 1 && version < STRATAGATE_STORAGE_SCHEMA_VERSION) {
       this.immediateTransaction(() => {
         this.database.exec(SCHEMA);
+        if (!hadOrphanTracking) this.database.exec('INSERT OR IGNORE INTO event_vectors_orphan_dirty SELECT DISTINCT namespace FROM event_vectors');
         if (!this.hasColumn('event_metadata', 'quotes_origin')) {
           this.database.exec('ALTER TABLE event_metadata ADD COLUMN quotes_origin TEXT');
         }
@@ -3272,7 +3373,7 @@ export class SqliteStorage implements StorageAdapter {
         this.database.exec(THREAD_INDEXES);
         this.rebuildLegacyElementSourceForeignKeys();
         this.rebuildLegacyEventVectorForeignKeys();
-        this.cleanupOrphanEventVectors();
+        this.database.exec(ORPHAN_VECTOR_TRIGGERS);
         this.enableRawSearchFts();
         this.database.prepare("INSERT INTO stratagate_graph_policy_migrations (id, completed_at) VALUES (1, ?) ON CONFLICT (id) DO NOTHING").run(nowUtc8());
         // Match normalizeSnapshot's ready-clock -> sealed-clock cutover. Keep
@@ -3306,6 +3407,7 @@ export class SqliteStorage implements StorageAdapter {
     } else if (version === STRATAGATE_STORAGE_SCHEMA_VERSION) {
       this.immediateTransaction(() => {
         this.database.exec(SCHEMA);
+        if (!hadOrphanTracking) this.database.exec('INSERT OR IGNORE INTO event_vectors_orphan_dirty SELECT DISTINCT namespace FROM event_vectors');
         if (!this.hasColumn('event_metadata', 'quotes_origin')) {
           this.database.exec('ALTER TABLE event_metadata ADD COLUMN quotes_origin TEXT');
         }
@@ -3327,11 +3429,23 @@ export class SqliteStorage implements StorageAdapter {
         this.database.exec(THREAD_INDEXES);
         this.rebuildLegacyElementSourceForeignKeys();
         this.rebuildLegacyEventVectorForeignKeys();
-        this.cleanupOrphanEventVectors();
+        this.database.exec(ORPHAN_VECTOR_TRIGGERS);
         this.enableRawSearchFts();
       });
     }
     this.immediateTransaction(() => {
+      // Recreate indexes and triggers after any legacy table rebuild. Seed exactly
+      // once so databases created before dirty tracking sweep existing orphans.
+      this.database.exec(`CREATE INDEX IF NOT EXISTS events_namespace_position_idx ON events(namespace, position);
+CREATE INDEX IF NOT EXISTS agent_events_namespace_position_idx ON agent_events(namespace, position);
+CREATE INDEX IF NOT EXISTS event_sources_namespace_event_position_idx ON event_sources(namespace, event_id, position);
+CREATE INDEX IF NOT EXISTS event_sources_namespace_message_idx ON event_sources(namespace, message_id);
+CREATE INDEX IF NOT EXISTS agent_event_sources_namespace_event_position_idx ON agent_event_sources(namespace, event_id, position);
+CREATE INDEX IF NOT EXISTS agent_event_sources_namespace_message_idx ON agent_event_sources(namespace, message_id);
+CREATE INDEX IF NOT EXISTS memory_topics_namespace_position_idx ON memory_topics(namespace, position);
+CREATE INDEX IF NOT EXISTS memory_topic_jobs_namespace_position_idx ON memory_topic_jobs(namespace, position);`);
+      this.database.exec(ORPHAN_VECTOR_TRIGGERS);
+      this.cleanupOrphanEventVectors();
       for (const table of ['block_summary_jobs', 'extraction_jobs']) {
         if (!this.hasColumn(table, 'dismissed_at')) this.database.exec(`ALTER TABLE ${table} ADD COLUMN dismissed_at TEXT`);
       }
@@ -3498,6 +3612,8 @@ export class SqliteStorage implements StorageAdapter {
       WHERE type = 'table' AND name = 'event_vectors'
     `).get() as { sql: string } | undefined;
     if (!row || typeof row.sql !== 'string' || !row.sql.includes('REFERENCES events')) return;
+    // SQLite validates trigger references during DROP/RENAME; reinstall after the rebuild.
+    this.database.exec('DROP TRIGGER IF EXISTS events_orphan_delete; DROP TRIGGER IF EXISTS agent_events_orphan_delete');
     // The rebuild runs inside migrate()'s immediate transaction; deferred
     // enforcement lets the create/copy/drop/rename sequence pass as long as
     // the final state is consistent, which it is because rows are unchanged.
@@ -3519,24 +3635,19 @@ export class SqliteStorage implements StorageAdapter {
     `);
   }
 
-  /**
-   * With the cross-pool foreign key gone, an orphaned vector (its Event exists
-   * in NEITHER the passive pool NOR agent_events) is no longer cascade-deleted.
-   * This idempotent sweep removes those rows; a vector whose Event exists in
-   * EITHER pool is preserved. Runs on every open, like the other rebuilds.
-   */
+  /** Sweep only namespaces marked by vector inserts or Event deletions. */
   private cleanupOrphanEventVectors(): void {
-    this.database.exec(`
-      DELETE FROM event_vectors
-      WHERE NOT EXISTS (
-        SELECT 1 FROM events
-        WHERE events.namespace = event_vectors.namespace AND events.id = event_vectors.event_id
-      ) AND NOT EXISTS (
-        SELECT 1 FROM agent_events
-        WHERE agent_events.namespace = event_vectors.namespace AND agent_events.id = event_vectors.event_id
-      )
-    `);
-    this.eventVectorCache.clear();
+    const dirty = this.database.prepare('SELECT namespace FROM event_vectors_orphan_dirty').all() as Array<{ namespace: string }>;
+    if (!dirty.length) return;
+    const sweep = this.database.prepare(`DELETE FROM event_vectors WHERE namespace = ?
+      AND NOT EXISTS (SELECT 1 FROM events WHERE namespace = ? AND id = event_vectors.event_id)
+      AND NOT EXISTS (SELECT 1 FROM agent_events WHERE namespace = ? AND id = event_vectors.event_id)`);
+    const clear = this.database.prepare('DELETE FROM event_vectors_orphan_dirty WHERE namespace = ?');
+    for (const { namespace } of dirty) {
+      sweep.run(namespace, namespace, namespace);
+      clear.run(namespace);
+      for (const key of this.eventVectorCache.keys()) if (key.startsWith(`${namespace}\u0000`)) this.eventVectorCache.delete(key);
+    }
   }
 
   private enableRawSearchFts(): void {

@@ -207,7 +207,7 @@ async function overview(runtime: StrataGateRuntime, cachedEntries?: readonly Adm
   let firstLoadError: unknown
   const loaded = cachedEntries ?? await Promise.all((await runtime.adminNamespaces()).map(async (namespace) => {
     try {
-      return { namespace, revision: 0, snapshot: await runtime.adminSnapshot(namespace) }
+      return { namespace, revision: 0, snapshot: await (runtime.adminReadModel ? runtime.adminReadModel(namespace) : runtime.adminSnapshot(namespace)) }
     } catch (error) {
       firstLoadError ??= error
       return { namespace, revision: 0, snapshot: null }
@@ -469,7 +469,14 @@ async function memories(runtime: StrataGateRuntime, url: URL): Promise<unknown> 
       model => conversationRows(model)[0]?.id ?? null)
     : null
   const eventModel = kind === 'events' && runtime.adminReadEventModel ? await runtime.adminReadEventModel(namespace) : null
-  const snapshot = blockPage?.model ?? eventModel ?? await requiredSnapshot(runtime, namespace)
+  let snapshot = blockPage?.model ?? eventModel ?? await requiredSnapshot(runtime, namespace)
+  if (kind === 'blocks' && !blockPage && runtime.adminHydrateReadModel) {
+    const view = recoverSnapshotView(snapshot)
+    const active = url.searchParams.get('threadId')?.trim() || conversationRows(snapshot, view)[0]?.id
+    const scoped = view.blocks.filter(block => block.threadId === active && !snapshot.summaryJobs.some(job => job.blockId === block.source.id && job.status === 'skipped'))
+    const blocks = query ? scoped : scoped.slice(offset, offset + limit)
+    snapshot = await runtime.adminHydrateReadModel(namespace, snapshot, blocks.flatMap(block => block.messages.map(message => message.id)), blocks.map(block => block.source.id))
+  }
   let values: unknown[]
   if (kind === 'events') {
     const timeline = url.searchParams.get('timeline') === 'true'
@@ -741,7 +748,10 @@ function eventRelatedSummaries(snapshot: AdminReadModel, event: EventCard, agent
 async function sources(runtime: StrataGateRuntime, url: URL): Promise<unknown> {
   const namespace = url.searchParams.get('namespace')?.trim() ?? ''
   if (!namespace) throw new AdminHttpError(400, 'namespace is required')
-  const snapshot = await requiredSnapshot(runtime, namespace)
+  let snapshot = await requiredSnapshot(runtime, namespace)
+  const hydrate = async (messageIds: readonly string[], blockIds: readonly string[] = []) => {
+    if (runtime.adminHydrateReadModel) snapshot = await runtime.adminHydrateReadModel(namespace, snapshot, messageIds, blockIds)
+  }
   const eventId = url.searchParams.get('eventId')
   const nodeId = url.searchParams.get('nodeId')
   const elementId = url.searchParams.get('elementId')
@@ -781,6 +791,7 @@ async function sources(runtime: StrataGateRuntime, url: URL): Promise<unknown> {
     ])
     events = snapshot.events.filter(({ id }) => eventIds.has(id))
     ids = new Set(events.flatMap(({ sourceMessageIds }) => sourceMessageIds))
+    await hydrate([...ids])
     return {
       namespace,
       node: view.node,
@@ -809,17 +820,21 @@ async function sources(runtime: StrataGateRuntime, url: URL): Promise<unknown> {
       && (!displayBlock?.virtual || event.sourceMessageIds.some((id) => ids.has(id))))
     const eventIds = new Set(events.map(({ id }) => id))
     elements = snapshot.elements.filter(({ sourceEventIds }) => sourceEventIds.some((id) => eventIds.has(id)))
+    await hydrate([...ids], [block.id])
+    const hydratedDisplayBlock = recoverSnapshotView(snapshot).blocks.find(item => item.id === blockId)
+    const hydratedBlock = snapshot.blocks.find(item => item.id === block.id)!
     return {
       namespace,
       events: events.map((event) => eventSummary(event)),
       elements: elements.map(elementSummary),
       messages: sourceMessages(snapshot, ids),
-      layers: displayBlock ? virtualBlockLayers(displayBlock) : blockLayers(block),
+      layers: hydratedDisplayBlock ? virtualBlockLayers(hydratedDisplayBlock) : blockLayers(hydratedBlock),
       virtual: displayBlock?.virtual ?? false,
     }
   } else {
     throw new AdminHttpError(400, 'eventId, nodeId, elementId, or blockId is required')
   }
+  await hydrate([...ids])
   return {
     namespace,
     events: events.map((event) => eventSummary(event, eventId ? snapshot : undefined)),
@@ -943,12 +958,16 @@ async function audit(runtime: StrataGateRuntime, url: URL): Promise<unknown> {
   const offset = numeric(url.searchParams.get('offset'), 0, 0, Number.MAX_SAFE_INTEGER)
   const limit = numeric(url.searchParams.get('limit'), 50, 1, 100)
   const receipts = [...snapshot.usageReceipts].reverse()
+  const page = receipts.slice(offset, offset + limit)
+  const eventIds = new Set(page.flatMap(receipt => [...receipt.eventIds, ...snapshot.elements.filter(element => receipt.elementIds.includes(element.id)).flatMap(element => element.sourceEventIds)]))
+  const ids = snapshot.events.filter(event => eventIds.has(event.id)).flatMap(event => event.sourceMessageIds)
+  const hydrated = runtime.adminHydrateReadModel ? await runtime.adminHydrateReadModel(namespace, snapshot, ids) : snapshot
   return {
     namespace,
     total: receipts.length,
     offset,
     limit,
-    items: receipts.slice(offset, offset + limit).map((receipt) => receiptSources(snapshot, receipt)),
+    items: page.map((receipt) => receiptSources(hydrated, receipt)),
   }
 }
 
@@ -981,7 +1000,7 @@ async function dashboard(runtime: StrataGateRuntime, url: URL, ifNoneMatch: stri
   }
   const entries = typeof runtime.adminReadDashboardEntries === 'function' && !url.searchParams.get('q')?.trim()
     ? await runtime.adminReadDashboardEntries({ namespace: requestedNamespace, threadId, offset: numeric(url.searchParams.get('offset'), 0, 0, Number.MAX_SAFE_INTEGER), limit: 40 }, model => conversationRows(model)[0]?.id ?? null)
-    : await runtime.adminSnapshotEntries()
+    : await (runtime.adminReadModelEntries ? runtime.adminReadModelEntries() : runtime.adminSnapshotEntries())
   const selected = requestedNamespace ? entries.find(({ namespace }) => namespace === requestedNamespace) : entries[0]
   // Include the plugin version so an upgraded server cannot validate an ETag
   // generated by the previous UI/server pair when the memory revision is unchanged.
@@ -994,6 +1013,8 @@ async function dashboard(runtime: StrataGateRuntime, url: URL, ifNoneMatch: stri
   }
 
   const snapshotRuntime = {
+    adminReadModel: async (namespace: string) => namespace === selected.namespace ? selected.snapshot : null,
+    adminHydrateReadModel: runtime.adminHydrateReadModel ? (namespace: string, snapshot: AdminReadModel, messageIds: readonly string[], blockIds: readonly string[]) => runtime.adminHydrateReadModel(namespace, snapshot, messageIds, blockIds) : undefined,
     adminSnapshot: async (namespace: string) => namespace === selected.namespace ? selected.snapshot : null,
     adminAgentMemoryRetrievalWeight: () => agentMemoryWeight,
     adminBlockSurfaceSync: runtime.adminBlockSurfaceSync

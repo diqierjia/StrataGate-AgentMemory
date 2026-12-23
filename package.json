@@ -53,6 +53,7 @@
   },
   "scripts": {
     "build": "npm run build:core && npm run build:dsh && npm run build:workbuddy",
+    "benchmark:large-db": "node --experimental-sqlite scripts/benchmark-large-db.mjs",
     "build:dsh": "tsup && node scripts/build-client.mjs",
     "build:core": "npm run build --workspace @diqier/stratagate",
     "build:workbuddy": "npm run build --workspace stratagate-workbuddy",

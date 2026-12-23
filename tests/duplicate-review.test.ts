@@ -571,3 +571,27 @@ describe('duplicate review client controls',()=>{
     expect(host.resolve).not.toHaveBeenCalled()
   })
 })
+
+
+describe('duplicate evidence index', () => {
+  it('preserves merged-evidence blockers and joined outcomes with a third keeper', async () => {
+    const host = await fixture()
+    try {
+      const original = (await host.runtime.adminReadModel('review'))!
+      const model = structuredClone(original)
+      const left = model.events.find(event => event.id === host.cards[0]!.id)!
+      const right = model.events.find(event => event.id === host.cards[1]!.id)!
+      const third = { ...structuredClone(left), id: 'third-keeper', mergedFromEventIds: [right.id] }
+      model.events.push(third)
+      vi.spyOn(host.runtime, 'adminReadModel').mockResolvedValue(model)
+      const row = () => host.runtime.adminDuplicateRepairPairs('review').then(value => value.items.find(item => item.leftId === left.id && item.rightId === right.id)!)
+      const blocked = await row()
+      expect(blocked.choices.left.selectBlockedReason).toContain('原始证据')
+      expect(blocked.choices.left.mergeBlockedReason).toContain('原始证据')
+      right.status = 'archived'; right.supersededBy = left.id
+      expect((await row()).outcome).not.toBe('selected')
+      left.mergedFromEventIds = [right.id]
+      expect((await row()).outcome).toBe('merged')
+    } finally { await host.close() }
+  })
+})

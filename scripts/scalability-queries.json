@@ -1,0 +1,140 @@
+[
+  {
+    "name": "load_messages_lazy",
+    "sql": "SELECT m.id, m.block_id, m.thread_id, m.position, m.role, CAST(CASE WHEN m.block_id IS NOT NULL AND b.processing_status = 'ready' THEN '' ELSE m.content END AS BLOB) AS content, m.created_at, CASE WHEN m.block_id IS NULL OR b.processing_status != 'ready' THEN m.tool_calls_json ELSE NULL END AS tool_calls_json FROM messages m LEFT JOIN blocks b ON b.namespace = m.namespace AND b.id = m.block_id WHERE m.namespace = ? ORDER BY m.block_id, m.position",
+    "args": [
+      "ns"
+    ]
+  },
+  {
+    "name": "load_blocks",
+    "sql": "SELECT * FROM blocks WHERE namespace = ? ORDER BY sequence",
+    "args": [
+      "ns"
+    ]
+  },
+  {
+    "name": "load_events_order_position",
+    "sql": "SELECT * FROM events WHERE namespace = ? ORDER BY position",
+    "args": [
+      "ns"
+    ]
+  },
+  {
+    "name": "load_agent_events_order_position",
+    "sql": "SELECT * FROM agent_events WHERE namespace = ? ORDER BY position",
+    "args": [
+      "ns"
+    ]
+  },
+  {
+    "name": "load_event_sources",
+    "sql": "SELECT event_id, message_id, position FROM event_sources WHERE namespace = ? ORDER BY event_id, position",
+    "args": [
+      "ns"
+    ]
+  },
+  {
+    "name": "load_agent_event_sources",
+    "sql": "SELECT event_id, message_id, position FROM agent_event_sources WHERE namespace = ? ORDER BY event_id, position",
+    "args": [
+      "ns"
+    ]
+  },
+  {
+    "name": "load_event_metadata",
+    "sql": "SELECT event_id, catalog_hints_json, extractor_version, quotes_origin FROM event_metadata WHERE namespace = ?",
+    "args": [
+      "ns"
+    ]
+  },
+  {
+    "name": "load_summary_jobs",
+    "sql": "SELECT * FROM block_summary_jobs WHERE namespace = ? ORDER BY block_id",
+    "args": [
+      "ns"
+    ]
+  },
+  {
+    "name": "load_extraction_jobs",
+    "sql": "SELECT * FROM extraction_jobs WHERE namespace = ? ORDER BY block_id",
+    "args": [
+      "ns"
+    ]
+  },
+  {
+    "name": "load_memory_topics",
+    "sql": "SELECT payload_json FROM memory_topics WHERE namespace = ? ORDER BY position",
+    "args": [
+      "ns"
+    ]
+  },
+  {
+    "name": "load_memory_topic_jobs",
+    "sql": "SELECT payload_json, lease_until FROM memory_topic_jobs WHERE namespace = ? ORDER BY position",
+    "args": [
+      "ns"
+    ]
+  },
+  {
+    "name": "load_memory_topic_versions",
+    "sql": "SELECT kind, entry_key, version FROM memory_topic_versions WHERE namespace = ?",
+    "args": [
+      "ns"
+    ]
+  },
+  {
+    "name": "load_event_vectors",
+    "sql": "SELECT event_id, dimension, vector_blob FROM event_vectors WHERE namespace = ? AND model = ?",
+    "args": [
+      "ns",
+      "model"
+    ]
+  },
+  {
+    "name": "delete_message_fk_check",
+    "sql": "DELETE FROM messages WHERE namespace = ? AND id = ?",
+    "args": [
+      "ns",
+      "id"
+    ]
+  },
+  {
+    "name": "list_due_bg_work",
+    "sql": "SELECT namespace FROM background_work_schedule WHERE kind = 'core' AND due_at <= ?",
+    "args": [
+      0
+    ]
+  },
+  {
+    "name": "list_dirty_bg_work",
+    "sql": "SELECT namespace, generation FROM background_work_dirty WHERE rebuild_after <= ? ORDER BY rebuild_after, namespace LIMIT ?",
+    "args": [
+      0,
+      10
+    ]
+  },
+  {
+    "name": "block_exists_check",
+    "sql": "SELECT 1 FROM blocks WHERE namespace = ? AND id = ?",
+    "args": [
+      "ns",
+      "id"
+    ]
+  },
+  {
+    "name": "event_exists_check",
+    "sql": "SELECT 1 FROM events WHERE namespace = ? AND id = ?",
+    "args": [
+      "ns",
+      "id"
+    ]
+  },
+  {
+    "name": "max_msg_position",
+    "sql": "SELECT COALESCE(MAX(position), -1) + 1 AS position FROM messages WHERE namespace = ? AND block_id IS NULL",
+    "args": [
+      "ns"
+    ]
+  }
+]
