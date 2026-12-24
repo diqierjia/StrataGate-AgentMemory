@@ -110,6 +110,96 @@ export function checkCssDesignTokens(source, segments) {
   }
 }
 
+// Inspect CSS inside strings, not JavaScript object properties. Offsets are kept
+// in the original source so diagnostics point at the modular client file.
+export function checkResponsiveTypographyBounds(source, segments) {
+  const declarations = []
+  const cssTexts = []
+  const sf = ts.createSourceFile('client.js', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS)
+  function visit(node) {
+    if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node) || ts.isTemplateHead(node) || ts.isTemplateMiddle(node) || ts.isTemplateTail(node)) {
+      const start = node.getStart(sf) + 1
+      cssTexts.push({ text: source.slice(start, node.getEnd() - (ts.isTemplateHead(node) || ts.isTemplateMiddle(node) ? 2 : 1)), start })
+    }
+    ts.forEachChild(node, visit)
+  }
+  visit(sf)
+  // Also accept a standalone stylesheet for focused tests and other callers.
+  if (!cssTexts.length && /^\s*(?:[.#:[*]|[a-zA-Z][\w-]*\s*\{)/.test(source)) cssTexts.push({ text: source, start: 0 })
+  for (const css of cssTexts) {
+    const text = css.text.replace(/\/\*[\s\S]*?\*\//g, (comment) => comment.replace(/[^\n]/g, ' '))
+    const pattern = /(?:\{|;)\s*(--[\w-]+|font-size|font)\s*:\s*([^;{}]+)/gi
+    for (const match of text.matchAll(pattern)) {
+      const offset = css.start + match.index + match[0].indexOf(match[1])
+      declarations.push({ name: match[1].startsWith('--') ? match[1] : match[1].toLowerCase(), value: match[2], line: source.slice(0, offset).split('\n').length })
+    }
+  }
+  const definitions = new Map()
+  for (const declaration of declarations) {
+    if (declaration.name.startsWith('--')) {
+      if (!definitions.has(declaration.name)) definitions.set(declaration.name, [])
+      definitions.get(declaration.name).push(declaration)
+    }
+  }
+  const relevant = new Set(declarations.filter((d) => d.name === 'font' || d.name === 'font-size'))
+  const queue = [...relevant]
+  for (const declaration of queue) {
+    for (const match of declaration.value.matchAll(/\bvar\(\s*(--[\w-]+)/gi)) {
+      for (const definition of definitions.get(match[1]) || []) {
+        if (!relevant.has(definition)) { relevant.add(definition); queue.push(definition) }
+      }
+    }
+  }
+  const fluid = /(?<![\w-])(?:\d*\.\d+|\d+\.?\d*)(?:vw|vh|vi|vb|vmin|vmax|svw|lvw|dvw|svh|lvh|dvh|cqw|cqh|cqi|cqb|cqmin|cqmax)(?![\w-])/i
+  const numeric = /^\s*([+]?(?:\d*\.\d+|\d+\.?\d*))([a-z%]+)\s*$/i
+  function inspect(value, bounded = false) {
+    let unbounded = false
+    let ratio = false
+    let remaining = ''
+    for (let i = 0; i < value.length;) {
+      const fn = /^[a-zA-Z_-][\w-]*\s*\(/.exec(value.slice(i))
+      if (!fn) { remaining += value[i++]; continue }
+      const open = i + fn[0].length - 1
+      let depth = 1, end = open + 1
+      for (; end < value.length && depth; end++) {
+        if (value[end] === '(') depth++
+        else if (value[end] === ')') depth--
+      }
+      if (depth) { remaining += value.slice(i); break }
+      const inner = value.slice(open + 1, end - 1)
+      const args = []
+      let start = 0, nested = 0
+      for (let j = 0; j < inner.length; j++) {
+        if (inner[j] === '(') nested++
+        else if (inner[j] === ')') nested--
+        else if (inner[j] === ',' && !nested) { args.push(inner.slice(start, j)); start = j + 1 }
+      }
+      args.push(inner.slice(start))
+      const name = fn[0].slice(0, fn[0].indexOf('(')).trim().toLowerCase()
+      const capped = name === 'clamp' && args.length === 3 && !fluid.test(args[2]) && !/\bvar\s*\(/i.test(args[2])
+        || name === 'min' && args.length >= 2 && args.some((arg) => !fluid.test(arg) && !/\bvar\s*\(/i.test(arg))
+      if (name === 'clamp' && args.length === 3 && fluid.test(args[1])) {
+        const min = numeric.exec(args[0]), max = numeric.exec(args[2])
+        if (min && max && min[2].toLowerCase() === max[2].toLowerCase() && Number(min[1]) > 0 && Number(max[1]) / Number(min[1]) > 1.5001) ratio = true
+      }
+      const result = inspect(inner, bounded || capped)
+      unbounded ||= result.unbounded
+      ratio ||= result.ratio
+      i = end
+    }
+    return { unbounded: unbounded || (!bounded && fluid.test(remaining)), ratio }
+  }
+  const errors = []
+  for (const declaration of relevant) {
+    if (!fluid.test(declaration.value)) continue
+    const result = inspect(declaration.value)
+    const loc = mapLineToSegment(segments, declaration.line)
+    const reason = [result.unbounded && '流动字号未封顶', result.ratio && '伸缩倍率超过 1.5×'].filter(Boolean).join('；')
+    if (reason) errors.push(`src/client/${loc.moduleName}:${loc.moduleLine} ${declaration.name}: ${reason}。普通固定 px 字号或布局宽高不受此限制。`)
+  }
+  if (errors.length) throw new Error('Client responsive typography check failed:\n  ' + errors.join('\n  '))
+}
+
 export function checkClientTypeScriptDiagnostics(clientPath, segments) {
   const options = {
     allowJs: true,
@@ -146,6 +236,7 @@ export function checkClient(root = fileURLToPath(new URL('../', import.meta.url)
   const { clientPath, segments, source } = syncOrVerifyClientModules(root, options)
   checkFeedbackPolicy(root)
   checkCssDesignTokens(source, segments)
+  checkResponsiveTypographyBounds(source, segments)
   checkClientTypeScriptDiagnostics(clientPath, segments)
   return { modules: segments.length, lines: segments[segments.length - 1]?.endLine || 0 }
 }

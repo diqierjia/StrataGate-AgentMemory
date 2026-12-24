@@ -35,8 +35,10 @@
      - 状态反馈：`var(--sg-good)` / `var(--sg-good-soft)`（正常/完成）、`var(--sg-warn)` / `var(--sg-warn-soft)`（提醒）、`var(--sg-danger)` / `var(--sg-danger-soft)`（错误/危险操作）
 2. **字体与页头规范**
    - 字体变量：`var(--sg-sans)`（正文无衬线）、`var(--sg-serif)`（章节/日期/来信标题衬线体）、`var(--sg-mono)`（数字统计/代码等宽字体，搭配 `font-variant-numeric: tabular-nums`）。
+   - 顶部栏与总览字号应与 DSH 桌面宿主协调：常规正文 / Tab 约 12–15px，品牌名约 16–20px，子页标题约 18–22px；禁止按宽屏海报稿无封顶等比放大。
    - 一级子页面统一使用 `.sg-pg-head` 页头结构（包含 `h2` 标题、`.sg-pg-tag` 状态说明与 `.sg-pg-end` 右侧轻量控件），保持各标签页切换时的呼吸感与对齐一致。
 3. **客观硬底线（由代码强制拦截）**
+   - `scripts/check-client.mjs` 自动拦截未封顶或上下限倍率超过 1.5× 的视口 / 容器流动字号及字体缩放变量；固定 px 字号与非字体布局单位不受限制。
    - `scripts/check-client.mjs` 会自动拦截**未定义的 `--sg-*` / `--sgm-*` 变量拼写错误**、**JS 语法错误**、**未声明变量/函数名拼写错误**、**重复定义**和**常量误改**。
    - 严禁产生横向滚动溢出（`panel.scrollWidth > panel.clientWidth`）；弹性或网格子元素需包含 `min-width: 0` 与长文本折行（`overflow-wrap: anywhere`）。
 
