@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.40
+
+- 全面适配 DeepSeek Harness `0.4.0-alpha.1`（同时保持 `>=0.1.7-rc.1` 与 `0.3.x` 全系向后兼容，PR #284）：
+  - 扩展 `engines.dsh`、`@deepseek-ai/dsh-*`（`<0.5.0-0` 含预发布子范围）、`@deepseek-ai/cordis`（`4.2.2-alpha.3` 及 `4.2.x`）与 `@deepseek-ai/schemastery`（`3.20.2-alpha.3` 及 `3.20.x`）声明，更新运行时兼容自检与 Ubuntu / Windows CI 矩阵（纳入 `0.4.0-alpha.1` 与 Node `^24.22.3` 校验）。
+  - Dreaming 迁移至 0.4 主事件 `agent/request-finish`（区分成功/失败、遵守 waterfall `next()` 重试契约）并保留 `agent/request-error` 兼容与幂等去重；Dreaming 工作区读取升级为多目录只读白名单 `workspaceRoots[]`（启动挂载时一次性缓存 `realpath`/`stat`，兼容 Windows 8.3 短路径别名并拦截越界与符号链接逃逸）。
+  - 新增 0.4 原生 DSH 项目 UUID 记忆分区（`stratagate_dsh_project_bindings` / `stratagate_dsh_session_bindings`，按能力探测启用并监听 `workspaceRegistry` 动态到达与 `domain/changed` 增量更新，保持 `namespaceFor()` 热路径纯内存 O(1)）：支持多目录共享记忆与切换主目录、同目录多项目独立隔离、0.3 单目录旧库与隔离每日笔记无损继承、删除项目留档不串老账及已落库会话移动不劈半。
+  - 前端总览与聊天短期记忆切换为后端权威映射与 0.4 项目视图，紧凑展示末段目录名、多目录数及已删项目/旧目录区分（完整路径保留于悬停提示），安装冒烟脚本兼容 0.4 `session/events` 并在 404 时回退 `session/page`。
+
 ## 0.4.39
 
 - 修复宽屏及侧边栏整页下顶部栏和总览页字体因 `--sg-overview-unit` 上限过高异常放大，统一总览版心为 `1200px` 并平滑 `720px` 断点过渡（PR #283）。
