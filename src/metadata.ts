@@ -92,6 +92,31 @@ CREATE TABLE IF NOT EXISTS stratagate_dsh_workspaces (
   updated_at TEXT NOT NULL
 ) STRICT;
 
+CREATE TABLE IF NOT EXISTS stratagate_dsh_project_bindings (
+  project_id TEXT PRIMARY KEY,
+  namespace TEXT NOT NULL UNIQUE,
+  title TEXT NOT NULL DEFAULT '',
+  primary_directory TEXT,
+  directories_json TEXT NOT NULL DEFAULT '[]',
+  deleted_at TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS stratagate_dsh_session_bindings (
+  session_id TEXT PRIMARY KEY,
+  namespace TEXT NOT NULL,
+  project_id TEXT,
+  committed INTEGER NOT NULL DEFAULT 0,
+  owner TEXT,
+  updated_at TEXT NOT NULL
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS stratagate_dsh_transient_namespaces (
+  namespace TEXT PRIMARY KEY,
+  created_at TEXT NOT NULL
+) STRICT;
+
 CREATE TABLE IF NOT EXISTS stratagate_dsh_feedback_drafts (
   namespace TEXT PRIMARY KEY,
   draft_json TEXT NOT NULL,

@@ -8,7 +8,7 @@ import { findReusableRun, hasRequiredJobs, hasReusablePrCiJob, main } from '../s
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 
 const good = { id: 1, run_attempt: 2, head_sha: 'abc', head_branch: 'main', event: 'push', status: 'completed', conclusion: 'success', path: '.github/workflows/ci.yml', html_url: 'https://example.test/run' }
-const jobs = ['classify', 'core (22.19.0)', 'core (24.x)', ...['ubuntu-latest', 'windows-latest'].flatMap(os => ['0.1.7-rc.2', '0.3.0-rc.3'].map(host => `dsh-compatibility (${os}, ${host})`))].map(name => ({ name, status: 'completed', conclusion: 'success' }))
+const jobs = ['classify', 'core (22.19.0)', 'core (24.x)', ...['ubuntu-latest', 'windows-latest'].flatMap(os => ['0.1.7-rc.2', '0.3.0-rc.4', '0.3.0-rc.5', '0.4.0-alpha.1'].map(host => `dsh-compatibility (${os}, ${host})`))].map(name => ({ name, status: 'completed', conclusion: 'success' }))
 const ubuntuJobs = jobs.filter(job => !job.name.includes('windows-latest'))
 const env = { GITHUB_SHA: 'abc', GITHUB_REPOSITORY: 'owner/repo', GH_TOKEN: 'token' }
 

@@ -175,7 +175,7 @@ describe('DSH short-term Block timing', () => {
 
   function blockFeed(responses: unknown[]) {
     vi.useFakeTimers()
-    const fetch = vi.fn(async () => ({ ok: true, json: async () => responses.shift() }))
+    const fetch = vi.fn(async () => ({ ok: true, json: async () => ({ namespace: 'dsh:project:test', ...(responses.shift() as object) }) }))
     const { plugin } = loadClient('shortTermFeed, refreshShortTermFeed, shortTermTurnDisplay, shortTermDisplayLabel, useShortTermMemoryFeed', { fetch })
     const feed = plugin.__test.shortTermFeed('session-1')
     const snapshots: any[] = []
@@ -242,7 +242,7 @@ describe('DSH short-term Block timing', () => {
 
   it('clears the scheduled poll when the last listener unmounts', async () => {
     vi.useFakeTimers()
-    const missing = { activeThreadId: 'session-1', blockTurnSize: 6, items: [], total: 0, openBlock: { turnRange: [1, 5], turns: 5, capacity: 6 } }
+    const missing = { namespace: 'dsh:project:test', activeThreadId: 'session-1', blockTurnSize: 6, items: [], total: 0, openBlock: { turnRange: [1, 5], turns: 5, capacity: 6 } }
     const fetch = vi.fn()
       .mockResolvedValueOnce({ ok: true, json: async () => missing })
       .mockImplementationOnce((_url: string, options: { signal: AbortSignal }) => new Promise((_resolve, reject) => {

@@ -21,6 +21,32 @@ import { emptyProfile, PROFILE_FIELDS } from '../packages/core/src/profile.js'
 import { StrataGateRuntime } from '../src/runtime.js'
 
 describe('DSH plugin composition', () => {
+  it.each([true, false])('connects the workspace registry when it is available before plugin startup: %s', async (alreadyAvailable) => {
+    const directory = await mkdtemp(join(tmpdir(), 'stratagate-registry-lifecycle-'))
+    const ctx = new Context()
+    const list = vi.fn(() => [])
+    const registry = { list, resolveBySession: () => undefined, environments: {} }
+    try {
+      await ctx.plugin(LlmRuntime)
+      await ctx.plugin(SystemPrompt, {})
+      await ctx.plugin(ToolRuntime, { mode: 'native' })
+      ctx.provide('agentDefaultModel', { currentSelection: () => ({ provider: 'test', model: 'test' }) } as any)
+      ctx.provide('webServer', { host: '127.0.0.1', port: 10259, register: () => () => {} })
+      let unprovide = alreadyAvailable ? ctx.provide('workspaceRegistry' as never, registry as never) : undefined
+      await ctx.plugin(plugin, { database: join(directory, 'memory.db'), namespaceMode: 'project' })
+      if (!alreadyAvailable) unprovide = ctx.provide('workspaceRegistry' as never, registry as never)
+      await vi.waitFor(() => expect(list).toHaveBeenCalled(), { timeout: 2000, interval: 25 })
+      expect(list).toHaveBeenCalledTimes(1)
+      unprovide?.()
+      const reconnected = vi.fn(() => [])
+      ctx.provide('workspaceRegistry' as never, { ...registry, list: reconnected } as never)
+      await vi.waitFor(() => expect(reconnected).toHaveBeenCalledTimes(1), { timeout: 2000, interval: 25 })
+    } finally {
+      await ctx.fiber.dispose()
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+
   it.each([
     { complete: true, memoryVisible: false, skip: true },
     { complete: true, memoryVisible: true, skip: false },

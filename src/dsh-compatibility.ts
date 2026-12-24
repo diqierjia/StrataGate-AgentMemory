@@ -37,7 +37,7 @@ export type DshRuntimePackageVersions = Readonly<Record<(typeof RUNTIME_PACKAGES
 export const STRATAGATE_MESSAGE_SOURCE_KIND = 'plugin:stratagate-memory' as const
 
 const DSH_MIN_SUPPORTED_RANGE = '>=0.1.7-rc.1'
-const DSH_VERIFIED_RUNTIME_RANGE = '>=0.1.7-rc.1 <0.4.0-0'
+const DSH_VERIFIED_RUNTIME_RANGE = '>=0.1.7-rc.1 <0.5.0-0'
 const SESSION_FORMAT_RUNTIME_RANGE = '>=0.2.0-0'
 const DSH_022_VENDOR_RUNTIME_RANGE = '>=0.2.2-0 <0.3.0-0'
 const SEMVER_OPTIONS = { includePrerelease: true }
@@ -152,7 +152,10 @@ export function classifyDshRuntime(packageVersions: DshRuntimePackageVersions): 
   const dsh022VendorFamily = validDshVersion && satisfies(dshVersion, DSH_022_VENDOR_RUNTIME_RANGE, SEMVER_OPTIONS)
   const dsh03OrNewer = validDshVersion && satisfies(dshVersion, '>=0.3.0-0', SEMVER_OPTIONS)
   const verifiedDshRange = validDshVersion && satisfies(dshVersion, DSH_VERIFIED_RUNTIME_RANGE, SEMVER_OPTIONS)
-  const verifiedVendors = dsh03OrNewer
+  const dsh04 = validDshVersion && satisfies(dshVersion, '>=0.4.0-0 <0.5.0-0', SEMVER_OPTIONS)
+  const verifiedVendors = dsh04
+    ? satisfies(cordisVersion, '>=4.2.2-alpha.3 <4.3.0-0', SEMVER_OPTIONS) && satisfies(schemasteryVersion, '>=3.20.2-alpha.3 <3.21.0-0', SEMVER_OPTIONS)
+    : dsh03OrNewer
     ? isCompatiblePatch(cordisVersion, 4, 2, 0) && isCompatiblePatch(schemasteryVersion, 3, 20, 0)
     : dsh022VendorFamily
       ? isCompatiblePatch(cordisVersion, 4, 1, 0) && isCompatiblePatch(schemasteryVersion, 3, 19, 0)
@@ -160,8 +163,8 @@ export function classifyDshRuntime(packageVersions: DshRuntimePackageVersions): 
   // For DSH 0.3+ and future coherent host versions, accept higher compatible minor
   // Cordis 4.x / Schemastery 3.x releases and warn instead of refusing startup.
   const forwardCompatibleVendors = dsh03OrNewer
-    && isCompatibleMinorFloor(cordisVersion, 4, 2, 0)
-    && isCompatibleMinorFloor(schemasteryVersion, 3, 20, 0)
+    && (dsh04 ? satisfies(cordisVersion, '>=4.2.2-alpha.3 <5.0.0-0', SEMVER_OPTIONS) : isCompatibleMinorFloor(cordisVersion, 4, 2, 0))
+    && (dsh04 ? satisfies(schemasteryVersion, '>=3.20.2-alpha.3 <4.0.0-0', SEMVER_OPTIONS) : isCompatibleMinorFloor(schemasteryVersion, 3, 20, 0))
 
   if (meetsFloor && sameDshFamily && sameSessionFormatFamily && (verifiedVendors || forwardCompatibleVendors)) {
     const warnings: string[] = []

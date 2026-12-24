@@ -6,7 +6,7 @@ function setup(modern: boolean) {
   const scoped = { on: (name: string, fn: (...args: any[]) => any) => hooks.set(name, fn),
     tools: { restrict: vi.fn(), guard: vi.fn(), register: vi.fn() } }
   const ctx = { on: vi.fn(), tools: { get: vi.fn() } }
-  const runtime = { trackDiagnosticSession: vi.fn(), isWorkspaceNamespace: () => false, renderProfileContext: () => '' }
+  const runtime = { bindDreamingSession: vi.fn(), unbindDreamingSession: vi.fn(), trackDiagnosticSession: vi.fn(), isWorkspaceNamespace: () => false, renderProfileContext: () => '' }
   let route = { provider: 'p', model: 'one' }
   const select = vi.fn()
   const agent = { id: 'dream', ctx: scoped, session: { header: {} }, whenIdle: vi.fn(), ...(modern ? { model: { select } } : {}) }

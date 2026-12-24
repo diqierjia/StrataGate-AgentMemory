@@ -12,8 +12,10 @@ const manifest = JSON.parse(readFileSync(join(packageRoot, 'package.json'), 'utf
 const version = process.env.DSH_VERSION
 const supported = version && evaluatePluginCompatibility(manifest, {}, version) === undefined
 if (!version || (!manifest.dshWorkshop.compatibility.dshVersions.includes(version) && !supported)) {
-  throw new Error('DSH_VERSION must be a recorded legacy verification host or satisfy the declared DSH compatibility range below 0.4.0-0; prereleases within that range are included')
+  throw new Error('DSH_VERSION must be a recorded legacy verification host or satisfy the declared DSH compatibility range below 0.5.0-0; prereleases within that range are included')
 }
+
+if (version?.startsWith('0.4.') && !((Number(process.versions.node.split('.')[0]) === 24 && Number(process.versions.node.split('.')[1]) >= 22 && (Number(process.versions.node.split('.')[1]) > 22 || Number(process.versions.node.split('.')[2]) >= 3)) || Number(process.versions.node.split('.')[0]) >= 26 && (Number(process.versions.node.split('.')[0]) > 26 || Number(process.versions.node.split('.')[1]) > 13 || (Number(process.versions.node.split('.')[1]) === 13 && Number(process.versions.node.split('.')[2]) >= 1)))) throw new Error('DSH 0.4 requires Node ^24.22.3 || >=26.13.1')
 
 function run(command, args, cwd, env = {}) {
   const result = spawnSync(command, args, {

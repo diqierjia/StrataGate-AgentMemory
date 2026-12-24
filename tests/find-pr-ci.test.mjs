@@ -4,7 +4,7 @@ import { findPrCi, main } from '../scripts/find-pr-ci.mjs'
 import { main as findReleaseCi } from '../scripts/find-release-ci.mjs'
 
 const env = { GITHUB_SHA: 'merge', GITHUB_REPOSITORY: 'owner/repo', GH_TOKEN: 'token' }
-const jobs = ['reuse-pr-ci', 'classify', 'core (22.19.0)', 'core (24.x)', ...['ubuntu-latest', 'windows-latest'].flatMap(os => ['0.1.7-rc.2', '0.3.0-rc.3'].map(host => `dsh-compatibility (${os}, ${host})`))].map(name => ({ name, status: 'completed', conclusion: 'success' }))
+const jobs = ['reuse-pr-ci', 'classify', 'core (22.19.0)', 'core (24.x)', ...['ubuntu-latest', 'windows-latest'].flatMap(os => ['0.1.7-rc.2', '0.3.0-rc.4', '0.3.0-rc.5', '0.4.0-alpha.1'].map(host => `dsh-compatibility (${os}, ${host})`))].map(name => ({ name, status: 'completed', conclusion: 'success' }))
 const pr = { number: 1, merged_at: 'now', merge_commit_sha: 'merge', base: { ref: 'main' }, head: { sha: 'head', repo: { full_name: 'owner/repo' } } }
 const run = { id: 1, run_attempt: 1, event: 'pull_request', head_sha: 'head', head_repository: { full_name: 'owner/repo' }, path: '.github/workflows/ci.yml', status: 'completed', conclusion: 'success', html_url: 'test' }
 const versionPatch = '@@ -1,3 +1,3 @@\n-  "version": "0.3.42",\n+  "version": "0.3.43",\n'

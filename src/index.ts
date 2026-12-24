@@ -161,6 +161,25 @@ export async function apply(ctx: Context, config: StrataGateConfig): Promise<() 
     const resolvedAgent = await controller.resolveAgent(sessionId)
     return resolvedAgent?.agent?.session ?? sessions?.get(sessionId as never)
   })
+  type WorkspaceRegistry = import('./dsh-project-partitions.js').WorkspaceRegistry04
+  let connectedRegistry: WorkspaceRegistry | undefined
+  const connectRegistry = async (registry: WorkspaceRegistry | undefined) => {
+    if (typeof registry?.resolveBySession !== 'function' || connectedRegistry === registry) return
+    connectedRegistry = registry
+    try { await runtime.initializeWorkspaceRegistry(registry) }
+    catch (error) {
+      if (connectedRegistry === registry) connectedRegistry = undefined
+      throw error
+    }
+  }
+  ;(ctx.on as any)('domain/changed', (change: Parameters<StrataGateRuntime['onWorkspaceDomainChange']>[0]) => runtime.onWorkspaceDomainChange(change), { global: true })
+  await connectRegistry(ctx.get('workspaceRegistry' as never) as unknown as WorkspaceRegistry | undefined)
+  // The 0.4 workspace service can start after this plugin. Observe its
+  // lifecycle without making it a required dependency on older hosts.
+  ctx.inject(['workspaceRegistry' as never], async (registryCtx) => {
+    const registry = registryCtx.get('workspaceRegistry' as never) as unknown as WorkspaceRegistry | undefined
+    await connectRegistry(registry)
+  })
   const dreamingSessions = new DshDreamingSessions(ctx, runtime, () => models.dreamingModelOptions())
   runtime.setDreamingHost(dreamingSessions)
   await runtime.syncConfiguredSettings()

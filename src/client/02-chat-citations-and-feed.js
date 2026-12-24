@@ -488,10 +488,7 @@
     }
 
     function refreshShortTermFeed(feed, workspacePath, signal, force = false) {
-      if (!workspacePath) {
-        publishShortTermFeed(feed, { loading: false, error: '无法确定当前会话所属的工作区。' })
-        return Promise.resolve()
-      }
+      workspacePath = workspacePath || '(session)'
       const workspaceChanged = feed.workspacePath !== workspacePath
       if (!force && !workspaceChanged && feed.signal === signal && feed.snapshot.payload) return feed.request || Promise.resolve()
       if (feed.pollSignal !== signal || workspaceChanged) {
@@ -519,12 +516,19 @@
       feed.signal = signal
       const controller = new AbortController()
       feed.controller = controller
-      const run = workspaceProjectKey(workspacePath).then((projectKey) => {
-        if (controller.signal.aborted) throw new DOMException('Aborted', 'AbortError')
-        if (!projectKey) throw new Error('无法读取当前会话的工作区标识。')
-        const namespace = 'dsh:project:' + projectKey
-        feed.namespace = namespace
-        return loadSessionBlocks(namespace, feed.sessionId, controller.signal)
+      const run = api('memories', { kind: 'blocks', threadId: feed.sessionId, offset: 0, limit: 200 }, { signal: controller.signal }).catch((reason) => {
+        // Only an older server (or a 0.3 host) reports the missing namespace parameter.
+        if (reason?.status !== 400 || !String(reason.message).includes('namespace is required') || workspacePath === '(session)') throw reason
+        return workspaceProjectKey(workspacePath).then((key) => {
+          if (!key) throw new Error('无法读取当前会话的工作区标识。')
+          return loadSessionBlocks('dsh:project:' + key, feed.sessionId, controller.signal)
+        })
+      }).then((page) => {
+        feed.namespace = page.namespace
+        if (!feed.namespace) throw new Error('无法确定当前会话的记忆区。')
+        return (page.items || []).length < Number(page.total || 0)
+          ? loadSessionBlocks(feed.namespace, feed.sessionId, controller.signal, page.items.length, page.items)
+          : page
       }).then((data) => {
         const payload = data?.activeThreadId === feed.sessionId ? { namespace: feed.namespace, data } : null
         publishShortTermFeed(feed, { payload, loading: false, error: '' })

@@ -107,6 +107,7 @@
       return name === 'default-workspace' ? '默认工作区' : name
     }
     function projectNameRaw(item, workspaceTitles = {}) {
+      if (item?.project?.title) return item.project.title
       const value = String(item?.namespace || item || '')
       if (value.includes(':project:')) {
         const key = value.split(':project:').pop()

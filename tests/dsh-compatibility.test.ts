@@ -64,7 +64,7 @@ describe('DSH runtime compatibility', () => {
     expect(Object.keys(requirements)).toHaveLength(11)
   })
 
-  it.each(['0.4.0-0', '0.4.0', '1.0.0', '2.0.0-rc.1'])('rejects unverified API generations at installation and startup: %s', (version) => {
+  it.each(['0.5.0-0', '0.5.0', '1.0.0', '2.0.0-rc.1'])('rejects unverified API generations at installation and startup: %s', (version) => {
     expect(evaluatePluginCompatibility(manifest, {}, version)?.runtimeVersion).toBe(version)
     expect(() => classifyDshRuntime(versions(version))).toThrow(/unsupported or mixed core runtime/)
   })
@@ -73,17 +73,30 @@ describe('DSH runtime compatibility', () => {
     const lock = JSON.parse(readFileSync(new URL('../package-lock.json', import.meta.url), 'utf8'))
     expect(lock.packages[''].peerDependencies).toEqual(manifest.peerDependencies)
     expect(lock.packages[''].engines).toEqual(manifest.engines)
-    expect(manifest.engines.dsh).toBe('>=0.1.7-rc.1 <0.4.0-0')
-    expect(manifest.peerDependencies['@deepseek-ai/cordis']).toBe('~4.0.4 || ~4.1.0 || ~4.2.0')
-    expect(manifest.peerDependencies['@deepseek-ai/schemastery']).toBe('~3.18.4 || ~3.19.0 || ~3.20.0')
+    expect(manifest.engines.dsh).toBe('>=0.1.7-rc.1 <0.5.0-0 || >=0.3.0-rc.1 <0.3.0 || >=0.4.0-alpha.1 <0.5.0-0')
+    expect(manifest.peerDependencies['@deepseek-ai/cordis']).toBe('~4.0.4 || ~4.1.0 || ~4.2.0 || ~4.2.2-alpha.3')
+    expect(manifest.peerDependencies['@deepseek-ai/schemastery']).toBe('~3.18.4 || ~3.19.0 || ~3.20.0 || ~3.20.2-alpha.3')
     for (const [name, range] of Object.entries(manifest.peerDependencies)) {
       if (!name.startsWith('@deepseek-ai/dsh-')) continue
-      expect(range).toBe('>=0.1.7-rc.1 <0.4.0-0')
+      expect(range).toBe('>=0.1.7-rc.1 <0.5.0-0 || >=0.3.0-rc.1 <0.3.0 || >=0.4.0-alpha.1 <0.5.0-0')
     }
   })
 
   it.each(['0.1.7-rc.1', '0.1.7-rc.2', '0.1.7'])('preserves supported peer ranges for DSH %s', (version) => {
     expect(evaluatePluginCompatibility(manifest, {}, version)).toBeUndefined()
+  })
+
+  it('accepts the 0.4 alpha host and npm prerelease ranges', () => {
+    const actual = { ...versions('0.4.0-alpha.1'), '@deepseek-ai/cordis': '4.2.2-alpha.3', '@deepseek-ai/schemastery': '3.20.2-alpha.3' }
+    expect(classifyDshRuntime(actual).warnings).toBeUndefined()
+    expect(() => classifyDshRuntime({ ...actual, '@deepseek-ai/dsh-tools': '0.3.0-rc.5' })).toThrow(/mixed core runtime/)
+    for (const v of ['0.3.0-rc.4', '0.3.0-rc.5', '0.4.0-alpha.1', '0.4.0']) {
+      expect(evaluatePluginCompatibility(manifest, {}, v)).toBeUndefined()
+      for (const [name, range] of Object.entries(manifest.peerDependencies)) if (name.startsWith('@deepseek-ai/dsh-')) expect(satisfies(v, range as string)).toBe(true)
+      expect(satisfies(v, manifest.engines.dsh)).toBe(true)
+    }
+    for (const [name, values] of Object.entries({ cordis: ['4.2.2-alpha.3', '4.2.2', '4.2.9'], schemastery: ['3.20.2-alpha.3', '3.20.2', '3.20.9'] }))
+      for (const v of values) expect(satisfies(v, manifest.peerDependencies['@deepseek-ai/' + name])).toBe(true)
   })
 
   it('accepts the actual 0.1.7-rc.1 host family', () => {
