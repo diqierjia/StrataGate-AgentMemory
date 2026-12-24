@@ -75,6 +75,17 @@ describe('DSH 0.4 project memory partitions', () => {
     expect(p.metadata()[0]).toMatchObject({ namespace: legacy, directories: [main, extra] })
   })
 
+  it('inherits legacy data when the workspace registry has not published its new ordering yet', async () => {
+    const f = await fixture(); const dir = join(f.root, 'legacy'), legacy = `dsh:project:${projectKey(dir)}`
+    f.db.prepare('INSERT INTO memory_spaces VALUES (?)').run(legacy)
+    const p = await f.open()
+    const workspace = f.add('new-project', [dir], ['s'])
+    f.registry.findByMainDirectory.mockResolvedValueOnce([])
+    p.onDomainChange({ domain: 'workspace', table: 'workspaces', key: workspace.id, operation: 'put', value: workspace })
+    await p.ready('s')
+    expect(p.namespace('s', dir)).toBe(legacy)
+  })
+
   it('isolates ambiguous projects and never reuses a deleted project binding', async () => {
     const f = await fixture(); const dir = join(f.root, 'main'); const legacy = `dsh:project:${projectKey(dir)}`
     f.db.prepare('INSERT INTO memory_spaces VALUES (?)').run(legacy)

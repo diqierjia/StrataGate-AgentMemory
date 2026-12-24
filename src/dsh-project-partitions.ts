@@ -190,7 +190,10 @@ export class DshProjectPartitions {
       const deletedAtSameDirectory = [...this.projects.values()].some(project => project.deletedAt && project.primaryDirectory && this.directoryKey(project.primaryDirectory) === this.directoryKey(dir))
       let sameDirectory = this.directoryProjects.get(this.directoryKey(dir))?.size ?? 0
       if (this.registry.findByMainDirectory) {
-        try { sameDirectory = (await this.registry.findByMainDirectory(dir)).length } catch { sameDirectory = Math.max(2, sameDirectory) }
+        // Workspace domain writes are emitted before the registry publishes its
+        // updated ordering. Keep the just-committed snapshot when that lookup is
+        // temporarily behind, while still detecting other registered projects.
+        try { sameDirectory = Math.max(sameDirectory, (await this.registry.findByMainDirectory(dir)).length) } catch { sameDirectory = Math.max(2, sameDirectory) }
       }
       let hasMatchingSession = false
       if (sameDirectory > 1 && hasMemory && snapshot.sessionIds.length) {
