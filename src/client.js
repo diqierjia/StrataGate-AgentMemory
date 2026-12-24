@@ -8400,6 +8400,14 @@ window.__ModuleLoader__.load({
       )
     }
 
+    function workspaceOptionLabel(item, workspaceTitles, mappingAvailable) {
+      const name = projectName(item, workspaceTitles)
+      const directory = (item.project?.primaryDirectory || '').replace(/[\\/]+$/, '').split(/[\\/]/).pop()
+      const suffix = item.project?.deletedAt ? '（已删项目）' : mappingAvailable && !item.project && item.namespace.includes(':project:') ? '（旧目录）' : ''
+      const extra = item.project?.directories?.length > 1 ? '（+' + (item.project.directories.length - 1) + ' 目录）' : ''
+      return name + (directory && directory !== name ? ' · ' + directory : '') + suffix + extra
+    }
+
     function overviewAbsolute(value) {
       const date = new Date(value)
       if (Number.isNaN(date.getTime())) return '时间未知'
@@ -8895,7 +8903,7 @@ window.__ModuleLoader__.load({
               h('span', { className: 'sg-brand-copy' }, h('span', { className: 'sg-brand-title' }, h('span', { className: 'sg-brand-name' }, 'StrataGate'), overview.pluginVersion && overview.pluginVersion !== 'unknown' ? h('span', { className: 'sg-brand-version' }, 'v' + overview.pluginVersion) : null))),
             // Workspace switcher sits right beside Star, not on its own row.
             h('div', { className: 'sg-header-end' },
-              h('div', { className: 'sg-project' }, h('i', { className: 'sg-runtime-dot', 'data-testid': 'overview-workspace-dot', 'data-state': runtimeState.state, role: 'img', 'aria-label': runtimeState.text, title: runtimeState.text }), h('span', { className: 'sg-project-label' }, '当前工作区'), h('select', { className: 'sg-project-select', value: namespace, onChange: (event) => setNamespace(event.target.value), 'aria-label': '当前工作区', title: (projectMetadata.find((item) => item.namespace === namespace)?.directories || []).join('\n') }, [!namespace ? h('option', { key: '', value: '' }, '选择工作区') : null, ...workspaceOptions.map((item) => h('option', { key: item.namespace, value: item.namespace }, projectName(item, workspaceTitles) + (item.project?.primaryDirectory ? ' · ' + item.project.primaryDirectory : '') + (item.project?.deletedAt ? '（已删除项目的历史记忆）' : overview.projectMappingAvailable && !item.project && item.namespace.includes(':project:') ? '（旧目录记忆）' : '') + (item.project?.directories?.length > 1 ? ' · +'+ (item.project.directories.length - 1) + ' 个目录' : '')))])),
+              h('div', { className: 'sg-project' }, h('i', { className: 'sg-runtime-dot', 'data-testid': 'overview-workspace-dot', 'data-state': runtimeState.state, role: 'img', 'aria-label': runtimeState.text, title: runtimeState.text }), h('span', { className: 'sg-project-label' }, '当前工作区'), h('select', { className: 'sg-project-select', value: namespace, onChange: (event) => setNamespace(event.target.value), 'aria-label': '当前工作区', title: (projectMetadata.find((item) => item.namespace === namespace)?.directories || []).join('\n') }, [!namespace ? h('option', { key: '', value: '' }, '选择工作区') : null, ...workspaceOptions.map((item) => h('option', { key: item.namespace, value: item.namespace }, workspaceOptionLabel(item, workspaceTitles, overview.projectMappingAvailable)))])),
               GITHUB_FEEDBACK_ENABLED ? h(HeaderStarLink) : null)),
         h('nav', { className: 'sg-tabs', 'aria-label': '记忆视图' }, [['overview', '总览'], ['profile', '常驻画像'], ['short', '会话记忆'], ['daily', '短期记忆'], ['long', '长期记忆'], ['more', '更多']].map(([id, label]) => h('button', { key: id, type: 'button', className: 'sg-tab ' + (section === id ? 'active' : ''), 'aria-current': section === id ? 'page' : undefined, onClick: () => goSection(id) }, TAB_SWATCH[id] ? h('i', { key: 'sw', className: 'sg-tab-swatch ' + TAB_SWATCH[id], 'aria-hidden': 'true' }) : null, label))),
         h('div', { className: 'sg-page-body' },

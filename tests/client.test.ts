@@ -47,7 +47,7 @@ function loadSupportHelpers(stateValues: unknown[] = [], globals: Record<string,
   const instrumented = source.replace(
     "    exports.name = 'stratagate-dsh'",
     "    exports.__test = { feedbackEmailUrl, copyReportAndComposeEmail, handleFeedbackEmailResult, HeaderStarLink, loadStarCount, formatStarCount, GitHubMarkIcon, StrataGateMark, GITHUB_FEEDBACK_ENABLED, FEEDBACK_EMAIL, EMAIL_BODY_HINT, feedbackDraftMarkdown, restoreFeedbackDraftValues, shouldExpandFeedbackPreview, handleFeedbackIssueResult, issueUrl, buildSupportReport, copyReportAndOpenIssue, downloadSupportReport, readFeedbackDeepLink, readFeedbackNavigationState, readNewFeedbackNavigationState, readGraphNodeNavigationState, readGraphNodeDeepLink, consumeFeedbackDeepLink, consumeGraphNodeDeepLink, feedbackLinkTarget, navigateToFeedback, navigateToGraphNode, installFeedbackLinkNavigation, NodePill, StaticEntityPill, EventMetadata, MemoryWeightTrajectory, ProcessingStatus, summaryUnavailable, SummaryUnavailable, TopicBootstrapNotice, taskStatus, OverviewPage, ProfilePage, ProfileLimitSettings, SettingsPage, SupportPage, ISSUE_URL, ISSUE_BODY_HINT, FEEDBACK_AI_PROMPT, apply }; exports.name = 'stratagate-dsh'",
-  ).replace('exports.__test = {', 'exports.__test = { shortTermFeed, refreshShortTermFeed, workspaceProjectKey, projectName, RetrievalModelSettings, MoreHome, DisplayPage, DailyNotesPage, DailyNotesSettings, renderDailyMarkdown, dailyRelative, dailyInline, DreamingPanel, overviewRuntimeState, MemoryPage, LongTermPage, ShortTermPage, BlockLayerPanel, visibleBlockLevel, BlockSelectionFeedback,')
+  ).replace('exports.__test = {', 'exports.__test = { workspaceOptionLabel, shortTermFeed, refreshShortTermFeed, workspaceProjectKey, projectName, RetrievalModelSettings, MoreHome, DisplayPage, DailyNotesPage, DailyNotesSettings, renderDailyMarkdown, dailyRelative, dailyInline, DreamingPanel, overviewRuntimeState, MemoryPage, LongTermPage, ShortTermPage, BlockLayerPanel, visibleBlockLevel, BlockSelectionFeedback,')
   .replace('exports.__test = {', 'exports.__test = { SystemPage, EventDetail, EventMemoryDetails, EventProvenanceTabs, EventDossierRail,')
   let definition: any
   runInNewContext(instrumented, {
@@ -109,6 +109,15 @@ describe('StrataGate Web client contract', () => {
     expect(String(fetch.mock.calls[0]?.[0])).not.toContain('namespace=')
     expect(feed.snapshot.payload.namespace).toBe('dsh:workspace:B')
     expect(projectName({ namespace: 'dsh:workspace:B', project: { title: 'Project B' } })).toBe('Project B')
+  })
+
+  it('keeps workspace option labels compact and distinguishes legacy projects', () => {
+    const { workspaceOptionLabel } = loadSupportHelpers()
+    const project = { title: '多目录项目', primaryDirectory: 'C:\\Users\\tester\\StrataGate\\', directories: ['a', 'b', 'c'] }
+    expect(workspaceOptionLabel({ namespace: 'dsh:workspace:1', project }, {}, true)).toBe('多目录项目 · StrataGate（+2 目录）')
+    expect(workspaceOptionLabel({ namespace: 'dsh:workspace:1', project: { ...project, title: 'StrataGate' } }, {}, true)).toBe('StrataGate（+2 目录）')
+    expect(workspaceOptionLabel({ namespace: 'dsh:workspace:1', project: { ...project, deletedAt: 'now' } }, {}, true)).toBe('多目录项目 · StrataGate（已删项目）（+2 目录）')
+    expect(workspaceOptionLabel({ namespace: 'dsh:project:old', workspaceName: '旧项目' }, {}, true)).toBe('旧项目（旧目录）')
   })
 
   it('dismisses one or all failures, refreshes the overview, and retains useful repair history', async () => {
