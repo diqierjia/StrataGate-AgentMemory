@@ -2,6 +2,42 @@ import { readFileSync } from 'node:fs'
 import { runInNewContext } from 'node:vm'
 import { SlotCore } from '@deepseek-ai/dsh-client-ui-slots'
 import { describe, expect, it, vi } from 'vitest'
+// The client checker is a directly executable JavaScript module.
+// @ts-expect-error No separate declaration file is maintained for this script.
+import { checkClient, checkResponsiveTypographyBounds } from '../scripts/check-client.mjs'
+import { fileURLToPath } from 'node:url'
+
+describe('responsive typography guard', () => {
+  const segments = [{ name: 'fixture.js', startLine: 1, endLine: 1000 }]
+  const check = (css: string) => checkResponsiveTypographyBounds(css, segments)
+
+  it('allows fixed sizes, layout values, and bounded font scaling', () => {
+    expect(() => check(`.a {
+      font-size: 68px; font: 400 96px serif; font-size: 1rem; font-size: 2em;
+      padding: clamp(16px, 4vw, 64px); --sg-gutter: clamp(16px, 3cqi, 64px);
+      width: 100vw; height: 100vh; font: 400 clamp(27px,4vw,36px)/1.35 serif;
+      --sg-scale: clamp(.48px,.052cqi,.55px); font-size: calc(16 * var(--sg-scale));
+      font-size: min(16px, 2vw); font-size: clamp(18px, 2vw, 21px);
+    }`)).not.toThrow()
+    expect(() => check('const config = { font: "2vw", fontSize: "3cqi" };')).not.toThrow()
+  })
+
+  it.each(['font-size: 2vw', 'font-size: calc(10px + 2cqi)', 'font-size: max(14px, 2cqi)', 'font-size: min(2vw, 3cqi)', 'font-size: calc(min(16px, 2vw) + 1vw)'])('rejects uncapped values: %s', (decl) => {
+    expect(() => check(`.a { ${decl}; }`)).toThrow(/fixture\.js:1.*未封顶/)
+  })
+
+  it('follows nested font variables and reports the definition line', () => {
+    expect(() => check(`.a {\n --sg-font-scale: 1cqi;\n --alias: var(--sg-font-scale);\n font-size: calc(16 * var(--alias));\n}`)).toThrow(/fixture\.js:2.*未封顶/)
+  })
+
+  it.each(['font-size: clamp(12px, 3vw, 24px)', '--sg-overview-unit: clamp(.48px,.05733945cqi,1px); font-size: calc(16 * var(--sg-overview-unit))'])('rejects excessive clamp ratios: %s', (decl) => {
+    expect(() => check(`.a { ${decl}; }`)).toThrow(/倍率超过 1\.5/)
+  })
+
+  it('checks the complete current client', () => {
+    expect(() => checkClient(fileURLToPath(new URL('../', import.meta.url)))).not.toThrow()
+  })
+})
 
 function loadSupportHelpers(stateValues: unknown[] = [], globals: Record<string, unknown> = {}, legacyGitHub?: boolean) {
   let source = readFileSync(new URL('../src/client.js', import.meta.url), 'utf8')
