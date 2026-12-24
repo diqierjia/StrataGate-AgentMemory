@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve, dirname } from 'node:path'
 import { createRequire } from 'node:module'
@@ -577,6 +577,8 @@ describe('Dreaming V2 across real DSH sessions and tools', () => {
     await mkdir(main); await mkdir(extra); await mkdir(outside)
     await writeFile(join(main, 'one.txt'), 'main marker'); await writeFile(join(extra, 'two.txt'), 'extra marker')
     await symlink(outside, join(extra, 'escape'), process.platform === 'win32' ? 'junction' : 'dir')
+    const alias = join(f.directory, 'extra-alias')
+    await symlink(extra, alias, process.platform === 'win32' ? 'junction' : 'dir')
     const runtime = runtimeFor(f.database, async () => { throw new Error('Expected native Dreaming') })
     vi.spyOn(runtime, 'workspaceProjectDirectories').mockReturnValue([main, extra])
     let checked = false
@@ -586,8 +588,10 @@ describe('Dreaming V2 across real DSH sessions and tools', () => {
         const invoke = (name: string, args: Record<string, unknown>) => agent.ctx.tools.execute({ name, arguments: args, agent, callId: `multi-${name}` as any, signal: new AbortController().signal })
         expect((await invoke('read', { file_path: join(extra, 'two.txt') })).isError).toBe(false)
         expect(JSON.stringify(await invoke('dreaming_workspace', { kind: 'read', path: join(extra, 'two.txt') }))).toContain('extra marker')
+        expect((await invoke('read', { file_path: join(alias, 'two.txt') })).isError).toBe(false)
+        expect(JSON.stringify(await invoke('dreaming_workspace', { kind: 'read', path: join(alias, 'two.txt') }))).toContain('extra marker')
         expect(JSON.stringify(await invoke('dreaming_workspace', { kind: 'read', path: 'one.txt' }))).toContain('main marker')
-        for (const path of [join(outside, 'no.txt'), join(extra, 'escape', 'no.txt'), '../outside/no.txt']) {
+        for (const path of [join(outside, 'no.txt'), join(extra, 'escape', 'no.txt'), join(alias, '.env'), '../outside/no.txt']) {
           expect((await invoke('read', { file_path: path })).isError).toBe(true)
           expect((await invoke('dreaming_workspace', { kind: 'read', path })).isError).toBe(true)
         }
@@ -1059,7 +1063,7 @@ describe('directory Dreaming persistence and source-only tools', () => {
     await vi.waitFor(async () => expect((await request()).run.status).toBe('paused'))
     expect(await request('open-session', run.id)).toEqual({ sessionId: run.sessionId })
     const agent = ctx.agents.get(run.sessionId)!
-    expect(agent.session.header.cwd).toBe(cwd)
+    expect(await realpath(agent.session.header.cwd!)).toBe(await realpath(cwd))
     expect((await history.page({ address: { kind: 'session', sessionId: run.sessionId }, throughSeq: agent.session.seq - 1 }, new AbortController().signal)).records.length).toBeGreaterThan(0)
     finished = true
     await request('resume', run.id)
@@ -1067,7 +1071,7 @@ describe('directory Dreaming persistence and source-only tools', () => {
     await ctx.agents.get(run.sessionId)!.whenIdle()
     await mounted.dispose()
     expect(ctx.agents.get(run.sessionId)).toBeUndefined()
-    expect((await ctx.sessionPersistence.stat(run.sessionId))?.header.cwd).toBe(cwd)
+    expect(await realpath((await ctx.sessionPersistence.stat(run.sessionId))!.header.cwd!)).toBe(await realpath(cwd))
     await owner.dispose()
   }, 20_000)
 

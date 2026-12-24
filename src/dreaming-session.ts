@@ -125,29 +125,38 @@ const PRIVATE_NAME = /^(?:\.git|\.hg|\.svn|\.env(?:\..*)?|\.ssh|\.aws|\.azure|\.
 // Match fs.promises.realpath on Windows, where realpathSync() preserves 8.3 short paths (e.g. RUNNER~1).
 const canonicalRealpathSync = (path: string): string => (realpathSync.native ?? realpathSync)(path)
 
-function workspacePathAllowed(root: string, path: unknown): boolean {
-  if (path === undefined) return true
-  if (typeof path !== 'string' || path.includes('\0')) return false
+function workspaceCanonicalPath(root: string, path: unknown): string | undefined {
+  if (typeof path !== 'string' || path.includes('\0')) return undefined
   const target = resolve(root, path)
   const inside = (candidate: string) => {
     const rel = relative(root, candidate)
     return rel !== '..' && !rel.startsWith(`..${process.platform === 'win32' ? '\\' : '/'}`) && !isAbsolute(rel)
   }
-  if (!inside(target) || relative(root, target).split(/[\\/]+/).some(part => PRIVATE_NAME.test(part))) return false
-  // Resolve the closest existing ancestor as well, so an absent child of a
-  // symlink cannot bypass the workspace boundary.
+  // Walk the lexical ancestors to recognize Windows short-path aliases while
+  // retaining the original names for private-path checks. Resolve the closest
+  // existing ancestor to prevent absent children of symlinks escaping.
   let current = target
+  let canonicalTarget: string | undefined
   for (;;) {
     try {
       const actual = canonicalRealpathSync(current)
-      return inside(actual) && !relative(root, actual).split(/[\\/]+/).some(part => PRIVATE_NAME.test(part))
+      canonicalTarget ??= resolve(actual, relative(current, target))
+      if (!relative(root, actual)) {
+        const lexicalParts = relative(current, target).split(/[\\/]+/)
+        const canonicalParts = relative(root, canonicalTarget).split(/[\\/]+/)
+        return inside(canonicalTarget) && !lexicalParts.some(part => PRIVATE_NAME.test(part))
+          && !canonicalParts.some(part => PRIVATE_NAME.test(part)) ? canonicalTarget : undefined
+      }
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return false
-      const parent = dirname(current)
-      if (parent === current) return false
-      current = parent
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return undefined
     }
+    const parent = dirname(current)
+    if (parent === current) return undefined
+    current = parent
   }
+}
+function workspacePathAllowed(root: string, path: unknown): boolean {
+  return path === undefined || workspaceCanonicalPath(root, path) !== undefined
 }
 interface Binding { namespace: string; id: string; agent: Agent; handle?: AgentHandle; finalStep: boolean;
   blocked?: boolean;
@@ -407,7 +416,7 @@ export class DshDreamingSessions implements DreamingHost {
           const target = resolve(cwd, path)
           workspaceRoot = binding.workspaceRoots.find(root => workspacePathAllowed(root, target))
           if (!workspaceRoot) throw new Error('该工作区路径不可读取。')
-          workspaceArgs = { ...args, path: relative(workspaceRoot, target) || '.' }
+          workspaceArgs = { ...args, path: relative(workspaceRoot, workspaceCanonicalPath(workspaceRoot, target)!) || '.' }
         }
         const epoch = binding.epoch
         const cursor = binding.scope === 'memory' ? binding.cursor : undefined
