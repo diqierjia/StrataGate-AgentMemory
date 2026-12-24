@@ -386,6 +386,7 @@ async function overview(runtime: StrataGateRuntime, cachedEntries?: readonly Adm
     rows.push({
       namespace,
       duplicateRepair: runtime.adminDuplicateRepairStatus?.(namespace) ?? null,
+      project: runtime.listWorkspaceProjectMetadata?.().find(project => project.namespace === namespace) ?? null,
       workspaceName: runtime.adminWorkspaceName(namespace) ?? '当前工作区',
       schemaVersion: 'schemaVersion' in snapshot ? snapshot.schemaVersion : snapshot.storedSchemaVersion,
       currentTurn: snapshot.currentTurn,
@@ -453,12 +454,19 @@ async function overview(runtime: StrataGateRuntime, cachedEntries?: readonly Adm
     dataDirectory: runtime.adminDataDirectory?.() ?? null,
     pluginVersion: STRATAGATE_DSH_VERSION,
     harnessVersion: installedPackageVersion(['@deepseek-ai/dsh', '@deepseek-ai/dsh-session']),
+    workspaceProjects: runtime.listWorkspaceProjectMetadata?.() ?? [],
+    workspaceNamespaces: Object.fromEntries((runtime.listWorkspaceProjectMetadata?.() ?? []).map(project => [project.projectId, project.namespace])),
+    projectMappingAvailable: runtime.hasWorkspaceProjectMapping?.() ?? false,
     namespaces: rows,
   }
 }
 
 async function memories(runtime: StrataGateRuntime, url: URL): Promise<unknown> {
-  const namespace = url.searchParams.get('namespace')?.trim() ?? ''
+  let namespace = url.searchParams.get('namespace')?.trim() ?? ''
+  if (!namespace && url.searchParams.get('threadId') && runtime.hasWorkspaceProjectMapping?.()) {
+    namespace = await runtime.resolveKnownSessionNamespace(url.searchParams.get('threadId')!) ?? ''
+    if (!namespace) throw new AdminHttpError(404, 'Session workspace is not available')
+  }
   if (!namespace) throw new AdminHttpError(400, 'namespace is required')
   const kind = url.searchParams.get('kind') ?? 'events'
   const query = url.searchParams.get('q')?.trim() ?? ''
@@ -990,7 +998,7 @@ async function dashboard(runtime: StrataGateRuntime, url: URL, ifNoneMatch: stri
     const duplicateKey = JSON.stringify([
       entries.map(({ namespace }) => runtime.adminDuplicateRepairStatus?.(namespace) ?? null),
       entries.map(({ namespace }) => runtime.adminSurfaceSyncFingerprint?.(namespace, threadId || undefined) ?? ''),
-      runtime.adminGraphSettings?.(), sessionMemoryEnabled, dailyNotesScope, defaultSearchScope,
+      runtime.adminGraphSettings?.(), sessionMemoryEnabled, dailyNotesScope, defaultSearchScope, runtime.listWorkspaceProjectMetadata?.(),
     ])
     return `"${createHash('sha256').update(`${STRATAGATE_DSH_VERSION}\0${TOPIC_DIRECTORY_VIEW_VERSION}\0${revisionKey}\0${selectedNamespace}\0${threadId}\0${agentMemoryWeight}\0${duplicateKey}\0${queryKey}`).digest('base64url').slice(0, 24)}"`
   }

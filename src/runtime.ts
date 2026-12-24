@@ -99,6 +99,7 @@ import { boundedTopic, renderMemoryDirectory, topicPage, type TopicListOptions }
 import { dreamingTool, dreamingPayload, dreamingEstimatedTokens, dreamingStatus, enrichDreamingChanges, listDreamingFailedJobs, STRATAGATE_VERSION, type DreamingAction } from './dreaming.js'
 import type { DreamingRun, DreamingCommand, DreamingDirectoryOperation, DreamingEventEdit, DreamingExperienceEdit } from '@diqier/stratagate'
 import { DailyLetters, type ArchivedLetter, type DreamingLetterJob } from './letters.js'
+import { DshProjectPartitions, type WorkspaceRegistry04 } from './dsh-project-partitions.js'
 
 function emptyProfileOverview(): { profile: PersistentProfile; revisions: Record<ProfileField, number> } {
   const profile = emptyProfile()
@@ -498,12 +499,15 @@ export class StrataGateRuntime {
     return live
   }
   private async ensureLiveSession(sessionId: string, expectedNamespace?: string): Promise<Session | undefined> {
+    const candidate = this.findLiveSession(sessionId) ?? this.knownSessions.get(sessionId)?.deref()
+    if (candidate) await this.ensureSessionNamespace(candidate)
     const existing = this.resolveLiveSession(sessionId, expectedNamespace)
     if (existing) return existing
     if (!this.resumeLiveSession) return undefined
     try {
       const resumed = await this.resumeLiveSession(sessionId)
       if (!resumed) return this.resolveLiveSession(sessionId, expectedNamespace)
+      await this.ensureSessionNamespace(resumed)
       if (expectedNamespace !== undefined && this.namespaceFor(resumed) !== expectedNamespace) return undefined
       this.knownSessions.set(sessionId, new WeakRef(resumed))
       return resumed
@@ -511,8 +515,9 @@ export class StrataGateRuntime {
       return this.resolveLiveSession(sessionId, expectedNamespace)
     }
   }
-  buildDailyContext(session: Session): Promise<string> {
+  async buildDailyContext(session: Session): Promise<string> {
     if (!this.dailyNotesEnabled || this.isDreamingSession(session)) return Promise.resolve('')
+    await this.ensureSessionNamespace(session)
     const namespace = this.namespaceFor(session)
     const key = `${String(session.id)}:${namespace}`
     let snapshot = this.dailySnapshots.get(key)
@@ -579,6 +584,9 @@ export class StrataGateRuntime {
   private readonly spaces = new Map<string, Promise<StrataGate>>()
   private readonly evidenceBatches = new EvidenceBatches()
   private readonly workspaceNames = new Map<string, string>()
+  private projectPartitions: DshProjectPartitions | undefined
+  private workspaceRegistryQueue: Promise<void> = Promise.resolve()
+  private readonly dreamingSessionNamespaces = new Map<string, string>()
   private readonly migrationTimers = new Map<string, ReturnType<typeof setTimeout>>()
   private readonly migrationRuns = new Map<string, Promise<void>>()
   private readonly derivationTimers = new Map<string, ReturnType<typeof setTimeout>>()
@@ -746,6 +754,61 @@ export class StrataGateRuntime {
       settings => this.onDreamingSettingsChanged(settings),
     )
     this.scheduleBackgroundWorker(BACKGROUND_WORKER_INITIAL_DELAY_MS)
+  }
+
+  async initializeWorkspaceRegistry(registry: WorkspaceRegistry04): Promise<void> {
+    if (this.config.namespaceMode !== 'project' || typeof registry?.resolveBySession !== 'function') return
+    const operation = this.workspaceRegistryQueue.then(async () => {
+      if (this.closed) return
+      const previous = this.projectPartitions
+      if (previous) {
+        this.projectPartitions = undefined
+        await previous.close()
+      }
+      if (this.closed) return
+      const partitions = new DshProjectPartitions(this.config.database, this.config.namespacePrefix, registry)
+      this.projectPartitions = partitions
+      try { await partitions.initialize() }
+      catch (error) {
+        if (this.projectPartitions === partitions) this.projectPartitions = undefined
+        await partitions.close()
+        throw error
+      }
+    })
+    this.workspaceRegistryQueue = operation.catch(() => {})
+    await operation
+  }
+
+  onWorkspaceDomainChange(change: Parameters<DshProjectPartitions['onDomainChange']>[0]): void {
+    this.projectPartitions?.onDomainChange(change)
+  }
+
+  listWorkspaceProjectMetadata() { return this.projectPartitions?.metadata() ?? [] }
+  hasWorkspaceProjectMapping() { return !!this.projectPartitions }
+  async resolveKnownSessionNamespace(sessionId: string) { return this.projectPartitions?.knownSessionNamespace(sessionId) }
+  resolveSessionNamespace(session: Pick<Session, 'id' | 'header'>): string { return this.namespaceFor(session) }
+  resolveWorkspaceNamespace(projectId: string): string | undefined {
+    return this.projectPartitions?.namespaceForProject(projectId)
+  }
+  bindDreamingSession(sessionId: string, namespace: string): void { this.dreamingSessionNamespaces.set(sessionId, namespace) }
+  unbindDreamingSession(sessionId: string): void { this.dreamingSessionNamespaces.delete(sessionId) }
+  workspaceProjectDirectories(namespace: string): string[] | undefined {
+    const project = this.projectPartitions?.projectForNamespace(namespace)
+    return project && !project.deletedAt ? [...project.directories] : undefined
+  }
+  async ensureSessionNamespace(session: Pick<Session, 'id' | 'header'>): Promise<void> {
+    await this.projectPartitions?.ready(String(session.id))
+  }
+  async writeSessionDailyNote(session: Session, input: DailyWrite): Promise<unknown> {
+    await this.ensureSessionNamespace(session)
+    const id = String(session.id), namespace = this.namespaceFor(session)
+    this.projectPartitions?.reserve(id, namespace)
+    try {
+      this.projectPartitions?.noteTemporaryNamespace(namespace)
+      const result = await this.dailyNotes.write(namespace, input)
+      this.projectPartitions?.commit(id, namespace)
+      return result
+    } finally { this.projectPartitions?.release(id) }
   }
 
   get agentMemoryEnabled(): boolean {
@@ -1391,9 +1454,13 @@ export class StrataGateRuntime {
     let completed = 0
     let memory: StrataGate | undefined
     try {
+      await this.ensureSessionNamespace(session)
+      const namespace = this.namespaceFor(session)
+      this.projectPartitions?.reserve(key, namespace)
       memory = await this.space(session)
       for (const turn of turns) {
         const result = await memory.appendTurn(turn, { deferDerivation: true })
+        this.projectPartitions?.commit(key, namespace)
         completed += 1
         if (result.sealedBlock && this.sessionMemoryEnabled) {
           const block = result.sealedBlock
@@ -1438,6 +1505,7 @@ export class StrataGateRuntime {
       }
       throw error
     } finally {
+      this.projectPartitions?.release(key)
       if (memory) await this.persistSuccessfulResponses(memory)
     }
   }
@@ -1503,6 +1571,7 @@ export class StrataGateRuntime {
   /** A navigation read never creates a retrieval batch or reinforces sources. */
   async listTopics(session: Session, options: TopicListOptions & { scope?: 'all' | 'current'; workspace?: string } = {}): Promise<unknown> {
     await this.flush()
+    await this.ensureSessionNamespace(session)
     const current = this.namespaceFor(session)
     const all = await this.workspaceNamespaces(session)
     const selected = options.workspace !== undefined || options.scope === 'all'
@@ -1555,6 +1624,7 @@ export class StrataGateRuntime {
 
   async buildMemoryDirectory(session: Session): Promise<string> {
     await this.flush()
+    await this.ensureSessionNamespace(session)
     const namespace = this.namespaceFor(session)
     const active = this.spaces.get(namespace)
     // A legacy global namespace has no workspace provenance, so it cannot be
@@ -1845,6 +1915,7 @@ export class StrataGateRuntime {
     duplicateEvidenceRefs: string[],
     committedNamespaces: Set<string>,
   ) {
+    await this.ensureSessionNamespace(session)
     const key = String(session.id)
     const assessment = batch.assessment
     const eventIds = new Set<string>()
@@ -3015,7 +3086,10 @@ export class StrataGateRuntime {
     await Promise.all(settled.flatMap((result) => result.status === 'fulfilled' ? [result.value.close()] : []))
     if (this.profileStorage) await this.profileStorage.close()
     this.graphMetadata?.close()
+    await this.workspaceRegistryQueue
+    await this.projectPartitions?.close()
     this.dailySnapshots.clear()
+    this.dreamingSessionNamespaces.clear()
     this.sessionsById.clear()
     if (flushError !== undefined) throw flushError
   }
@@ -3024,12 +3098,16 @@ export class StrataGateRuntime {
     const prefix = this.config.namespacePrefix
     if (this.config.namespaceMode === 'global') return `${prefix}:global:${this.config.globalNamespace}`
     if (this.config.namespaceMode === 'session') return `${prefix}:session:${String(session.id)}`
+    const dreamingNamespace = this.dreamingSessionNamespaces.get(String(session.id))
+    if (dreamingNamespace) return dreamingNamespace
+    if (this.projectPartitions) return this.projectPartitions.namespace(String(session.id), session.header.cwd)
     return `${prefix}:project:${projectKey(session.header.cwd)}`
   }
 
   isWorkspaceNamespace(namespace: string): boolean {
     const mode = this.config.namespaceMode
-    return (mode === 'project' || mode === 'session') && namespace.startsWith(`${this.config.namespacePrefix}:${mode}:`)
+    return (mode === 'project' || mode === 'session') && (namespace.startsWith(`${this.config.namespacePrefix}:${mode}:`)
+      || mode === 'project' && namespace.startsWith(`${this.config.namespacePrefix}:workspace:`))
   }
 
   trackDiagnosticSession(sessionId: string, namespace: string, memoryInputEstimate?: number): void {
@@ -3091,6 +3169,7 @@ export class StrataGateRuntime {
   }
 
   async prepareFeedback(session: Session, input: FeedbackDraftInput): Promise<unknown> {
+    await this.ensureSessionNamespace(session)
     const namespace = this.namespaceFor(session)
     // feedback_prepare is patch-oriented: omitted fields retain the existing draft.
     const previous = input.newDraft ? null : this.loadFeedbackDraft(namespace)
@@ -3147,6 +3226,11 @@ export class StrataGateRuntime {
     if (supersedesEventIds.length > 0 && options?.userAuthorized !== true) {
       throw new Error('替换既有记忆（supersedesEventIds）需要用户明确授权（user_authorized 必须为 true）。')
     }
+    await this.ensureSessionNamespace(session)
+    const sessionId = String(session.id)
+    const sessionNamespace = this.namespaceFor(session)
+    this.projectPartitions?.reserve(sessionId, sessionNamespace)
+    try {
     const memory = await this.space(session)
     // memory_remember can run before the host emits turn/end, so the current
     // user message is not in StrataGate's open tail yet. Reserve it now; the
@@ -3182,11 +3266,13 @@ export class StrataGateRuntime {
           }
         : {}),
     }))
+    if (result.recorded || current) this.projectPartitions?.commit(sessionId, sessionNamespace)
     await this.persistSuccessfulResponses(memory)
     // A freshly recorded memory should be recallable semantically right away,
     // not only after the next retrieval sweep notices it is missing.
     if (result.recorded && result.eventId) void this.vectorizeNewEvents(memory, [result.eventId])
     return this.agentMemoryResultView(session, result)
+    } finally { this.projectPartitions?.release(sessionId) }
   }
 
   async updateAgentMemoryEvent(
@@ -4104,6 +4190,7 @@ export class StrataGateRuntime {
 
   async searchExperiences(session: Session, query: string, limit = 8, offset = 0, filter: WorkspaceFilter = {}): Promise<unknown> {
     await this.flush()
+    await this.ensureSessionNamespace(session)
     const current = this.namespaceFor(session)
     const threadId = String(session.id)
     const namespaces = await this.workspaceNamespaces(session, { ...filter, scope: filter.scope ?? this.defaultSearchScope })
@@ -5128,6 +5215,8 @@ export class StrataGateRuntime {
   }
 
   adminWorkspaceName(namespace: string): string | null {
+    const project = this.projectPartitions?.projectForNamespace(namespace)
+    if (project?.title) return project.title
     const remembered = this.workspaceNames.get(namespace)
     if (remembered) return remembered
     if (this.config.database === ':memory:' || !existsSync(this.config.database)) return null
@@ -5569,12 +5658,14 @@ export class StrataGateRuntime {
   }
 
   private async space(session: Session): Promise<StrataGate> {
+    await this.ensureSessionNamespace(session)
     this.graphStore()
     const namespace = this.namespaceFor(session)
     this.knownSessions.set(String(session.id), new WeakRef(session))
     this.rememberWorkspace(namespace, session.header.cwd)
     let opening = this.spaces.get(namespace)
     if (!opening) {
+      this.projectPartitions?.noteTemporaryNamespace(namespace)
       opening = StrataGate.open({
         database: this.config.database,
         namespace,
@@ -5608,9 +5699,11 @@ export class StrataGateRuntime {
               await memory.reloadFromStorage().catch(() => {})
             }
           }
-          this.scheduleGraphMigration(session, memory)
-          this.scheduleBlockDerivation(session, memory)
-          this.markSurfaceDirty(session, memory)
+          if (this.namespaceFor(session) === namespace) {
+            this.scheduleGraphMigration(session, memory)
+            this.scheduleBlockDerivation(session, memory)
+            this.markSurfaceDirty(session, memory)
+          }
           return memory
         } catch (error) {
           await memory.close().catch(() => {})
@@ -5623,6 +5716,7 @@ export class StrataGateRuntime {
       })
     }
     const memory = await opening
+    if (this.namespaceFor(session) !== namespace) return this.space(session)
     if (this.surfaceMaintenance.get(String(session.id))?.session !== session) this.markSurfaceDirty(session, memory)
     try {
       await this.syncPendingRetrySurface(session, memory, true)
@@ -5867,6 +5961,11 @@ export class StrataGateRuntime {
   }
 
   private rememberWorkspace(namespace: string, cwd: string | undefined): void {
+    const project = this.projectPartitions?.projectForNamespace(namespace)
+    if (project) {
+      if (project.title) this.workspaceNames.set(namespace, project.title)
+      return
+    }
     const name = workspaceDisplayName(cwd)
     this.workspaceNames.set(namespace, name)
     if (this.config.database === ':memory:') return

@@ -91,10 +91,14 @@ export function registerMemoryTools(ctx: Context, runtime: StrataGateRuntime): v
       offset: { type: 'integer', description: '使用返回的 nextOffset 继续读取近期异常。' },
     },
     output: jsonOutput,
-    execute: async (args, exec) => runtime.diagnosticReport(runtime.namespaceFor(sessionOf(exec)), {
-      ...(args.id !== undefined ? { id: args.id, details: true } : {}),
-      ...(args.offset !== undefined ? { offset: args.offset } : {}),
-    }) as never,
+    execute: async (args, exec) => {
+      const session = sessionOf(exec)
+      await runtime.ensureSessionNamespace(session)
+      return runtime.diagnosticReport(runtime.namespaceFor(session), {
+        ...(args.id !== undefined ? { id: args.id, details: true } : {}),
+        ...(args.offset !== undefined ? { offset: args.offset } : {}),
+      }) as never
+    },
   }))
   const syncRetrievalTools = registerRetrievalTools(ctx, runtime)
 
@@ -353,14 +357,16 @@ function registerDailyTool(ctx: Context, runtime: StrataGateRuntime, scope: Dail
     output: jsonOutput,
     execute: async ({ action, ...args }, exec) => {
       if (!runtime.dailyNotesEnabled) throw new Error('Daily notes disabled.')
-      const namespace = runtime.namespaceFor(sessionOf(exec))
+      const session = sessionOf(exec)
+      await runtime.ensureSessionNamespace(session)
+      const namespace = runtime.namespaceFor(session)
       if (action === 'read') {
         checkFields(args, ['date', 'query', 'offset'])
         return runtime.dailyNotes.read(namespace, args) as never
       }
       if (action !== 'write') throw new Error('Expected read or write.')
       checkFields(args, ['date', 'title', 'content', 'old_text'])
-      return runtime.dailyNotes.write(namespace, {
+      return runtime.writeSessionDailyNote(session, {
         ...args, title: requireField(args.title, 'title'), content: requireField(args.content, 'content'),
       }) as never
     },

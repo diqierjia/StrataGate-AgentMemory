@@ -1,3 +1,11 @@
+    function workspaceOptionLabel(item, workspaceTitles, mappingAvailable) {
+      const name = projectName(item, workspaceTitles)
+      const directory = (item.project?.primaryDirectory || '').replace(/[\\/]+$/, '').split(/[\\/]/).pop()
+      const suffix = item.project?.deletedAt ? '（已删项目）' : mappingAvailable && !item.project && item.namespace.includes(':project:') ? '（旧目录）' : ''
+      const extra = item.project?.directories?.length > 1 ? '（+' + (item.project.directories.length - 1) + ' 目录）' : ''
+      return name + (directory && directory !== name ? ' · ' + directory : '') + suffix + extra
+    }
+
     function overviewAbsolute(value) {
       const date = new Date(value)
       if (Number.isNaN(date.getTime())) return '时间未知'
@@ -112,7 +120,7 @@
       const TAB_SWATCH = { profile: 'ink', short: 'water', daily: 'sand', long: 'lib' }
       const workspaceItems = useWorkspaces((state) => state.items)
       const sessionById = useSessions((state) => state.byId || {})
-      const [overview, setOverview] = React.useState({ namespaces: [] })
+      const [overview, setOverview] = React.useState({ namespaces: [], projectMappingAvailable: null })
       const [namespace, setNamespace] = React.useState('')
       const [workspaceTitles, setWorkspaceTitles] = React.useState({})
       const workspaceSignature = JSON.stringify((workspaceItems || []).map((item) => [item.path, item.title, item.sessionIds]))
@@ -307,7 +315,13 @@
       }, [workspaceSignature, loadDashboard])
 
       const workspaceOptions = [...(overview.namespaces || [])]
-      for (const item of hostNamespaces) if (!workspaceOptions.some((row) => row.namespace === item.namespace)) workspaceOptions.push(item)
+      const projectMetadata = overview.workspaceProjects || []
+      for (const project of projectMetadata) {
+        const row = workspaceOptions.find((item) => item.namespace === project.namespace)
+        if (row) row.project = project
+        else workspaceOptions.push({ namespace: project.namespace, workspaceName: project.title, project })
+      }
+      if (overview.projectMappingAvailable !== true && overview.projectMappingAvailable !== null) for (const item of hostNamespaces) if (!workspaceOptions.some((row) => row.namespace === item.namespace)) workspaceOptions.push(item)
       const selected = (overview.namespaces || []).find((item) => item.namespace === namespace)
       const existingProfile = (overview.namespaces || []).find((item) => item?.memoryOverview?.layers?.profile)?.memoryOverview?.layers?.profile
       const overviewSelected = selected || (namespace ? {
@@ -332,7 +346,7 @@
       const runtimeState = overviewRuntimeState(overviewSelected, loading, error)
       const project = projectName(selected || namespace, workspaceTitles)
       const activeProjectKey = namespace.includes(':project:') ? namespace.split(':project:').pop() : ''
-      const hostSessionIds = workspaceSessionIds[activeProjectKey] || []
+      const hostSessionIds = projectMetadata.find((item) => item.namespace === namespace)?.sessionIds || workspaceSessionIds[activeProjectKey] || []
       const memoryConversations = new Map(data.conversations.map((conversation) => [conversation.id, conversation]))
       const conversations = []
       const seenConversations = new Set()
@@ -487,7 +501,7 @@
               h('span', { className: 'sg-brand-copy' }, h('span', { className: 'sg-brand-title' }, h('span', { className: 'sg-brand-name' }, 'StrataGate'), overview.pluginVersion && overview.pluginVersion !== 'unknown' ? h('span', { className: 'sg-brand-version' }, 'v' + overview.pluginVersion) : null))),
             // Workspace switcher sits right beside Star, not on its own row.
             h('div', { className: 'sg-header-end' },
-              h('div', { className: 'sg-project' }, h('i', { className: 'sg-runtime-dot', 'data-testid': 'overview-workspace-dot', 'data-state': runtimeState.state, role: 'img', 'aria-label': runtimeState.text, title: runtimeState.text }), h('span', { className: 'sg-project-label' }, '当前工作区'), h('select', { className: 'sg-project-select', value: namespace, onChange: (event) => setNamespace(event.target.value), 'aria-label': '当前工作区' }, [!namespace ? h('option', { key: '', value: '' }, '选择工作区') : null, ...workspaceOptions.map((item) => h('option', { key: item.namespace, value: item.namespace }, projectName(item, workspaceTitles)))])),
+              h('div', { className: 'sg-project' }, h('i', { className: 'sg-runtime-dot', 'data-testid': 'overview-workspace-dot', 'data-state': runtimeState.state, role: 'img', 'aria-label': runtimeState.text, title: runtimeState.text }), h('span', { className: 'sg-project-label' }, '当前工作区'), h('select', { className: 'sg-project-select', value: namespace, onChange: (event) => setNamespace(event.target.value), 'aria-label': '当前工作区', title: (projectMetadata.find((item) => item.namespace === namespace)?.directories || []).join('\n') }, [!namespace ? h('option', { key: '', value: '' }, '选择工作区') : null, ...workspaceOptions.map((item) => h('option', { key: item.namespace, value: item.namespace }, workspaceOptionLabel(item, workspaceTitles, overview.projectMappingAvailable)))])),
               GITHUB_FEEDBACK_ENABLED ? h(HeaderStarLink) : null)),
         h('nav', { className: 'sg-tabs', 'aria-label': '记忆视图' }, [['overview', '总览'], ['profile', '常驻画像'], ['short', '会话记忆'], ['daily', '短期记忆'], ['long', '长期记忆'], ['more', '更多']].map(([id, label]) => h('button', { key: id, type: 'button', className: 'sg-tab ' + (section === id ? 'active' : ''), 'aria-current': section === id ? 'page' : undefined, onClick: () => goSection(id) }, TAB_SWATCH[id] ? h('i', { key: 'sw', className: 'sg-tab-swatch ' + TAB_SWATCH[id], 'aria-hidden': 'true' }) : null, label))),
         h('div', { className: 'sg-page-body' },

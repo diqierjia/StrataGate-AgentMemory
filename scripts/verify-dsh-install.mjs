@@ -6,6 +6,7 @@ import { spawn, spawnSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { attachIsolatedCli, buildPinnedOverrides, listLocalInternalNames, manifestFromNpmView, validateIsolateTree } from './dsh-cli-isolate.mjs'
+import { readSessionPage } from './dsh-session-page.mjs'
 
 const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm'
@@ -197,13 +198,14 @@ async function smokeWeb(cli, root, env, version, sidebarCheck, surfaceCheck) {
     assert(overview?.pluginVersion === checkedPluginVersion, `${version}: StrataGate admin probe reported plugin ${overview?.pluginVersion ?? '<missing>'}`)
     assert(Array.isArray(overview?.namespaces), `${version}: StrataGate admin probe omitted namespaces`)
 
-    const call = async (method, args) => {
+    const call = async (method, args, { allowNotFound = false } = {}) => {
       const rpcId = randomUUID()
       const rpcResponse = await fetch(`${origin}/api/${method}`, {
         method: 'POST',
         headers: { 'content-type': 'application/json', cookie },
         body: JSON.stringify({ type: 'client-request', rpcId, method, payload: { args } }),
       })
+      if (allowNotFound && rpcResponse.status === 404) return undefined
       assert(rpcResponse.ok, `${version}: ${method} returned HTTP ${rpcResponse.status}`)
       const envelope = await rpcResponse.json()
       assert(envelope.rpcId === rpcId, `${version}: ${method} returned a mismatched RPC id`)
@@ -241,9 +243,7 @@ async function smokeWeb(cli, root, env, version, sidebarCheck, surfaceCheck) {
       if (projectedTitle !== undefined) {
         assert(projectedTitle === title, `${version}: ${sessionId} cached title projection was incorrect`)
       }
-      const page = await call('session/page', {
-        request: { address: { kind: 'session', sessionId }, throughSeq, maxMessages: 50 },
-      })
+      const page = await readSessionPage(call, { address: { kind: 'session', sessionId }, throughSeq, maxMessages: 50 })
       const records = JSON.stringify(page.records)
       // Cold profiles may omit optional projection hints and message-aligned
       // pages intentionally exclude log-only title events. The fixture source

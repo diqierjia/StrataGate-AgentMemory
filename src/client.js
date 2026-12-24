@@ -2394,10 +2394,7 @@ window.__ModuleLoader__.load({
     }
 
     function refreshShortTermFeed(feed, workspacePath, signal, force = false) {
-      if (!workspacePath) {
-        publishShortTermFeed(feed, { loading: false, error: '无法确定当前会话所属的工作区。' })
-        return Promise.resolve()
-      }
+      workspacePath = workspacePath || '(session)'
       const workspaceChanged = feed.workspacePath !== workspacePath
       if (!force && !workspaceChanged && feed.signal === signal && feed.snapshot.payload) return feed.request || Promise.resolve()
       if (feed.pollSignal !== signal || workspaceChanged) {
@@ -2425,12 +2422,19 @@ window.__ModuleLoader__.load({
       feed.signal = signal
       const controller = new AbortController()
       feed.controller = controller
-      const run = workspaceProjectKey(workspacePath).then((projectKey) => {
-        if (controller.signal.aborted) throw new DOMException('Aborted', 'AbortError')
-        if (!projectKey) throw new Error('无法读取当前会话的工作区标识。')
-        const namespace = 'dsh:project:' + projectKey
-        feed.namespace = namespace
-        return loadSessionBlocks(namespace, feed.sessionId, controller.signal)
+      const run = api('memories', { kind: 'blocks', threadId: feed.sessionId, offset: 0, limit: 200 }, { signal: controller.signal }).catch((reason) => {
+        // Only an older server (or a 0.3 host) reports the missing namespace parameter.
+        if (reason?.status !== 400 || !String(reason.message).includes('namespace is required') || workspacePath === '(session)') throw reason
+        return workspaceProjectKey(workspacePath).then((key) => {
+          if (!key) throw new Error('无法读取当前会话的工作区标识。')
+          return loadSessionBlocks('dsh:project:' + key, feed.sessionId, controller.signal)
+        })
+      }).then((page) => {
+        feed.namespace = page.namespace
+        if (!feed.namespace) throw new Error('无法确定当前会话的记忆区。')
+        return (page.items || []).length < Number(page.total || 0)
+          ? loadSessionBlocks(feed.namespace, feed.sessionId, controller.signal, page.items.length, page.items)
+          : page
       }).then((data) => {
         const payload = data?.activeThreadId === feed.sessionId ? { namespace: feed.namespace, data } : null
         publishShortTermFeed(feed, { payload, loading: false, error: '' })
@@ -2821,6 +2825,7 @@ window.__ModuleLoader__.load({
       return name === 'default-workspace' ? '默认工作区' : name
     }
     function projectNameRaw(item, workspaceTitles = {}) {
+      if (item?.project?.title) return item.project.title
       const value = String(item?.namespace || item || '')
       if (value.includes(':project:')) {
         const key = value.split(':project:').pop()
@@ -8395,6 +8400,14 @@ window.__ModuleLoader__.load({
       )
     }
 
+    function workspaceOptionLabel(item, workspaceTitles, mappingAvailable) {
+      const name = projectName(item, workspaceTitles)
+      const directory = (item.project?.primaryDirectory || '').replace(/[\\/]+$/, '').split(/[\\/]/).pop()
+      const suffix = item.project?.deletedAt ? '（已删项目）' : mappingAvailable && !item.project && item.namespace.includes(':project:') ? '（旧目录）' : ''
+      const extra = item.project?.directories?.length > 1 ? '（+' + (item.project.directories.length - 1) + ' 目录）' : ''
+      return name + (directory && directory !== name ? ' · ' + directory : '') + suffix + extra
+    }
+
     function overviewAbsolute(value) {
       const date = new Date(value)
       if (Number.isNaN(date.getTime())) return '时间未知'
@@ -8509,7 +8522,7 @@ window.__ModuleLoader__.load({
       const TAB_SWATCH = { profile: 'ink', short: 'water', daily: 'sand', long: 'lib' }
       const workspaceItems = useWorkspaces((state) => state.items)
       const sessionById = useSessions((state) => state.byId || {})
-      const [overview, setOverview] = React.useState({ namespaces: [] })
+      const [overview, setOverview] = React.useState({ namespaces: [], projectMappingAvailable: null })
       const [namespace, setNamespace] = React.useState('')
       const [workspaceTitles, setWorkspaceTitles] = React.useState({})
       const workspaceSignature = JSON.stringify((workspaceItems || []).map((item) => [item.path, item.title, item.sessionIds]))
@@ -8704,7 +8717,13 @@ window.__ModuleLoader__.load({
       }, [workspaceSignature, loadDashboard])
 
       const workspaceOptions = [...(overview.namespaces || [])]
-      for (const item of hostNamespaces) if (!workspaceOptions.some((row) => row.namespace === item.namespace)) workspaceOptions.push(item)
+      const projectMetadata = overview.workspaceProjects || []
+      for (const project of projectMetadata) {
+        const row = workspaceOptions.find((item) => item.namespace === project.namespace)
+        if (row) row.project = project
+        else workspaceOptions.push({ namespace: project.namespace, workspaceName: project.title, project })
+      }
+      if (overview.projectMappingAvailable !== true && overview.projectMappingAvailable !== null) for (const item of hostNamespaces) if (!workspaceOptions.some((row) => row.namespace === item.namespace)) workspaceOptions.push(item)
       const selected = (overview.namespaces || []).find((item) => item.namespace === namespace)
       const existingProfile = (overview.namespaces || []).find((item) => item?.memoryOverview?.layers?.profile)?.memoryOverview?.layers?.profile
       const overviewSelected = selected || (namespace ? {
@@ -8729,7 +8748,7 @@ window.__ModuleLoader__.load({
       const runtimeState = overviewRuntimeState(overviewSelected, loading, error)
       const project = projectName(selected || namespace, workspaceTitles)
       const activeProjectKey = namespace.includes(':project:') ? namespace.split(':project:').pop() : ''
-      const hostSessionIds = workspaceSessionIds[activeProjectKey] || []
+      const hostSessionIds = projectMetadata.find((item) => item.namespace === namespace)?.sessionIds || workspaceSessionIds[activeProjectKey] || []
       const memoryConversations = new Map(data.conversations.map((conversation) => [conversation.id, conversation]))
       const conversations = []
       const seenConversations = new Set()
@@ -8884,7 +8903,7 @@ window.__ModuleLoader__.load({
               h('span', { className: 'sg-brand-copy' }, h('span', { className: 'sg-brand-title' }, h('span', { className: 'sg-brand-name' }, 'StrataGate'), overview.pluginVersion && overview.pluginVersion !== 'unknown' ? h('span', { className: 'sg-brand-version' }, 'v' + overview.pluginVersion) : null))),
             // Workspace switcher sits right beside Star, not on its own row.
             h('div', { className: 'sg-header-end' },
-              h('div', { className: 'sg-project' }, h('i', { className: 'sg-runtime-dot', 'data-testid': 'overview-workspace-dot', 'data-state': runtimeState.state, role: 'img', 'aria-label': runtimeState.text, title: runtimeState.text }), h('span', { className: 'sg-project-label' }, '当前工作区'), h('select', { className: 'sg-project-select', value: namespace, onChange: (event) => setNamespace(event.target.value), 'aria-label': '当前工作区' }, [!namespace ? h('option', { key: '', value: '' }, '选择工作区') : null, ...workspaceOptions.map((item) => h('option', { key: item.namespace, value: item.namespace }, projectName(item, workspaceTitles)))])),
+              h('div', { className: 'sg-project' }, h('i', { className: 'sg-runtime-dot', 'data-testid': 'overview-workspace-dot', 'data-state': runtimeState.state, role: 'img', 'aria-label': runtimeState.text, title: runtimeState.text }), h('span', { className: 'sg-project-label' }, '当前工作区'), h('select', { className: 'sg-project-select', value: namespace, onChange: (event) => setNamespace(event.target.value), 'aria-label': '当前工作区', title: (projectMetadata.find((item) => item.namespace === namespace)?.directories || []).join('\n') }, [!namespace ? h('option', { key: '', value: '' }, '选择工作区') : null, ...workspaceOptions.map((item) => h('option', { key: item.namespace, value: item.namespace }, workspaceOptionLabel(item, workspaceTitles, overview.projectMappingAvailable)))])),
               GITHUB_FEEDBACK_ENABLED ? h(HeaderStarLink) : null)),
         h('nav', { className: 'sg-tabs', 'aria-label': '记忆视图' }, [['overview', '总览'], ['profile', '常驻画像'], ['short', '会话记忆'], ['daily', '短期记忆'], ['long', '长期记忆'], ['more', '更多']].map(([id, label]) => h('button', { key: id, type: 'button', className: 'sg-tab ' + (section === id ? 'active' : ''), 'aria-current': section === id ? 'page' : undefined, onClick: () => goSection(id) }, TAB_SWATCH[id] ? h('i', { key: 'sw', className: 'sg-tab-swatch ' + TAB_SWATCH[id], 'aria-hidden': 'true' }) : null, label))),
         h('div', { className: 'sg-page-body' },

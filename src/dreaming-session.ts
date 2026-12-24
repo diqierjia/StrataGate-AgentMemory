@@ -120,42 +120,52 @@ const V2_TOOLS: Array<{ name: string; description: string; parameters: Parameter
     topicId: { type: 'string' }, operations: DIRECTORY_OPERATIONS_SCHEMA as unknown as ParameterSchemaSpec[string] } },
   { name: 'dreaming_finish', description: '整理完本轮后调用一次。无需修改也可以结束。', parameters: { summary: { type: 'string', description: '简短说明本轮结果。' } } },
 ]
-const NATIVE_WORKSPACE_READ_TOOLS = new Set(['read', 'glob', 'grep'])
+const NATIVE_WORKSPACE_READ_TOOLS = new Set(['read', 'glob', 'grep', 'ls'])
 const PRIVATE_NAME = /^(?:\.git|\.hg|\.svn|\.env(?:\..*)?|\.ssh|\.aws|\.azure|\.codex|\.dsh|\.gnupg|\.kube|\.npmrc|\.netrc|secrets?(?:[._-].*)?|credentials?(?:[._-].*)?|id_(?:rsa|dsa|ecdsa|ed25519)(?:\.pub)?)$|\.(?:db(?:-shm|-wal)?|sqlite[\w-]*|pem|key|pfx|p12|kdbx|dpapi)$/i
 // Match fs.promises.realpath on Windows, where realpathSync() preserves 8.3 short paths (e.g. RUNNER~1).
 const canonicalRealpathSync = (path: string): string => (realpathSync.native ?? realpathSync)(path)
 
-function workspacePathAllowed(root: string, path: unknown): boolean {
-  if (path === undefined) return true
-  if (typeof path !== 'string' || path.includes('\0')) return false
+function workspaceCanonicalPath(root: string, path: unknown): string | undefined {
+  if (typeof path !== 'string' || path.includes('\0')) return undefined
   const target = resolve(root, path)
   const inside = (candidate: string) => {
     const rel = relative(root, candidate)
     return rel !== '..' && !rel.startsWith(`..${process.platform === 'win32' ? '\\' : '/'}`) && !isAbsolute(rel)
   }
-  if (!inside(target) || relative(root, target).split(/[\\/]+/).some(part => PRIVATE_NAME.test(part))) return false
-  // Resolve the closest existing ancestor as well, so an absent child of a
-  // symlink cannot bypass the workspace boundary.
+  // Walk the lexical ancestors to recognize Windows short-path aliases while
+  // retaining the original names for private-path checks. Resolve the closest
+  // existing ancestor to prevent absent children of symlinks escaping.
   let current = target
+  let canonicalTarget: string | undefined
   for (;;) {
     try {
       const actual = canonicalRealpathSync(current)
-      return inside(actual) && !relative(root, actual).split(/[\\/]+/).some(part => PRIVATE_NAME.test(part))
+      canonicalTarget ??= resolve(actual, relative(current, target))
+      if (!relative(root, actual)) {
+        const lexicalParts = relative(current, target).split(/[\\/]+/)
+        const canonicalParts = relative(root, canonicalTarget).split(/[\\/]+/)
+        return inside(canonicalTarget) && !lexicalParts.some(part => PRIVATE_NAME.test(part))
+          && !canonicalParts.some(part => PRIVATE_NAME.test(part)) ? canonicalTarget : undefined
+      }
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return false
-      const parent = dirname(current)
-      if (parent === current) return false
-      current = parent
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return undefined
     }
+    const parent = dirname(current)
+    if (parent === current) return undefined
+    current = parent
   }
+}
+function workspacePathAllowed(root: string, path: unknown): boolean {
+  return path === undefined || workspaceCanonicalPath(root, path) !== undefined
 }
 interface Binding { namespace: string; id: string; agent: Agent; handle?: AgentHandle; finalStep: boolean;
   blocked?: boolean;
-  workspaceRoot?: string | undefined;
+  workspaceRoots: string[];
   reporting?: boolean; error?: string;
   scope: DreamingRun['scope'];
   toolQueue?: Promise<unknown>; cursor?: number;
   epoch?: number; accounting?: Promise<unknown>; outputEstimate?: number; reportedOutput?: number; taskKey?: string;
+  requestFailureQueue?: Promise<void>; failedAttempts?: Set<string>;
   lastDirectoryVersion?: string;
   outputText?: string }
 
@@ -218,9 +228,9 @@ export class DshDreamingSessions implements DreamingHost {
       const entry = (await runtime.adminTopicStateMetas()).find(entry => entry.dreaming?.sessionId === sessionId)
       if (entry) {
         const run = entry.dreaming!
-        const workspaceRoot = run.scope === 'memory' && runtime.isWorkspaceNamespace(entry.namespace)
-          ? await this.workspaceCwd(entry.namespace, false).catch(() => undefined) : undefined
-        const binding: Binding = { namespace: entry.namespace, id: run.id, scope: run.scope, agent, finalStep: false, workspaceRoot }
+        const workspaceRoots = run.scope === 'memory' && runtime.isWorkspaceNamespace(entry.namespace)
+          ? await this.workspaceRoots(entry.namespace) : []
+        const binding: Binding = { namespace: entry.namespace, id: run.id, scope: run.scope, agent, finalStep: false, workspaceRoots }
         this.install(agent.ctx, binding)
         this.bindings.set(sessionId, binding)
       } else {
@@ -230,7 +240,7 @@ export class DshDreamingSessions implements DreamingHost {
         agent.ctx.on('agent/pre-step', async () => ({ kind: 'reject' }))
       }
     })
-    ctx.on('agent/disposed', ({ agent }) => { this.bindings.delete(String(agent.id)) })
+    ctx.on('agent/disposed', ({ agent }) => { this.bindings.delete(String(agent.id)); this.runtime.unbindDreamingSession(String(agent.id)) })
   }
 
   private missingSession(purpose: 'open' | 'run'): Error {
@@ -247,11 +257,11 @@ export class DshDreamingSessions implements DreamingHost {
       if (this.disposed) throw new Error('Dreaming session host disposed')
       const agents = this.ctx.get('agents') as Context['agents'] | undefined
       if (!agents?.create || !agents?.resume) throw new Error('当前 DSH 未提供专属 Agent 会话接口，请使用支持该接口的宿主版本')
-      const workspaceRoot = run.scope === 'memory' && this.runtime.isWorkspaceNamespace(namespace)
-        ? await this.workspaceCwd(namespace, false).catch(() => undefined) : undefined
+      const workspaceRoots = run.scope === 'memory' && this.runtime.isWorkspaceNamespace(namespace)
+        ? await this.workspaceRoots(namespace) : []
       let binding: Binding | undefined
       const setup = (scoped: Context, agent: Agent) => {
-        binding = { namespace, id: run.id, scope: run.scope, agent, finalStep: false, workspaceRoot }
+        binding = { namespace, id: run.id, scope: run.scope, agent, finalStep: false, workspaceRoots }
         this.install(scoped, binding)
         this.bindings.set(id, binding)
       }
@@ -272,7 +282,7 @@ export class DshDreamingSessions implements DreamingHost {
               if (error instanceof Error && /unknown session/i.test(error.message)) throw this.missingSession(purpose)
               throw error
             }
-          } else handle = await agents.create({ sessionId: id as SessionId, meta: { cwd: await this.workspaceCwd(namespace) }, agentOptions: options, setup })
+          } else handle = await agents.create({ sessionId: id as SessionId, meta: { cwd: workspaceRoots[0] ?? await this.workspaceCwd(namespace) }, agentOptions: options, setup })
           if (!binding) throw new Error('DSH Agent setup was not called')
           binding.handle = handle
         }
@@ -294,6 +304,15 @@ export class DshDreamingSessions implements DreamingHost {
   }
 
   private async validWorkspaceDirs(namespace: string): Promise<Array<{ cwd: string; canonical: string }>> {
+    const projectDirectories = this.runtime.workspaceProjectDirectories(namespace)
+    if (projectDirectories) {
+      const entries = await Promise.all(projectDirectories.map(async cwd => {
+        try { const canonical = await realpath(resolve(cwd)); return (await stat(canonical)).isDirectory() ? { cwd: canonical, canonical } : null } catch { return null }
+      }))
+      const unique = new Map<string, { cwd: string; canonical: string }>()
+      for (const entry of entries) if (entry) unique.set(process.platform === 'win32' ? entry.canonical.toLowerCase() : entry.canonical, entry)
+      return [...unique.values()]
+    }
     const matches = (header: SessionHeader) => !!header.cwd && !String(header.id).startsWith('stratagate-dreaming:')
       && this.runtime.namespaceFor({ id: header.id, header }) === namespace
     const sources = this.sessions().list().map(session => session.header).filter(matches)
@@ -304,6 +323,13 @@ export class DshDreamingSessions implements DreamingHost {
     return (await Promise.all(candidates.map(async cwd => {
       try { const canonical = await realpath(resolve(cwd)); return (await stat(canonical)).isDirectory() ? { cwd, canonical } : null } catch { return null }
     }))).filter((entry): entry is { cwd: string; canonical: string } => entry !== null)
+  }
+
+  private async workspaceRoots(namespace: string): Promise<string[]> {
+    const valid = await this.validWorkspaceDirs(namespace)
+    if (this.runtime.workspaceProjectDirectories(namespace)) return valid.map(entry => entry.canonical)
+    const roots = [...new Set(valid.map(entry => entry.canonical))]
+    return roots.length === 1 ? roots : []
   }
 
   private async workspaceCwd(namespace: string, allowViewFallback = true): Promise<string> {
@@ -323,6 +349,7 @@ export class DshDreamingSessions implements DreamingHost {
   }
 
   private install(scoped: Context, binding: Binding): void {
+    this.runtime.bindDreamingSession(String(binding.agent.id), binding.namespace)
     const nativeModelSelection = this.selectModel(binding.agent)
     scoped.on('session/event', (session, event) => {
       if (String(session.id) === String(binding.agent.id) && event.type === 'turn/end' && event.data.reason.kind === 'blocked') binding.blocked = true
@@ -331,7 +358,7 @@ export class DshDreamingSessions implements DreamingHost {
     if (typeof scoped.tools.restrict !== 'function' || typeof scoped.tools.guard !== 'function'
       || typeof DshTools.parameterSchemaSpecToJsonSchema !== 'function'
       || typeof binding.agent.whenIdle !== 'function') throw new Error('当前 DSH 缺少安全的 Dreaming Agent 接口，请升级宿主后重试')
-    const allowWorkspaceRead = binding.scope === 'memory' && this.runtime.isWorkspaceNamespace(binding.namespace) && !!binding.workspaceRoot
+    const allowWorkspaceRead = binding.scope === 'memory' && this.runtime.isWorkspaceNamespace(binding.namespace) && binding.workspaceRoots.length > 0
     const nativeAllowed = allowWorkspaceRead ? [...NATIVE_WORKSPACE_READ_TOOLS].filter(name => this.ctx.tools.get(name)) : []
     const useFallback = allowWorkspaceRead && nativeAllowed.length < NATIVE_WORKSPACE_READ_TOOLS.size
     const workspaceTool = { name: 'dreaming_workspace', description: '只读查询当前工作区：list 列目录，search 搜索文本，read 读取文件。', parameters: { kind: { type: 'string', enum: ['list', 'search', 'read'], required: true }, path: { type: 'string' }, query: { type: 'string' }, recursive: { type: 'boolean' }, offset: { type: 'integer' }, limit: { type: 'integer' } } satisfies ParameterSchemaSpec }
@@ -350,11 +377,11 @@ export class DshDreamingSessions implements DreamingHost {
       if (!allowWorkspaceRead || !NATIVE_WORKSPACE_READ_TOOLS.has(exec.name)) return 'Dreaming 仅可使用授权整理工具'
       try {
         const cwd = binding.agent.session.header.cwd
-        if (!cwd || canonicalRealpathSync(resolve(cwd)) !== binding.workspaceRoot) return '当前会话的工作区与所属记忆不匹配。'
+        if (!cwd || !binding.workspaceRoots.some(root => workspacePathAllowed(root, resolve(cwd)))) return '当前会话的工作区与所属记忆不匹配。'
         const args = exec.arguments as Record<string, unknown> | null
         const paths = ['path', 'file_path', 'filePath'].filter(key => args && Object.hasOwn(args, key))
         if (exec.name === 'read' && !paths.some(key => key === 'file_path' || key === 'filePath')) return '该工作区路径不可读取。'
-        if (paths.some(key => typeof args?.[key] !== 'string' || !(args[key] as string).trim() || !workspacePathAllowed(binding.workspaceRoot!, args[key]))) return '该工作区路径不可读取。'
+        if (paths.some(key => typeof args?.[key] !== 'string' || !(args[key] as string).trim() || (args[key] as string).split(/[\\/]+/).includes('..') || !binding.workspaceRoots.some(root => workspacePathAllowed(root, resolve(cwd, args[key] as string))))) return '该工作区路径不可读取。'
       } catch { return '当前会话的工作区与所属记忆不匹配。' }
       return undefined
     })
@@ -379,14 +406,25 @@ export class DshDreamingSessions implements DreamingHost {
       execute: async (args, exec) => {
         if (exec.agent?.id !== binding.agent.id) throw new Error('Dreaming session identity mismatch')
         exec.signal.throwIfAborted()
-        if (tool.name === 'dreaming_workspace' && (!binding.workspaceRoot || !binding.agent.session.header.cwd || canonicalRealpathSync(resolve(binding.agent.session.header.cwd)) !== binding.workspaceRoot)) throw new Error('当前会话的工作区与所属记忆不匹配。')
+        let workspaceRoot: string | undefined
+        let workspaceArgs = args
+        if (tool.name === 'dreaming_workspace') {
+          const cwd = binding.agent.session.header.cwd
+          if (!cwd || !binding.workspaceRoots.some(root => workspacePathAllowed(root, resolve(cwd)))) throw new Error('当前会话的工作区与所属记忆不匹配。')
+          const path = (args as Record<string, unknown>).path ?? '.'
+          if (typeof path !== 'string' || path.includes('\0') || path.split(/[\\/]+/).includes('..')) throw new Error('该工作区路径不可读取。')
+          const target = resolve(cwd, path)
+          workspaceRoot = binding.workspaceRoots.find(root => workspacePathAllowed(root, target))
+          if (!workspaceRoot) throw new Error('该工作区路径不可读取。')
+          workspaceArgs = { ...args, path: relative(workspaceRoot, workspaceCanonicalPath(workspaceRoot, target)!) || '.' }
+        }
         const epoch = binding.epoch
         const cursor = binding.scope === 'memory' ? binding.cursor : undefined
         const operation = async () => {
           await binding.accounting
           exec.signal.throwIfAborted()
           if (binding.reporting || binding.finalStep) throw new Error('本轮整理已完成，请直接回复本轮实际改动。')
-          const result = await this.runtime.dreamingExecute(binding.namespace, binding.id, { tool: tool.name, args }, epoch, cursor, tool.name === 'dreaming_workspace' ? binding.workspaceRoot : undefined)
+          const result = await this.runtime.dreamingExecute(binding.namespace, binding.id, { tool: tool.name, args: workspaceArgs }, epoch, cursor, workspaceRoot)
           if (tool.name === 'dreaming_finish') {
             const progress = result as { status: string; completed: number; total: number }
             if (progress.status === 'completed') binding.finalStep = true
@@ -411,8 +449,8 @@ export class DshDreamingSessions implements DreamingHost {
       assembledModel = selected
       const variables = { ...assembled.variables, provider: selected.provider, model: selected.model }
       const section = protectPromptLiterals([{ name: 'stratagate:dreaming', order: 0, text: this.systemPrompt(binding.scope,
-        useFallback ? '可用 dreaming_workspace 的 list、search、read 只读核对工作区；目录搜索 path 可用 .。'
-          : allowWorkspaceRead ? '可用 glob / grep / read 只读核对当前工作区代码和配置。'
+        useFallback ? `可用 dreaming_workspace 的 list、search、read 只读核对工作区；目录搜索 path 可用 .。${binding.workspaceRoots.length > 1 ? `可只读查阅的项目目录：${binding.workspaceRoots.join('、')}。` : ''}`
+          : allowWorkspaceRead ? `可用 glob / grep / read 只读核对当前工作区代码和配置。${binding.workspaceRoots.length > 1 ? `可只读查阅的项目目录：${binding.workspaceRoots.join('、')}。` : ''}`
             : binding.scope === 'memory' && this.runtime.isWorkspaceNamespace(binding.namespace)
               ? '当前工作区的本地目录暂不可用，本轮仅基于已保存的记忆与笔记整理，不可读取本地代码文件。'
               : '') }], variables, hostSupportsSectionInterpolateFalse())
@@ -568,27 +606,38 @@ export class DshDreamingSessions implements DreamingHost {
       }
     })
     scoped.on('agent/error', () => { binding.error ??= '模型或工具执行失败，进度已保存' })
-    scoped.on('agent/request-error', async (payload, next) => {
-      if (String(payload.agent.id) !== String(binding.agent.id)) return next()
-      await binding.accounting
-      const current = await this.runtime.dreamingRun(binding.namespace, binding.id)
-      const autoStopReason = this.runtime.dreamingAutoStopReason(current, binding.namespace)
-      if (autoStopReason) {
-        binding.error = autoStopReason
-        if (current.status === 'running' || current.status === 'pausing') {
-          await this.runtime.dreamingMutate(binding.namespace, current, { kind: 'suspend', reason: autoStopReason, pauseReason: 'auto_disabled' })
-        }
-        return undefined
-      }
-      if (!['running', 'pausing'].includes(current.status)) return undefined
-      // Native compaction and retry policies get the first recovery attempt.
-      // Suspend only after the host declines recovery or exhausts its budget.
+    type Recovery = { kind: 'retry'; beforeResend?: () => Promise<void> } | undefined
+    const requestFailure = async (next: () => Promise<Recovery>, attemptId?: unknown, failure?: { message?: unknown }) => {
+      // The host owns recovery, including beforeResend; never intercept a retry.
       const recovery = await next()
       if (recovery?.kind === 'retry') return recovery
-      binding.error = '模型请求失败且宿主未能恢复，已暂停并保留断点'
-      const run = await this.runtime.dreamingRun(binding.namespace, binding.id)
-      if (run.status === 'running' || run.status === 'pausing') await this.runtime.dreamingMutate(binding.namespace, run, { kind: 'suspend', reason: binding.error })
-      return undefined
+      const previous = binding.requestFailureQueue ?? Promise.resolve()
+      const pending = previous.then(async () => {
+        const key = attemptId == null ? undefined : String(attemptId)
+        if (key && binding.failedAttempts?.has(key)) return
+        await binding.accounting
+        const run = await this.runtime.dreamingRun(binding.namespace, binding.id)
+        if (!['running', 'pausing'].includes(run.status)) return
+        const autoStopReason = this.runtime.dreamingAutoStopReason(run, binding.namespace)
+        const detail = typeof failure?.message === 'string' ? failure.message.trim() : ''
+        binding.error = autoStopReason ?? `模型请求失败且宿主未能恢复，已暂停并保留断点${detail ? `：${detail}` : ''}`
+        await this.runtime.dreamingMutate(binding.namespace, run, {
+          kind: 'suspend', reason: binding.error, ...(autoStopReason ? { pauseReason: 'auto_disabled' as const } : {}),
+        })
+        if (key) (binding.failedAttempts ??= new Set()).add(key)
+      })
+      binding.requestFailureQueue = pending.catch(() => {})
+      await pending
+      return recovery
+    }
+    // Older installed type declarations do not yet include the 0.4 event.
+    ;(scoped.on as any)('agent/request-finish', async (payload: { agent: Agent; attemptId?: unknown; reason: { kind: string; failure?: { message?: unknown } } }, next: () => Promise<Recovery>) => {
+      if (String(payload.agent.id) !== String(binding.agent.id) || !['error', 'aborted'].includes(payload.reason.kind)) return next()
+      return requestFailure(next, payload.attemptId, payload.reason.failure)
+    }, { global: true, prepend: true })
+    scoped.on('agent/request-error', async (payload, next) => {
+      if (String(payload.agent.id) !== String(binding.agent.id)) return next()
+      return requestFailure(next)
     }, { global: true, prepend: true })
     scoped.on('agent/turn-stopping', async ({ signal }) => {
       await binding.accounting

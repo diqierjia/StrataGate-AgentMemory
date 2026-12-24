@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve, dirname } from 'node:path'
 import { createRequire } from 'node:module'
@@ -571,6 +571,40 @@ describe('Dreaming V2 across real DSH sessions and tools', () => {
     expect(executed).toEqual(calls.filter(call => call[2]).map(([name, args]) => `${name}:${JSON.stringify(args)}`))
   }, 20_000)
 
+  it('allows native and fallback reads in every 0.4 project directory and blocks escapes', async () => {
+    const f = await fixture(1, undefined, 'dsh:workspace:multi')
+    const main = join(f.directory, 'main'), extra = join(f.directory, 'extra'), outside = join(f.directory, 'outside')
+    await mkdir(main); await mkdir(extra); await mkdir(outside)
+    await writeFile(join(main, 'one.txt'), 'main marker'); await writeFile(join(extra, 'two.txt'), 'extra marker')
+    await symlink(outside, join(extra, 'escape'), process.platform === 'win32' ? 'junction' : 'dir')
+    const alias = join(f.directory, 'extra-alias')
+    await symlink(extra, alias, process.platform === 'win32' ? 'junction' : 'dir')
+    const runtime = runtimeFor(f.database, async () => { throw new Error('Expected native Dreaming') })
+    vi.spyOn(runtime, 'workspaceProjectDirectories').mockReturnValue([main, extra])
+    let checked = false
+    const ctx = await nativeHost(runtime, f.directory, async function* () {
+      if (!checked) {
+        const agent = ctx.agents.get((await runtime.adminDreamingStatus(f.namespace) as any).run.sessionId)!
+        const invoke = (name: string, args: Record<string, unknown>) => agent.ctx.tools.execute({ name, arguments: args, agent, callId: `multi-${name}` as any, signal: new AbortController().signal })
+        expect((await invoke('read', { file_path: join(extra, 'two.txt') })).isError).toBe(false)
+        expect(JSON.stringify(await invoke('dreaming_workspace', { kind: 'read', path: join(extra, 'two.txt') }))).toContain('extra marker')
+        expect((await invoke('read', { file_path: join(alias, 'two.txt') })).isError).toBe(false)
+        expect(JSON.stringify(await invoke('dreaming_workspace', { kind: 'read', path: join(alias, 'two.txt') }))).toContain('extra marker')
+        expect(JSON.stringify(await invoke('dreaming_workspace', { kind: 'read', path: 'one.txt' }))).toContain('main marker')
+        for (const path of [join(outside, 'no.txt'), join(extra, 'escape', 'no.txt'), join(alias, '.env'), '../outside/no.txt']) {
+          expect((await invoke('read', { file_path: path })).isError).toBe(true)
+          expect((await invoke('dreaming_workspace', { kind: 'read', path })).isError).toBe(true)
+        }
+        checked = true
+        yield* nativeCall('dreaming_finish', {})
+      } else { yield { type: 'text-delta', index: 0, text: '整理完毕。' }; yield { type: 'finish', reason: { kind: 'stop' } } }
+    }, true, 'memory')
+    ctx.tools.register(defineTool({ name: 'read', description: 'host read', parameters: { file_path: { type: 'string' } },
+      output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] }, execute: async () => 'ok' }))
+    await runtime.adminDreamingControl(f.namespace, 'start')
+    await vi.waitFor(() => expect(checked).toBe(true), { timeout: 15000 })
+  }, 20000)
+
   it('uses the safe workspace fallback when the host has no native reads', async () => {
     const f = await fixture(1, undefined, directory => 'dsh:project:' + createHash('sha256')
       .update(join(directory, 'workspace').replaceAll('\\', '/').toLowerCase()).digest('hex').slice(0, 20))
@@ -1029,7 +1063,7 @@ describe('directory Dreaming persistence and source-only tools', () => {
     await vi.waitFor(async () => expect((await request()).run.status).toBe('paused'))
     expect(await request('open-session', run.id)).toEqual({ sessionId: run.sessionId })
     const agent = ctx.agents.get(run.sessionId)!
-    expect(agent.session.header.cwd).toBe(cwd)
+    expect(await realpath(agent.session.header.cwd!)).toBe(await realpath(cwd))
     expect((await history.page({ address: { kind: 'session', sessionId: run.sessionId }, throughSeq: agent.session.seq - 1 }, new AbortController().signal)).records.length).toBeGreaterThan(0)
     finished = true
     await request('resume', run.id)
@@ -1037,7 +1071,7 @@ describe('directory Dreaming persistence and source-only tools', () => {
     await ctx.agents.get(run.sessionId)!.whenIdle()
     await mounted.dispose()
     expect(ctx.agents.get(run.sessionId)).toBeUndefined()
-    expect((await ctx.sessionPersistence.stat(run.sessionId))?.header.cwd).toBe(cwd)
+    expect(await realpath((await ctx.sessionPersistence.stat(run.sessionId))!.header.cwd!)).toBe(await realpath(cwd))
     await owner.dispose()
   }, 20_000)
 
@@ -1607,6 +1641,47 @@ describe('directory Dreaming persistence and source-only tools', () => {
     await vi.waitFor(async () => expect(await runtime.adminDreamingStatus(f.namespace)).toMatchObject({ run: { status: 'paused', reason: expect.stringContaining('宿主未能恢复') } }))
     expect(requests).toBe(2)
     expect(recoveries).toBe(2)
+  })
+
+  it('delegates successful 0.4 request finishes and preserves the host retry action', async () => {
+    const f = await fixture(1)
+    const runtime = runtimeFor(f.database, async () => { throw new Error('legacy') })
+    let ctx: Context, requests = 0, delegated = 0
+    const beforeResend = async () => {}
+    ctx = await nativeHost(runtime, f.directory, async function* (options) {
+      if (++requests === 1) {
+        const agent = ctx.agents.get(options.sessionId)!
+        for (const kind of ['stop', 'tool-calls', 'max-tokens']) {
+          const result = await (ctx.waterfall as any)('agent/request-finish', { agent, attemptId: kind, reason: { kind } }, async () => { delegated++; return undefined })
+          expect(result).toBeUndefined()
+        }
+        const retry = { kind: 'retry', beforeResend }
+        const result = await (ctx.waterfall as any)('agent/request-finish', { agent, attemptId: 'retry', reason: { kind: 'error', failure: { message: 'retryable' } } }, async () => { delegated++; return retry })
+        expect(result).toBe(retry)
+        yield* nativeCall('dreaming_finish', {})
+      } else {
+        yield { type: 'text-delta', index: 0, text: '完成。' }
+        yield { type: 'finish', reason: { kind: 'stop' } }
+      }
+    })
+    await runtime.adminDreamingControl(f.namespace, 'start')
+    await vi.waitFor(async () => expect(await runtime.adminDreamingStatus(f.namespace)).toMatchObject({ run: { status: 'completed' } }))
+    expect(delegated).toBe(4)
+  })
+
+  it.each(['error', 'aborted'])('pauses once after a final 0.4 %s finish', async kind => {
+    const f = await fixture(1)
+    const runtime = runtimeFor(f.database, async () => { throw new Error('legacy') })
+    let ctx: Context, delegated = 0
+    ctx = await nativeHost(runtime, f.directory, async function* (options) {
+      const agent = ctx.agents.get(options.sessionId)!
+      const payload = { agent, attemptId: 'same-attempt', reason: { kind, failure: { message: 'fixture failure' } } }
+      await Promise.all([0, 1].map(() => (ctx.waterfall as any)('agent/request-finish', payload, async () => { delegated++; return undefined })))
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    })
+    await runtime.adminDreamingControl(f.namespace, 'start')
+    await vi.waitFor(async () => expect(await runtime.adminDreamingStatus(f.namespace)).toMatchObject({ run: { status: 'paused', reason: expect.stringContaining('fixture failure') } }))
+    expect(delegated).toBe(2)
   })
 
   it('allows reasoning and genuine directory arguments larger than the ordinary explanation boundary', async () => {

@@ -184,6 +184,21 @@ async function request(url: string, method = 'GET', targetRuntime = runtime, bod
 }
 
 describe('StrataGate admin routes', () => {
+  it('returns authoritative project mappings and resolves a session without guessing its directory', async () => {
+    const ns = 'dsh:workspace:project-b'
+    const projects = [{ projectId: 'project-b', title: 'B', primaryDirectory: 'C:/same', directories: ['C:/same', 'D:/extra'], sessionIds: ['s-b'], environmentId: 'env', namespace: ns }]
+    const target = { ...runtime, hasWorkspaceProjectMapping: () => true, listWorkspaceProjectMetadata: () => projects,
+      resolveKnownSessionNamespace: async (id: string) => id === 's-b' ? ns : undefined,
+      adminNamespaces: async () => [ns], adminSnapshot: async (value: string) => value === ns ? snapshot : null } as unknown as StrataGateRuntime
+    const overview = await request('/api/stratagate/overview', 'GET', target)
+    expect(overview.body.workspaceNamespaces).toEqual({ 'project-b': ns })
+    expect(overview.body.workspaceProjects[0]).toMatchObject({ directories: ['C:/same', 'D:/extra'], namespace: ns })
+    const blocks = await request('/api/stratagate/memories?kind=blocks&threadId=s-b', 'GET', target)
+    expect(blocks.status).toBe(200)
+    expect(blocks.body.namespace).toBe(ns)
+    expect((await request('/api/stratagate/memories?kind=blocks&threadId=unknown', 'GET', target)).status).toBe(404)
+  })
+
   it('serves the configured memory model catalog through a read-only endpoint', async () => {
     const catalog = { selection: { mode: 'auto' }, providers: [{ id: 'cheap', name: 'Cheap' }], models: [{ id: 'fast', name: 'Fast' }] }
     const adminMemoryModelCatalog = vi.fn(async () => catalog)
