@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.42
+
+- 精简 `package.json` 中的 `engines.dsh` 与 `peerDependencies` 版本范围声明（PR #285）：
+  - `engines.dsh` 及 11 个 `@deepseek-ai/dsh-*` 声明精简为单段连续范围 `>=0.1.7-rc.1 <0.5.0-0`；
+  - `@deepseek-ai/cordis` 与 `@deepseek-ai/schemastery` 精简回 `~4.0.4 || ~4.1.0 || ~4.2.0` 与 `~3.18.4 || ~3.19.0 || ~3.20.0`，并同步更新中英文 DSH 文档及兼容单测（保留 DSH `includePrerelease` 下对 `0.4.0-alpha.1` 的完整兼容）。
+
 ## 0.4.41
 
 - 拆分模型调用、结构化工具共用定义与 Topic 目录投影解析，保留调用、重试及校验行为。
