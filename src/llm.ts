@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import { DREAMING_DIRECTORY_GUIDANCE } from './dreaming.js'
 import { DAILY_LETTER_SKILL } from './letters.js'
 import type { Context } from '@deepseek-ai/cordis'
-import { BlockAssembler, createUserMessage, type ContentBlock, type ReasoningEffortId } from '@deepseek-ai/dsh-llm'
+import { BlockAssembler, createUserMessage, type ContentBlock, type ReasoningEffortId, type TokenUsage } from '@deepseek-ai/dsh-llm'
 import { validateArgs, type ParameterSchemaSpec, type ValueSchemaSpec } from '@deepseek-ai/dsh-tools'
 import type { Session } from '@deepseek-ai/dsh-session'
 import type {
@@ -17,7 +17,9 @@ import type {
   ExternalMemoryCandidate,
   ExternalMemoryDecider,
   ExternalMemoryExtractor,
+  ExtractionCheckpoint,
   ExtractionContext,
+  ExtractionSliceCheckpoint,
   GraphProjector,
   GraphProjectionContext,
   GraphProjectionResult,
@@ -32,7 +34,7 @@ import type {
   TopicProjector,
   TopicProjectionDiagnostics,
 } from '@diqier/stratagate'
-import { EVENT_DUPLICATE_REVIEW_RULES, TopicProjectionError, buildMemoryDerivationMessages, estimateTokens, EVENT_EXTRACTOR_VERSION, EXTERNAL_MEMORY_DECIDER_PROMPT_ZH_CN, nowUtc8, normalizeEventMetadata, normalizeEventTemporal, parseExternalMemoryExport } from '@diqier/stratagate'
+import { EVENT_DUPLICATE_REVIEW_RULES, ExtractionPausedError, TopicProjectionError, buildMemoryDerivationMessages, estimateTokens, EVENT_EXTRACTOR_VERSION, EXTERNAL_MEMORY_DECIDER_PROMPT_ZH_CN, nowUtc8, normalizeEventMetadata, normalizeEventTemporal, parseExternalMemoryExport } from '@diqier/stratagate'
 import { PROFILE_FIELDS, PROFILE_PROTECTED_SHORT_FIELDS, PROFILE_TOTAL_MAX_LENGTH, validateProfile, type PersistentProfile } from '@diqier/stratagate'
 import { resolveMemoryModel, type MemoryModelSelection, type ResolvedConfig, type StructuredReasoningEffortMode } from './config.js'
 import { dshMessageSource } from './dsh-compatibility.js'
@@ -42,7 +44,15 @@ import {
   normalizeTopicProjectionRaw, parseTopicProjection, TOPIC_PROJECTOR_SYSTEM_PROMPT, TOPIC_PROJECTOR_TOOL,
   topicProjectionPayload, validateTopicOverviewFields,
 } from './topic-projection.js'
-import { ExtractionCapacityError, mergeExtractionEvents, splitExtractionSlice, type ExtractionSlice } from './extraction-batches.js'
+import {
+  EXTRACTION_CHECKPOINT_VERSION,
+  ExtractionCapacityError,
+  hashExtractionInput,
+  hashExtractionSlice,
+  mergeExtractionEvents,
+  splitExtractionSlice,
+  type ExtractionSlice,
+} from './extraction-batches.js'
 import { randomUUID } from 'node:crypto'
 import { DiagnosticsRecorder, observeModelStream, type DiagnosticScope } from './diagnostics.js'
 import type {} from '@deepseek-ai/dsh-agent-default-model'
@@ -86,7 +96,7 @@ function extractorMessageHandles(slice: ExtractionSlice): {
   return { refById, idByRef }
 }
 
-function extractorPayload(context: ExtractionContext, slice: ExtractionSlice): Record<string, unknown> {
+function extractorPayload(context: ExtractionContext, slice: ExtractionSlice, contextHintBudget = 24_000): Record<string, unknown> {
   const { refById } = extractorMessageHandles(slice)
   const payload = {
     target: {
@@ -110,20 +120,19 @@ function extractorPayload(context: ExtractionContext, slice: ExtractionSlice): R
   }
   // These are automatic navigation hints, never new evidence. A malformed or
   // very large historical record must not make every source slice unprocessable.
-  if (estimateTokens(JSON.stringify(payload.neighbors)) > 3_000) {
+  if (estimateTokens(JSON.stringify(payload.neighbors)) > contextHintBudget) {
     payload.neighbors = { previous: null, next: null }
   }
-  while (payload.timeline.length && estimateTokens(JSON.stringify({ neighbors: payload.neighbors, timeline: payload.timeline })) > 3_000) payload.timeline.pop()
+  while (payload.timeline.length && estimateTokens(JSON.stringify({ neighbors: payload.neighbors, timeline: payload.timeline })) > contextHintBudget) payload.timeline.pop()
   return payload
 }
 
+const DEFAULT_CONTEXT_WINDOW_TOKENS = 256_000
 const JSON_RESPONSE_ATTEMPTS = 2
 const DEFAULT_STRUCTURED_TIMEOUT_MS = 120_000
-const EXTRACTION_OUTPUT_TOKENS = 8_192
-const EXTRACTION_INPUT_TOKENS = 12_000
+const EXTRACTION_OUTPUT_TOKENS = 32_768
 const EXTRACTION_MAX_CALLS = 32
 const EXTRACTION_MAX_DEPTH = 8
-const EXTRACTION_MAX_RESERVED_TOKENS = 262_144
 const STRUCTURED_FIELDS = {
   summarizer: ['l0Title', 'l0Tags', 'l1Summary', 'l2Keypoints', 'shouldExtract'],
   extractor: ['shouldExtract', 'reason', 'events'],
@@ -299,8 +308,6 @@ const GRAPH_PROJECTOR_PARAMETERS: ParameterSchemaSpec = {
 
 const DAILY_LETTER_OUTPUT_TOKENS = 4_096
 const SUMMARIZER_OUTPUT_TOKENS = 4_096
-const DAILY_LETTER_MAX_INPUT_TOKENS = 18_000
-const SUMMARIZER_MAX_INPUT_TOKENS = 24_000
 
 function compactMiddleText(value: string, maxChars: number): string {
   const chars = Array.from(value)
@@ -329,9 +336,8 @@ function compactSummarizerPayload(
   contextWindow: number | undefined,
   outputTokens: number,
 ): unknown {
-  const maxInput = contextWindow === undefined
-    ? SUMMARIZER_MAX_INPUT_TOKENS
-    : Math.max(1_024, Math.min(SUMMARIZER_MAX_INPUT_TOKENS, contextWindow - outputTokens - 1_536))
+  const effectiveWindow = contextWindow ?? DEFAULT_CONTEXT_WINDOW_TOKENS
+  const maxInput = Math.max(1_024, effectiveWindow - outputTokens - 1_536)
   const measure = (candidate: unknown): number =>
     estimateTokens(JSON.stringify({ system, tools, messages: [candidate] }))
   if (measure(payload) <= maxInput) return payload
@@ -369,9 +375,8 @@ function trimDailyLetterPayload(
   contextWindow: number | undefined,
   outputTokens: number,
 ): unknown {
-  const maxInput = contextWindow === undefined
-    ? DAILY_LETTER_MAX_INPUT_TOKENS
-    : Math.max(1_024, Math.min(DAILY_LETTER_MAX_INPUT_TOKENS, contextWindow - outputTokens - 1_536))
+  const effectiveWindow = contextWindow ?? DEFAULT_CONTEXT_WINDOW_TOKENS
+  const maxInput = Math.max(1_024, effectiveWindow - outputTokens - 1_536)
   const measure = (candidate: unknown): number =>
     estimateTokens(JSON.stringify({ system, tools, messages: [candidate] }))
   if (measure(payload) <= maxInput) return payload
@@ -584,8 +589,46 @@ function compactGraphProjectionContext(context: GraphProjectionContext): unknown
 export const TOPIC_OUTPUT_TOKEN_BUDGET = 32_768
 export const GRAPH_OUTPUT_TOKEN_BUDGET = 32_768
 
+interface ExtractionRunBudget {
+  calls: number
+  usedTokens: number
+  inFlightReservedTokens: number
+  deadline: number
+  sliceTokens: number
+  buildPausedError: (reason: string) => ExtractionPausedError
+}
+
+interface StreamConsumptionUsage {
+  usage?: TokenUsage | undefined
+  streamedOutputTokens: number
+  finished: boolean
+}
+
+function reconcileCallTokens(
+  usage: TokenUsage | undefined,
+  estimatedInput: number,
+  streamedOutputTokens: number,
+  requestMaxTokens: number,
+  completed: boolean,
+): number {
+  const valid = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n) && n >= 0
+  if (usage && valid(usage.inputTokens) && valid(usage.outputTokens)) {
+    if (valid(usage.totalTokens)) return usage.totalTokens
+    return usage.inputTokens
+      + usage.outputTokens
+      + (valid(usage.cacheReadTokens) ? usage.cacheReadTokens : 0)
+      + (valid(usage.cacheWriteTokens) ? usage.cacheWriteTokens : 0)
+  }
+  if (completed && streamedOutputTokens > 0) {
+    const input = usage && valid(usage.inputTokens) ? usage.inputTokens : estimatedInput
+    const output = usage && valid(usage.outputTokens) ? usage.outputTokens : streamedOutputTokens
+    return input + output
+  }
+  return estimatedInput + requestMaxTokens
+}
+
 export class DshModelBridge {
-  private readonly extractionBudgets = new AsyncLocalStorage<{ calls: number; reservedTokens: number; deadline: number }>()
+  private readonly extractionBudgets = new AsyncLocalStorage<ExtractionRunBudget>()
   private readonly diagnosticScopes = new AsyncLocalStorage<DiagnosticScope>()
   private diagnostics?: DiagnosticsRecorder
   private diagnosticNamespace: (session?: Session, sessionId?: string) => string = () => '@shared'
@@ -710,26 +753,134 @@ Choose exactly one action using stratagate_dreaming_step. args is an object. Fin
     }
   }
 
+  private effectiveContextWindow(routeKey: string): number {
+    return this.contextWindows.get(routeKey) ?? DEFAULT_CONTEXT_WINDOW_TOKENS
+  }
+
   readonly extractor: EventExtractor = async (context: ExtractionContext) => {
-    // A Block is still committed by the core only after every slice succeeds.
-    // Partial candidates never escape this callback or become a skipped Block.
-    const budget = { calls: 0, reservedTokens: 0, deadline: Date.now() + Math.min(360_000,
-      3 * (this.config.structuredTaskTimeoutMs ?? DEFAULT_STRUCTURED_TIMEOUT_MS)) }
+    // A Block is committed into durable Events only after every slice succeeds.
+    // Completed leaf slices are saved into the job's private checkpoint so
+    // interruptions, transient failures, or per-wave guards resume without
+    // re-running already completed slices.
+    const execution = this.sessions.getStore()
+    let contextHintBudget = 24_000
+    if (execution) {
+      const route = this.resolveRoute(execution.session)
+      const routeKey = `${route.provider}\u0000${route.model}`
+      if (!this.contextWindows.has(routeKey)) {
+        try { await this.shouldUseOff(route) } catch { /* handled on call */ }
+      }
+      const window = this.effectiveContextWindow(routeKey)
+      contextHintBudget = Math.max(1_024, Math.min(24_000, Math.floor(window * 0.1)))
+    }
+
+    const rootMessages = buildMemoryDerivationMessages(context.target.l5Raw)
+    const blockInputHash = hashExtractionInput(rootMessages)
+    const initial = context.checkpoint?.initial
+    const validInitial = initial && initial.version === EXTRACTION_CHECKPOINT_VERSION && initial.blockInputHash === blockInputHash
+      ? initial
+      : null
+    const completedSlices: Record<string, ExtractionSliceCheckpoint> = validInitial
+      ? structuredClone(validInitial.completedSlices)
+      : {}
+    const splitSliceIds = new Set<string>(validInitial ? validInitial.splitSliceIds : [])
+    const baseUsedTokens = validInitial?.usedTokens ?? 0
+    const baseTotalCalls = validInitial?.totalCalls ?? 0
+    const basePauseCount = validInitial?.pauseCount ?? 0
+    let madeProgress = false
+
+    const buildCheckpoint = (): ExtractionCheckpoint => {
+      const active = this.extractionBudgets.getStore()
+      return {
+        version: EXTRACTION_CHECKPOINT_VERSION,
+        blockInputHash,
+        completedSlices: structuredClone(completedSlices),
+        splitSliceIds: [...splitSliceIds].sort(),
+        usedTokens: baseUsedTokens + (active?.usedTokens ?? 0),
+        totalCalls: baseTotalCalls + (active?.calls ?? 0),
+        ...(basePauseCount > 0 ? { pauseCount: basePauseCount } : {}),
+        updatedAt: nowUtc8(),
+      }
+    }
+
+    const persistCheckpoint = async (): Promise<void> => {
+      if (!context.checkpoint) return
+      await context.checkpoint.save(buildCheckpoint())
+    }
+
+    const budget: ExtractionRunBudget = {
+      calls: 0,
+      usedTokens: 0,
+      inFlightReservedTokens: 0,
+      deadline: Date.now() + Math.min(360_000, 3 * (this.config.structuredTaskTimeoutMs ?? DEFAULT_STRUCTURED_TIMEOUT_MS)),
+      sliceTokens: 0,
+      buildPausedError: (reason: string) => new ExtractionPausedError(reason, {
+        madeProgress,
+        checkpoint: buildCheckpoint(),
+      }),
+    }
+
     return this.extractionBudgets.run(budget, async () => {
       const exactKeys = new WeakMap<EventCardInput, string>()
-      const visit = async (slice: ExtractionSlice): Promise<EventCardInput[]> => {
+      const visit = async (slice: ExtractionSlice, sliceId: string): Promise<EventCardInput[]> => {
+        const sliceHash = hashExtractionSlice(slice)
+        const cached = completedSlices[sliceId]
+        if (cached && cached.inputHash === sliceHash) {
+          const restored = structuredClone(cached.events)
+          restored.forEach((event, index) => {
+            const key = cached.exactKeys[index]
+              ?? JSON.stringify([event.title, event.summary, event.scope, event.criticality, event.temporal])
+            exactKeys.set(event, key)
+          })
+          return restored
+        }
+        if (splitSliceIds.has(sliceId)) {
+          if (slice.depth >= EXTRACTION_MAX_DEPTH) {
+            throw Object.assign(new Error('Event extraction split depth exhausted; original Block remains pending'), { retryable: false })
+          }
+          const [left, right] = splitExtractionSlice(slice)
+          return [...await visit(left, `${sliceId}.L`), ...await visit(right, `${sliceId}.R`)]
+        }
         this.assertExtractionBudget()
+        budget.sliceTokens = 0
         try {
-          return (await this.extractSlice(context, slice, exactKeys)).events
+          const extracted = (await this.extractSlice(context, slice, exactKeys, contextHintBudget)).events
+          completedSlices[sliceId] = {
+            sliceId,
+            inputHash: sliceHash,
+            events: structuredClone(extracted),
+            exactKeys: extracted.map(event => exactKeys.get(event)!),
+            actualTokens: budget.sliceTokens,
+            completedAt: nowUtc8(),
+          }
+          madeProgress = true
+          if (slice.depth > 0 || splitSliceIds.size > 0) {
+            await persistCheckpoint()
+          }
+          return extracted
         } catch (error) {
           if (!(error instanceof ExtractionCapacityError)) throw error
-          if (slice.depth >= EXTRACTION_MAX_DEPTH) throw new Error('Event extraction split depth exhausted; original Block remains pending', { cause: error })
+          if (slice.depth >= EXTRACTION_MAX_DEPTH) {
+            throw Object.assign(
+              new Error('Event extraction split depth exhausted; original Block remains pending', { cause: error }),
+              { retryable: false },
+            )
+          }
           const [left, right] = splitExtractionSlice(slice)
-          return [...await visit(left), ...await visit(right)]
+          if (!splitSliceIds.has(sliceId)) {
+            splitSliceIds.add(sliceId)
+            if (error.capacity === 'output') {
+              madeProgress = true
+              await persistCheckpoint()
+            }
+          }
+          return [...await visit(left, `${sliceId}.L`), ...await visit(right, `${sliceId}.R`)]
         }
       }
-      const events = mergeExtractionEvents(await visit({ messages: buildMemoryDerivationMessages(context.target.l5Raw),
-        before: '', after: '', depth: 0 }), event => exactKeys.get(event)!)
+      const events = mergeExtractionEvents(
+        await visit({ messages: rootMessages, before: '', after: '', depth: 0 }, '0'),
+        event => exactKeys.get(event)!,
+      )
       return { shouldExtract: events.length > 0, reason: events.length ? 'Durable evidence extracted.' : 'No durable evidence.', events }
     })
   }
@@ -737,11 +888,11 @@ Choose exactly one action using stratagate_dreaming_step. args is an object. Fin
   private assertExtractionBudget(): void {
     const budget = this.extractionBudgets.getStore()
     if (budget && (budget.calls >= EXTRACTION_MAX_CALLS || Date.now() >= budget.deadline)) {
-      throw new Error('Event extraction shared call/time budget exhausted; original Block remains pending')
+      throw budget.buildPausedError('Event extraction shared call/time budget exhausted; original Block remains pending')
     }
   }
 
-  private async extractSlice(context: ExtractionContext, slice: ExtractionSlice, exactKeys: WeakMap<EventCardInput, string>) {
+  private async extractSlice(context: ExtractionContext, slice: ExtractionSlice, exactKeys: WeakMap<EventCardInput, string>, contextHintBudget = 24_000) {
     const validMessageIds = new Set(slice.messages.map((message) => message.id))
     const { idByRef } = extractorMessageHandles(slice)
     const resolveSourceMessageIds = (value: unknown): { resolved: string[]; allValid: boolean } => {
@@ -778,7 +929,7 @@ target.messages is a provenance-preserving derivation view of the target Block: 
 When target.fragment is present, messages are a consecutive source slice, possibly part of one original message. beforeContextOnly and afterContextOnly are adjacent excerpts for resolving references, qualifiers and corrections only, never additional factual evidence or quote sources. Do not infer a completed sentence or tool result from a cut fragment. Preserve corrections, cancellations and uncertainty visible in the source; do not lower admission or merge independent facts to fit the output budget.
 
 Use project scope for repository decisions, user scope for stable preferences/identity, and session scope for temporary task state. temporal.eventType must use exactly one stable value: decision, release, task_completed, plan, change, cancellation, incident, meeting, collaboration, migration, or other. temporal.participants contains canonical entity names. Use ISO-8601 timestamps with the explicit +08:00 offset in temporal fields. Keep happened time separate from mentionedAt; when happened time is unknown omit it and set precision/basis to unknown. Do not return the result as text.`,
-      extractorPayload(context, slice),
+      extractorPayload(context, slice, contextHintBudget),
       (value) => {
         const result = object(value)
         if (result.shouldExtract !== true) return
@@ -1055,8 +1206,8 @@ Use project scope for repository decisions, user scope for stable preferences/id
           retries: Math.max(0, (scope.calls ?? 0) - 1), operationMs: Date.now() - start })
         return result
       } catch (error) {
-        // Local preflight is not a failed model operation.
-        if (error instanceof ExtractionCapacityError && !scope.calls) throw error
+        // Local preflight/pause is not a failed model operation.
+        if ((error instanceof ExtractionCapacityError || error instanceof ExtractionPausedError) && !scope.calls) throw error
         this.diagnostics?.record(scope, { operations: 1, operationsSucceeded: 0, operationsFailed: 1,
           retries: Math.max(0, (scope.calls ?? 0) - 1), operationMs: Date.now() - start }, { error })
         throw error
@@ -1101,8 +1252,8 @@ Use project scope for repository decisions, user scope for stable preferences/id
       if (kind === 'dreamingStep') {
         payload = structuredClone(payload)
         const draft = payload as { recentTools?: unknown[]; olderToolsOmitted?: number }
-        const window = this.contextWindows.get(routeKey)
-        const inputBoundary = window === undefined ? 24_000 : Math.max(1024, Math.floor(window * .65) - estimateTokens(system) - 1024)
+        const effectiveWindow = this.effectiveContextWindow(routeKey)
+        const inputBoundary = Math.max(1_024, Math.floor(effectiveWindow * 0.65) - estimateTokens(system) - 1_024)
         while (draft.recentTools?.length && estimateTokens(JSON.stringify(payload)) > inputBoundary) {
           draft.recentTools.shift(); draft.olderToolsOmitted = (draft.olderToolsOmitted ?? 0) + 1
         }
@@ -1174,11 +1325,11 @@ Use project scope for repository decisions, user scope for stable preferences/id
         }) }] }]
       }
       if (kind === 'extractor') {
-        const window = this.contextWindows.get(routeKey) ?? 32_768
+        const window = this.effectiveContextWindow(routeKey)
         const input = estimateTokens(JSON.stringify({ system: request.system, tools: request.tools, messages: request.messages }))
         const reserve = Math.min(request.maxTokens!, Math.max(256, Math.floor(window / 4)))
         // Reserve the repair instruction on the FIRST attempt as well.
-        if (input + estimateTokens(JSON_RETRY_INSTRUCTION) > Math.min(EXTRACTION_INPUT_TOKENS, window - reserve - 1_024)) {
+        if (input + estimateTokens(JSON_RETRY_INSTRUCTION) > window - reserve - 1_024) {
           throw new ExtractionCapacityError('input')
         }
         request.maxTokens = Math.min(request.maxTokens!, Math.floor(window - input - 1_024))
@@ -1207,26 +1358,42 @@ Use project scope for repository decisions, user scope for stable preferences/id
       }
       try {
         const activeScope = this.diagnosticScopes.getStore()
+        const estimatedInput = estimateTokens(JSON.stringify({
+          system: request.system,
+          tools: request.tools,
+          messages: request.messages,
+        }))
         if (activeScope) {
-          activeScope.estimatedInputTokens = estimateTokens(JSON.stringify({
-            system: request.system,
-            tools: request.tools,
-            messages: request.messages,
-          }))
+          activeScope.estimatedInputTokens = estimatedInput
         }
+        let budget: ExtractionRunBudget | undefined
+        let reservation = 0
         if (kind === 'extractor') {
           this.assertExtractionBudget()
-          const budget = this.extractionBudgets.getStore()
+          budget = this.extractionBudgets.getStore()
           if (budget) {
-            const reservation = estimateTokens(JSON.stringify({ system: request.system, tools: request.tools, messages: request.messages })) + request.maxTokens!
-            if (budget.reservedTokens + reservation > EXTRACTION_MAX_RESERVED_TOKENS) {
-              throw new Error('Event extraction shared token budget exhausted; original Block remains pending')
-            }
+            reservation = estimatedInput + request.maxTokens!
             budget.calls += 1
-            budget.reservedTokens += reservation
+            budget.inFlightReservedTokens += reservation
           }
         }
-        await this.consumeStructuredStream(request, assembler)
+        let streamUsage: StreamConsumptionUsage | undefined
+        try {
+          streamUsage = await this.consumeStructuredStream(request, assembler)
+        } finally {
+          if (budget) {
+            const actual = reconcileCallTokens(
+              streamUsage?.usage,
+              estimatedInput,
+              streamUsage?.streamedOutputTokens ?? 0,
+              request.maxTokens!,
+              Boolean(streamUsage?.finished),
+            )
+            budget.inFlightReservedTokens = Math.max(0, budget.inFlightReservedTokens - reservation)
+            budget.usedTokens += actual
+            budget.sliceTokens += actual
+          }
+        }
       } catch (error) {
         if (!isTerminalModelError(error) && !noAdapterRetried && isNoAdapter(error)) {
           noAdapterRetried = true
@@ -1477,7 +1644,7 @@ Use project scope for repository decisions, user scope for stable preferences/id
   private async consumeStructuredStream(
     request: Parameters<typeof this.ctx.llm.stream>[0],
     assembler: BlockAssembler,
-  ): Promise<void> {
+  ): Promise<StreamConsumptionUsage> {
     const timeoutMs = Math.max(1, Math.min(this.config.structuredTaskTimeoutMs ?? DEFAULT_STRUCTURED_TIMEOUT_MS,
       (this.extractionBudgets.getStore()?.deadline ?? Infinity) - Date.now()))
     const controller = new AbortController()
@@ -1496,6 +1663,10 @@ Use project scope for repository decisions, user scope for stable preferences/id
       }, timeoutMs)
       timer.unref?.()
     })
+    let usage: TokenUsage | undefined
+    let streamedOutput = ''
+    let overflowOutputChars = 0
+    let finished = false
     try {
       await Promise.race([
         (async () => {
@@ -1504,9 +1675,20 @@ Use project scope for repository decisions, user scope for stable preferences/id
             ? observeModelStream(this.diagnostics, scope, timedRequest, () => this.ctx.llm.stream(timedRequest))
             : this.ctx.llm.stream(timedRequest)
           for await (const chunk of stream) {
+            if (chunk.type === 'usage') usage = chunk.usage
+            else if (chunk.type === 'text-delta' || chunk.type === 'reasoning-delta' || chunk.type === 'tool-call-delta') {
+              const delta = chunk.type === 'tool-call-delta' ? chunk.argumentsDelta ?? '' : chunk.text
+              if (delta) {
+                if (streamedOutput.length < 400_000) streamedOutput += delta
+                else overflowOutputChars += delta.length
+              }
+            }
             // Capture the original failure before BlockAssembler normalizes it.
-            if (chunk.type === 'finish' && (chunk.reason.kind === 'error' || chunk.reason.kind === 'aborted')) {
-              throw modelStreamError(chunk.reason.failure)
+            if (chunk.type === 'finish') {
+              finished = true
+              if (chunk.reason.kind === 'error' || chunk.reason.kind === 'aborted') {
+                throw modelStreamError(chunk.reason.failure)
+              }
             }
             assembler.push(chunk)
           }
@@ -1514,6 +1696,8 @@ Use project scope for repository decisions, user scope for stable preferences/id
         timeout,
         aborted,
       ])
+      const streamedOutputTokens = (streamedOutput ? estimateTokens(streamedOutput) : 0) + Math.ceil(overflowOutputChars / 2)
+      return { ...(usage ? { usage } : {}), streamedOutputTokens, finished }
     } finally {
       if (timer) clearTimeout(timer)
       controller.abort()

@@ -1,12 +1,13 @@
 import { BLOCK_DECAY_LAMBDA } from './blocks.js';
 import { normalizeEventMetadata, normalizeEventTemporal, normalizeStandardEventType } from './events.js';
 import { DEFAULT_EVENT_DECAY_LAMBDA } from './weights.js';
-import type { ElementCard, EventCard, ExternalMemoryImportJob, GraphEdge, GraphNode, MemoryBlock, RawMessage, ToolTrace } from './types.js';
+import type { ElementCard, EventCard, ExtractionCheckpoint, ExternalMemoryImportJob, GraphEdge, GraphNode, MemoryBlock, RawMessage, ToolTrace } from './types.js';
 import type { MemoryTopicState } from './topics.js';
 
 export const STRATAGATE_STORAGE_SCHEMA_VERSION = 14;
 export const KNOWLEDGE_GRAPH_PROJECTOR_VERSION = 1;
 export const DERIVATION_MAX_ATTEMPTS = 3;
+export const MAX_EXTRACTION_PAUSE_WAVES = 8;
 export const DERIVATION_LEASE_MS = 5 * 60_000;
 
 /**
@@ -20,7 +21,7 @@ export function isSyntheticSourceThreadId(threadId: string | undefined | null): 
   return !!threadId && SYNTHETIC_SOURCE_THREAD_PREFIXES.some((prefix) => threadId.startsWith(prefix));
 }
 
-export type ExtractionJobStatus = 'running' | 'succeeded' | 'skipped' | 'failed';
+export type ExtractionJobStatus = 'pending' | 'running' | 'succeeded' | 'skipped' | 'failed';
 
 export interface ExtractionJob {
   dismissedAt?: string | undefined;
@@ -31,6 +32,7 @@ export interface ExtractionJob {
   nextRetryAt: string | null;
   updatedAt: string;
   leaseUntil?: string | null;
+  checkpoint?: ExtractionCheckpoint;
 }
 
 export type BlockSummaryJobStatus = 'pending' | 'running' | 'succeeded' | 'skipped' | 'failed';
