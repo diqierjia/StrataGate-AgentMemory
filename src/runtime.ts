@@ -396,7 +396,6 @@ interface SurfaceMaintenance {
   timer?: ReturnType<typeof setTimeout> | undefined
   run?: Promise<void> | undefined
   failures: number
-  checkpointLimit: number
   capacityKey?: string
   blockedAt?: string
   blockedBlocks: Map<string, string>
@@ -1355,13 +1354,10 @@ export class StrataGateRuntime {
         surface.busy = false
         this.scheduleSurfaceMaintenance(surface)
       } else if (event.type === 'request/context') {
-        const limit = surfaceCheckpointLimit(session)
         const capacityKey = surfaceCapacityKey(session)
-        const limitChanged = surface.checkpointLimit !== limit
         const capacityChanged = surface.capacityKey !== undefined && surface.capacityKey !== capacityKey
-        surface.checkpointLimit = limit
         surface.capacityKey = capacityKey
-        if (limitChanged || capacityChanged
+        if (capacityChanged
           || surface.blockedAt !== undefined && surface.blockedAt !== surfaceMaintenanceInput(surface)) {
           this.markSurfaceDirty(session, surface.memory)
         }
@@ -1469,7 +1465,7 @@ export class StrataGateRuntime {
           const seqs = sealedSurfaceSeqs(session, turn.dshTurn, block)
           if (target === 5 && seqs?.length && !hostTurnActive(session) && !hostCompactionActive(session)
             && seqs.at(-1) === session.surface.nodes.at(-1)
-            && surfaceRangeTokens(session, seqs) <= surfaceCheckpointLimit(session)
+            && surfaceRangeTokens(session, seqs) <= surfaceCheckpointLimit()
             && !currentBlockSurfaceMessages(session).has(block.id)) {
             session.append('user/message', createUserMessage({
               content: [{ type: 'text', text: renderBlockTailMarker(block) }], source: dshMessageSource('notice'),
@@ -2348,7 +2344,7 @@ export class StrataGateRuntime {
     if (!this.sessionMemoryEnabled || endTurn === null || hostCompactionActive(session)) return false
     const sourceEventSeqs = sources ?? sealedSurfaceSeqs(session, endTurn, block)
     if (!sourceEventSeqs) return false
-    if (context.level === 5 && surfaceRangeTokens(session, sourceEventSeqs) <= surfaceCheckpointLimit(session)) {
+    if (context.level === 5 && surfaceRangeTokens(session, sourceEventSeqs) <= surfaceCheckpointLimit()) {
       levels.set(block.id, 5)
       return true
     }
@@ -2380,7 +2376,7 @@ export class StrataGateRuntime {
     if (!this.sessionMemoryEnabled || hostCompactionActive(session)) return false
     let current = currentBlockSurfaceMessages(session)
     const blocks = new Map(memory.listBlocks().map((block) => [block.id, block]))
-    const checkpointLimit = surfaceCheckpointLimit(session)
+    const checkpointLimit = surfaceCheckpointLimit()
     let changed = false
     for (const context of contexts) {
       const node = current.get(context.id)
@@ -2813,7 +2809,7 @@ export class StrataGateRuntime {
     if (hostCompactionActive(session)) return
     if (this.surfaceRetryBlocked(session, memory)) return
     const current = currentBlockSurfaceMessages(session)
-    const limit = surfaceCheckpointLimit(session)
+    const limit = surfaceCheckpointLimit()
     const repair = new Set<string>()
     const namespace = this.namespaceFor(session)
     const skippedSummaries = new Set(memory.listSummaryJobs().filter((job) => job.status === 'skipped').map((job) => job.blockId))
@@ -2875,7 +2871,6 @@ export class StrataGateRuntime {
       if (state) state.generation += 1
       state = {
         session, memory, dirty: true, generation: 0, busy: hostTurnActive(session), failures: 0,
-        checkpointLimit: surfaceCheckpointLimit(session),
         blockedBlocks: new Map(),
         blockFailures: new Map(),
       }
@@ -6582,20 +6577,13 @@ function hostCompactionActive(session: Session): boolean {
     && (lastSeed === undefined || lastBoundary.seq > lastSeed)
 }
 
-// BasicCompaction's default recent tail is 16% of the routed context window
-// and its default summary cap is 8,192 tokens. An indivisible Block gets at
-// most a quarter of that tail and half of that summary cap. Use the latter
-// when the host has not logged the routed model capacity yet.
-const SURFACE_MAX_WINDOW_FRACTION = 0.04
-const SURFACE_CHECKPOINT_CEILING_TOKENS = 4_096
+// Automatic sealing and decay cap a single Block surface at a fixed 32k tokens
+// so tool-heavy giant blocks compress instead of bloating every later turn,
+// while ordinary coding blocks keep their raw L5 prefix and L4 checkpoints intact.
+export const SURFACE_CHECKPOINT_CEILING_TOKENS = 32_768
 
-function surfaceCheckpointLimit(session: Session): number {
-  const window = typeof session.requestContext === 'function'
-    ? session.requestContext()?.contextWindow
-    : undefined
-  return typeof window === 'number' && Number.isInteger(window) && window > 0
-    ? Math.max(1, Math.min(SURFACE_CHECKPOINT_CEILING_TOKENS, Math.floor(window * SURFACE_MAX_WINDOW_FRACTION)))
-    : SURFACE_CHECKPOINT_CEILING_TOKENS
+function surfaceCheckpointLimit(): number {
+  return SURFACE_CHECKPOINT_CEILING_TOKENS
 }
 
 function surfaceCheckpointTokens(text: string, snapshot = true): number {
@@ -6703,7 +6691,7 @@ function selectCompressedBlockSurface(
   context: BlockContextEntry,
 ): string | null {
   const before = surfaceRangeTokens(session, sourceSeqs)
-  const checkpointLimit = surfaceCheckpointLimit(session)
+  const checkpointLimit = surfaceCheckpointLimit()
   // Use the same token estimator for the visible replacement. The event JSON
   // wrapper is small, but count it on both sides for a conservative comparison.
   // Initial sealing must not silently skip the pointer's level and jump to a

@@ -367,14 +367,13 @@ describe('surface maintenance outside assembly', () => {
   })
 
   it('repairs checkpoints that exceed the current hard capacity before returning context', async () => {
-    const f = await surfaceFixture(8)
+    const f = await surfaceFixture(1, undefined, undefined, 2500)
     try {
-      f.event('turn/start', 9)
-      vi.spyOn(f.session, 'requestContext').mockReturnValue({ contextWindow: 6_000 } as never)
-      expect(f.level(7)).toBe(5)
+      f.event('turn/start', 2)
+      expect(f.level(0)).toBe(5)
       await f.plugin.buildAutoContext(f.session)
-      expect(f.level(7)).toBeLessThan(5)
-      expect(f.memory.listBlocks()[7]!.surfaceCurrentLevel).toBe(f.level(7))
+      expect(f.level(0)).toBeLessThan(5)
+      expect(f.memory.listBlocks()[0]!.surfaceCurrentLevel).toBe(f.level(0))
     } finally { await f.dispose() }
   })
 })

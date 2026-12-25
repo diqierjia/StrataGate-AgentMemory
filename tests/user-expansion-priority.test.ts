@@ -7,12 +7,12 @@ import { surfaceFixture, surfaceRuntime } from './fixtures/surface-maintenance.j
 afterEach(() => vi.restoreAllMocks())
 
 describe('explicit user Block selections', () => {
-  it.each([4, 5])('keeps a manual L%s larger than 4096 tokens through request and background maintenance', async (level) => {
-    const f = await surfaceFixture(1, undefined, undefined, 420)
+  it.each([4, 5])('keeps a manual L%s larger than 32768 tokens through request and background maintenance', async (level) => {
+    const f = await surfaceFixture(1, undefined, undefined, 2300)
     try {
       await f.run()
       expect(f.level()).toBeLessThan(4)
-      expect(estimateTokens(renderBlock(f.memory.listBlocks()[0]!, level as 4 | 5))).toBeGreaterThan(4096)
+      expect(estimateTokens(renderBlock(f.memory.listBlocks()[0]!, level as 4 | 5))).toBeGreaterThan(32_768)
       f.session.append('request/context', { provider: 'test', model: 'large', contextWindow: 128_000 })
       const result = await f.plugin.adminExpandBlock(f.namespace, f.ids[0]!, level)
       expect(result).toMatchObject({ surfaceLevel: level, surfaceSync: { status: 'applied' } })
@@ -30,7 +30,7 @@ describe('explicit user Block selections', () => {
     } finally { await f.dispose() }
   })
 
-  it('allows a manual selection above 4% of a small window and below its full capacity', async () => {
+  it('allows a manual selection within full capacity of a small window', async () => {
     const f = await surfaceFixture(1)
     try {
       await f.run()
@@ -210,7 +210,7 @@ describe('explicit user Block selections', () => {
   })
 
   it('allows normal decay after more Blocks are sealed without resetting the manual anchor', async () => {
-    const f = await surfaceFixture(1, undefined, undefined, 420)
+    const f = await surfaceFixture(1, undefined, undefined, 2300)
     try {
       await f.run()
       await f.plugin.adminExpandBlock(f.namespace, f.ids[0]!, 4)
