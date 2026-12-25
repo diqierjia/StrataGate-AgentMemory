@@ -34,7 +34,7 @@ const server = createServer((req,res) => {
     requests.push(url.href)
     const namespace = url.searchParams.get('namespace') || 'dsh:workspace:b'
     const threadId = url.searchParams.get('threadId') || (namespace.endsWith(':a') ? 'a1' : 'b2')
-    res.end(JSON.stringify({ namespace, overview: { projectMappingAvailable:true, workspaceProjects:projects, namespaces:projects.map(p=>({namespace:p.namespace})) }, data: { events:[], graph:{nodes:[],edges:[]}, blocks:[], openBlock:null, conversations:[], activeThreadId:threadId, audit:[] } })); return
+    res.end(JSON.stringify({ namespace, overview: { projectMappingAvailable:true, workspaceProjects:projects, namespaces:projects.map(p=>({namespace:p.namespace})) }, data: { events:[], graph:{nodes:[],edges:[]}, blocks:[], openBlock:null, conversations:[{id:'orphan',label:'历史孤立会话'},{id:'__legacy__',label:'旧会话'}], activeThreadId:threadId, audit:[] } })); return
   }
   res.end('{}')
 })
@@ -55,14 +55,20 @@ try {
   await page.getByRole('button',{name:'会话记忆',exact:true}).click()
   try { await page.waitForFunction(()=>document.querySelector('select[aria-label="当前对话"]')?.value==='a2', null, { timeout: 5000 }) } catch(e) { console.log('diagnostic', errors, requests.slice(-8), await page.locator('body').innerText()); throw e }
   let options=await page.locator('select[aria-label="当前对话"] option').evaluateAll(nodes=>nodes.map(n=>n.value))
-  assert.deepEqual(options,['a1','a3','a2'],version+' manual pinned order')
+  assert.deepEqual(options,['a1','a3','a2','__legacy__'],version+' manual pinned order and preserved legacy')
+  assert.deepEqual(await page.locator('select[aria-label="其他历史会话"] option').evaluateAll(nodes=>nodes.map(n=>n.value)),['','orphan'])
+  await page.getByLabel('其他历史会话').selectOption('orphan')
+  await page.waitForFunction(()=>document.querySelector('select[aria-label="其他历史会话"]')?.value==='orphan')
+  await page.getByLabel('当前对话').selectOption('a2')
   await page.evaluate(()=>localStorage.setItem('dsh.workspace.view.v5',JSON.stringify({orderBy:'updated'})))
-  await page.waitForFunction(()=>Array.from(document.querySelectorAll('select[aria-label="当前对话"] option')).map(n=>n.value).join(',')==='a3,a1,a2')
+  await page.waitForFunction(()=>Array.from(document.querySelectorAll('select[aria-label="当前对话"] option')).map(n=>n.value).join(',')==='a3,a1,a2,__legacy__')
   await page.getByLabel('当前工作区').selectOption('dsh:workspace:b')
   await page.waitForFunction(()=>document.querySelector('select[aria-label="当前对话"]')?.value==='b1')
   await page.waitForTimeout(1300)
   assert.equal(await page.getByLabel('当前工作区').inputValue(),'dsh:workspace:b',version+' manual workspace survives polling')
   assert.equal(await page.getByLabel('当前对话').inputValue(),'b1',version+' fallback')
+  await page.setViewportSize({width:480,height:850})
+  assert.equal(await page.locator('.sg-memory').evaluate(node=>node.scrollWidth <= node.clientWidth),true,version+' narrow layout overflow')
   assert.deepEqual(errors,[])
   await page.close()
  }

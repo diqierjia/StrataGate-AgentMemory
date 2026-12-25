@@ -714,6 +714,7 @@ window.__ModuleLoader__.load({
       .sg-pg-end .sg-conversation-jump:disabled{cursor:wait;opacity:.55}
       .sg-pg-tag{display:inline-flex;align-items:center;gap:6px;color:var(--sg-muted);font-size:12px}
       .sg-pg-end{margin-left:auto;display:flex;align-items:center;gap:8px;min-width:0;max-width:100%}
+      .sg-session-conversations{flex-wrap:wrap;justify-content:flex-end}
       .sg-sw{width:10px;height:10px;flex:none;border-radius:2px;background:var(--sg-text)}
       .sg-sw.moss{background:var(--sg-moss)}.sg-sw.sand{background:var(--sg-sand)}.sg-sw.water{background:var(--sg-water)}.sg-sw.ink{background:var(--sg-ink)}
       .sg-sw.lib{background:color-mix(in srgb,var(--sg-moss) 16%,transparent);box-shadow:inset 0 0 0 1.2px var(--sg-moss)}
@@ -5575,7 +5576,7 @@ window.__ModuleLoader__.load({
             : h('div', { className: 'sg-daily-state' }, h('span', { className: 'sg-daily-icon-wrap' }, h(DailyIcon, { name: 'notebook' })), h('h3', null, '还没有笔记'), h('p', null, 'Agent 推进工作时会自动记录。'))))
     }
 
-    function ShortTermPage({ blocks, blockPage, openBlock, conversations, activeThreadId, namespace, onConversationChange, onOpenConversation, refresh, blockTurnSize = 6, usePluginSettings, sessionMemoryEnabled: serverSessionMemoryEnabled }) {
+    function ShortTermPage({ blocks, blockPage, openBlock, conversations, otherConversations = [], activeThreadId, namespace, onConversationChange, onOpenConversation, refresh, blockTurnSize = 6, usePluginSettings, sessionMemoryEnabled: serverSessionMemoryEnabled }) {
       const pluginSettings = usePluginSettings ? usePluginSettings((state) => state) : null
       const liveSessionMemoryEnabled = pluginSettings?.value?.sessionMemoryEnabled
       const sessionMemoryEnabled = liveSessionMemoryEnabled !== undefined ? liveSessionMemoryEnabled !== false : serverSessionMemoryEnabled !== false
@@ -5702,8 +5703,9 @@ window.__ModuleLoader__.load({
         h('div', { className: 'sg-pg-head' },
           h('div', { className: 'sg-pg-title' }, h('i', { className: 'sg-sw water', 'aria-hidden': 'true' }), h('h2', null, '会话记忆')),
           !sessionMemoryEnabled ? h('span', { className: 'sg-pg-tag' }, '已关闭 · 由宿主原生管理上下文') : null,
-          conversations.length ? h('span', { className: 'sg-pg-end' },
-            h('label', { className: 'sg-conversation' }, h('span', null, '当前对话'), h('select', { value: activeThreadId || '', onChange: (event) => onConversationChange(event.target.value), 'aria-label': '当前对话' }, conversations.map((conversation) => h('option', { key: conversation.id, value: conversation.id }, conversation.label)))),
+          conversations.length || otherConversations.length ? h('span', { className: 'sg-pg-end sg-session-conversations' },
+            h('label', { className: 'sg-conversation' }, h('span', null, '当前对话'), h('select', { value: conversations.some(item => item.id === activeThreadId) ? activeThreadId : '', onChange: (event) => { if (event.target.value) onConversationChange(event.target.value) }, 'aria-label': '当前对话' }, [!conversations.some(item => item.id === activeThreadId) ? h('option', { key: '', value: '' }, '选择对话') : null, ...conversations.map((conversation) => h('option', { key: conversation.id, value: conversation.id }, conversation.label))])),
+            otherConversations.length ? h('label', { className: 'sg-conversation' }, h('span', null, '其他历史'), h('select', { value: otherConversations.some(item => item.id === activeThreadId) ? activeThreadId : '', onChange: (event) => { if (event.target.value) onConversationChange(event.target.value) }, 'aria-label': '其他历史会话' }, [h('option', { key: '', value: '' }, '选择历史会话'), ...otherConversations.map((conversation) => h('option', { key: conversation.id, value: conversation.id }, conversation.label))])) : null,
             activeThreadId && openTargetConversation ? h('button', { type: 'button', className: 'sg-conversation-jump', onClick: () => openTargetConversation(activeThreadId), title: '直接跳转到当前选中的对话' }, '前往对话 →') : null) : null),
         !sessionMemoryEnabled ? h('div', { className: 'sg-daily-off', 'data-testid': 'stratagate-session-memory-off' }, h(DailyIcon, { name: 'pause' }), '会话记忆已关闭，不再压缩新对话，历史上下文交由宿主原生管理。下方保留已有记录。') : null,
         !sessionMemoryEnabled && visible.length === 0
@@ -8809,6 +8811,7 @@ window.__ModuleLoader__.load({
       const orderedHostIds = hostWorkspace ? hostSessionOrder(hostWorkspace, sessionById, pinnedSessionIds, archivedSessionIds, hostView, currentChatId) : hostSessionIds
       const memoryConversations = new Map(data.conversations.map((conversation) => [conversation.id, conversation]))
       const conversations = []
+      const otherConversations = []
       const seenConversations = new Set()
       for (const id of orderedHostIds) {
         const session = sessionById[id]
@@ -8819,7 +8822,10 @@ window.__ModuleLoader__.load({
       }
       for (const memory of data.conversations) {
         if (seenConversations.has(memory.id) || hostSessionIds.includes(memory.id)) continue
-        conversations.push(memory)
+        // Keep memories that have no Host row reachable separately, without
+        // mixing them into the Host-ordered conversation selector.
+        if (hostWorkspace && memory.id !== '__legacy__') otherConversations.push(memory)
+        else conversations.push(memory)
       }
       conversations.sort((left, right) => left.id === '__legacy__' ? 1 : right.id === '__legacy__' ? -1 : 0)
       React.useEffect(() => {
@@ -8970,7 +8976,7 @@ window.__ModuleLoader__.load({
       else if (view.name === 'display') content = h(DisplayPage, { onBack: moreBack, usePluginSettings, setStrataGateStatus, setShortTermStatus, setRetrievalStatus, setSidebarEntry })
       else if (view.name === 'support') content = h(SupportPage, { key: namespace, namespace, overview, selected, data, recentError, onBack: moreBack })
       else content = h(React.Fragment, null,
-        loading ? h(Loading) : section === 'short' ? h(ShortTermPage, { key: namespace + ':' + (conversationId || data.activeThreadId || ''), blockTurnSize: selected?.blockTurnSize || 6, blocks: data.blocks, blockPage: data.pagination?.blocks, openBlock: data.openBlock, conversations, activeThreadId: conversationId || data.activeThreadId || '', namespace, onConversationChange: selectConversation, onOpenConversation: onOpenConversation || (onOpenDreamingSession ? (sessionId) => onOpenDreamingSession(sessionId, false) : null), refresh, usePluginSettings, sessionMemoryEnabled: overview.sessionMemoryEnabled })
+        loading ? h(Loading) : section === 'short' ? h(ShortTermPage, { key: namespace + ':' + (conversationId || data.activeThreadId || ''), blockTurnSize: selected?.blockTurnSize || 6, blocks: data.blocks, blockPage: data.pagination?.blocks, openBlock: data.openBlock, conversations, otherConversations, activeThreadId: conversationId || data.activeThreadId || '', namespace, onConversationChange: selectConversation, onOpenConversation: onOpenConversation || (onOpenDreamingSession ? (sessionId) => onOpenDreamingSession(sessionId, false) : null), refresh, usePluginSettings, sessionMemoryEnabled: overview.sessionMemoryEnabled })
           : section === 'long' ? null
             : h(MoreHome, { setView, selected, workspaceTitles, overview, graphSettings: overview.graphSettings, refresh, namespace, dataDirectory: overview.dataDirectory, updateSettings, savingSettings, usePluginSettings, setSessionMemoryEnabled, setStrataGateStatus, setShortTermStatus, setRetrievalStatus, setSidebarEntry, setDailyEnabled, setDailyScope, setDailyTimeZone, setDailyInjectionDays, setDefaultSearchScope }))
 
