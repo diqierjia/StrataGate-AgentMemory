@@ -71,15 +71,15 @@ async function rawFixture(options: { leading?: 'system' | 'developer'; middle?: 
 }
 
 describe('safe native context replacement', () => {
-  it.each([1400, 3000])('counts the %i-character recall once and preserves its provenance', async length => {
+  it.each([20_000, 32_000])('counts the %i-character recall once and preserves its provenance', async length => {
     const fixture = await rawFixture({ recall: '事'.repeat(length) })
     try {
       const original = structuredClone(fixture.session.deriveMessages())
-      expect(original.reduce((total, message) => total + estimateTokens(JSON.stringify(message)), 0)).toBeGreaterThan(4096)
+      expect(original.reduce((total, message) => total + estimateTokens(JSON.stringify(message)), 0)).toBeGreaterThan(32_768)
       fixture.mark()
       await fixture.run()
       expect(fixture.errors).toEqual([])
-      if (length === 1400) {
+      if (length === 20_000) {
         expect(fixture.session.deriveMessages()).toEqual(original)
         expect(fixture.memory.listBlocks()[0]!.surfaceCurrentLevel).toBe(5)
       } else {
@@ -439,8 +439,8 @@ describe('safe native context replacement', () => {
       expect(f.flush).toHaveBeenCalledTimes(1)
       expect(f.internals.surfaceMaintenance.get(String(f.session.id))?.blockedAt).toBeDefined()
 
-      // 128K and 200K both cap the checkpoint limit at 4096, so the raw
-      // context window must be part of the retry fingerprint.
+      // Both 128K and 200K share the fixed 32,768-token checkpoint ceiling, so
+      // the raw context window must still be part of the retry fingerprint.
       const changed = f.session.append('request/context', { provider: 'test', model: 'large', contextWindow: 200_000 })
       f.plugin.acceptEvent(f.session, changed)
       f.flush.mockResolvedValue(undefined)

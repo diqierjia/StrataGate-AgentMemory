@@ -853,7 +853,7 @@ describe('Issue #81 surface ownership and size', () => {
       expect(visible).toContain(`Block: ${blockId!}`)
       expect(visible).not.toContain('Level: L5')
       expect(visible).not.toContain('FULL HISTORICAL TOOL RESULT')
-      expect(estimateTokens(visible)).toBeLessThanOrEqual(4_096)
+      expect(estimateTokens(visible)).toBeLessThanOrEqual(32_768)
       expect(flushes).toBeGreaterThan(0)
       const reopened = await StrataGate.open({ database, namespace: 'dsh:session:issue81-legacy' })
       try {
@@ -895,12 +895,87 @@ describe('Issue #81 surface ownership and size', () => {
         source: { kind: 'plugin', plugin: 'stratagate-memory' } as any,
       })))
       expect(l5).toBeLessThan(before * 0.9)
-      expect(l5).toBeGreaterThan(4_000)
+      expect(l5).toBeGreaterThan(32_768)
       expect(await replace(plugin, memory, session, block, context)).toBe(true)
       const after = JSON.stringify(session.deriveMessages())
       expect(after).not.toContain('Level: L5')
-      expect(estimateTokens(after)).toBeLessThanOrEqual(4_000)
+      expect(estimateTokens(after)).toBeLessThanOrEqual(32_768)
       expect(block.l5Raw[0]?.content).toContain('SOURCE CONTENT')
+    } finally {
+      await plugin.close()
+      await memory.close()
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+
+  it('keeps newly sealed native L5 blocks up to fixed 32,768 tokens regardless of contextWindow', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'stratagate-issue81-32k-keep-'))
+    const database = join(directory, 'memory.db')
+    const session = Session.create('issue81-32k-keep' as never)
+    session.append('request/context', { provider: 'test', model: 'test', contextWindow: 64_000 })
+    const user = 'Ordinary coding context and discussion details. '.repeat(800)
+    const assistant = 'Implementation walkthrough and concrete explanation. '.repeat(800)
+    appendTurn(session, user, assistant)
+    const before = structuredClone(session.deriveMessages())
+    const beforeTokens = estimateTokens(JSON.stringify(before))
+    expect(beforeTokens).toBeGreaterThan(10_000)
+    expect(beforeTokens).toBeLessThanOrEqual(32_768)
+    const memory = await StrataGate.open({
+      database, namespace: 'dsh:session:issue81-32k-keep', blockTurnSize: 1,
+      summarizer: models.summarizer, extractor: models.extractor,
+    })
+    const plugin = runtime(database)
+    try {
+      await memory.appendTurn({
+        user, assistant, threadId: String(session.id), createdAt: turnEndAt(session),
+      })
+      const block = memory.listBlocks()[0]!
+      const context = memory.getBlockContext(String(session.id))[0]!
+      expect(context.level).toBe(5)
+      expect(await replace(plugin, memory, session, block, context)).toBe(true)
+      expect(session.deriveMessages()).toEqual(before)
+      expect(memory.listBlocks()[0]?.surfaceCurrentLevel).toBe(5)
+    } finally {
+      await plugin.close()
+      await memory.close()
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+
+  it('compresses a >32,768-token tool-heavy block to L4 without dropping straight to L2', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'stratagate-issue81-32k-l4-'))
+    const database = join(directory, 'memory.db')
+    const session = Session.create('issue81-32k-l4' as never)
+    session.append('request/context', { provider: 'test', model: 'test', contextWindow: 128_000 })
+    const user = 'Inspect the repository history and trace the bug. '.repeat(450)
+    const assistant = 'Root cause findings and detailed code plan. '.repeat(450)
+    const hugeToolResult = 'TOOL OUTPUT LINE WITH TRACE DETAILS\n'.repeat(4_500)
+    appendTurn(session, user, assistant, hugeToolResult)
+    const beforeTokens = estimateTokens(JSON.stringify(session.deriveMessages()))
+    expect(beforeTokens).toBeGreaterThan(32_768)
+    const memory = await StrataGate.open({
+      database, namespace: 'dsh:session:issue81-32k-l4', blockTurnSize: 1,
+      summarizer: models.summarizer, extractor: models.extractor,
+    })
+    const plugin = runtime(database)
+    try {
+      await memory.appendTurn({
+        user, assistant, threadId: String(session.id), createdAt: turnEndAt(session),
+        assistantToolCalls: [{ name: 'inspect', arguments: { path: 'src/runtime.ts' }, result: hugeToolResult }],
+      })
+      const block = memory.listBlocks()[0]!
+      const context = memory.getBlockContext(String(session.id))[0]!
+      expect(context.level).toBe(5)
+      expect(estimateTokens(renderBlock(block, 4))).toBeGreaterThan(4_096)
+      expect(estimateTokens(renderBlock(block, 4))).toBeLessThanOrEqual(32_768)
+      expect(await replace(plugin, memory, session, block, context)).toBe(true)
+      const after = JSON.stringify(session.deriveMessages())
+      expect(after).toContain('Level: L4')
+      expect(after).not.toContain('Level: L2')
+      expect(after).not.toContain(hugeToolResult)
+      expect(estimateTokens(after)).toBeLessThanOrEqual(32_768)
+      expect(memory.listBlocks()[0]?.surfaceCurrentLevel).toBe(4)
+      expect(block.l5Raw[1]?.toolCalls?.[0]?.result).toBe(hugeToolResult)
     } finally {
       await plugin.close()
       await memory.close()
