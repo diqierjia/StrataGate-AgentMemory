@@ -119,6 +119,8 @@ describe('StrataGate Web client contract', () => {
     const view = { orderBy: 'manual', sessionOrderByAccount: { w: ['c', 'd', 'a', 'b', 'archived'] } }
     expect(Array.from(hostSessionOrder(workspace, summaries, ['a', 'd'], ['archived'], view, ''))).toEqual(['d', 'a', 'c', 'b'])
     expect(Array.from(hostSessionOrder(workspace, summaries, ['a', 'd'], ['archived'], view, 'blank'))).toEqual(['blank', 'd', 'a', 'c', 'b'])
+    const flat = { groupBy: 'flat', orderBy: 'manual', sessionOrderByAccount: { __flat_session_order__: ['b', 'a', 'c', 'd'] } }
+    expect(Array.from(hostSessionOrder(workspace, summaries, ['a', 'd'], ['archived'], flat, ''))).toEqual(['a', 'd', 'b', 'c'])
     expect(Array.from(hostSessionOrder(workspace, summaries, ['a', 'd'], ['archived'], { ...view, archivedFilter: 'only' }, ''))).toEqual(['archived'])
   })
 

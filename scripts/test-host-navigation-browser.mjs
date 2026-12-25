@@ -60,6 +60,8 @@ try {
   await page.getByLabel('其他历史会话').selectOption('orphan')
   await page.waitForFunction(()=>document.querySelector('select[aria-label="其他历史会话"]')?.value==='orphan')
   await page.getByLabel('当前对话').selectOption('a2')
+  await page.evaluate(()=>localStorage.setItem('dsh.workspace.view.v5',JSON.stringify({groupBy:'flat',orderBy:'manual',sessionOrderByAccount:{__flat_session_order__:['a2','a3','a1','b1','b2']}})))
+  await page.waitForFunction(()=>Array.from(document.querySelectorAll('select[aria-label="当前对话"] option')).map(n=>n.value).join(',')==='a3,a1,a2,__legacy__')
   await page.evaluate(()=>localStorage.setItem('dsh.workspace.view.v5',JSON.stringify({orderBy:'updated'})))
   await page.waitForFunction(()=>Array.from(document.querySelectorAll('select[aria-label="当前对话"] option')).map(n=>n.value).join(',')==='a3,a1,a2,__legacy__')
   await page.getByLabel('当前工作区').selectOption('dsh:workspace:b')

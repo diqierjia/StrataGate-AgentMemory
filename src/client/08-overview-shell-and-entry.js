@@ -128,7 +128,8 @@
         (Number(summaries[b].updatedAt) || 0) - (Number(summaries[a].updatedAt) || 0) || (a < b ? -1 : a > b ? 1 : 0))
       let order
       if (view?.orderBy === 'manual') {
-        const saved = Array.isArray(view?.sessionOrderByAccount?.[workspace.workspaceId]) ? view.sessionOrderByAccount[workspace.workspaceId] : []
+        const account = view.groupBy === 'flat' ? '__flat_session_order__' : workspace.workspaceId
+        const saved = Array.isArray(view?.sessionOrderByAccount?.[account]) ? view.sessionOrderByAccount[account] : []
         const member = new Set(ids), seen = new Set(), old = []
         for (const id of saved) if (member.has(id) && !seen.has(id)) { seen.add(id); old.push(id) }
         const newPins = (pins || []).filter(id => member.has(id) && !seen.has(id) && !archived.has(id) && summaries[id])
