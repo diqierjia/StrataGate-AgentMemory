@@ -599,4 +599,287 @@ describe('safe native context replacement', () => {
       }
     } finally { await f.dispose() }
   })
+
+  it('excludes huge agent-instructions, skill-catalog, developer, and StrataGate instruction envelopes from Block L5 budget', async () => {
+    const errors: unknown[] = []
+    const flush = vi.fn(async (_session: Session) => {})
+    const plugin = surfaceRuntime(':memory:', flush, error => errors.push(error))
+    const memory = StrataGate.inMemory({
+      blockTurnSize: 1,
+      summarizer: async () => ({ l0Title: 'Short chat', l0Tags: [], l1Summary: 'Short summary', l2Keypoints: [], shouldExtract: false }),
+    })
+    const session = Session.create('host-budget-exclusion' as never)
+    try {
+      session.append('system/message', { turn: 1, step: 1, message: createSystemMessage('System prompt. '.repeat(300)) }, { surfaceOp: 'append' })
+      const header = session.append('request/header', {
+        reason: 'initial',
+        header: { config: { provider: 'test', model: 'test' }, tools: [{ name: 'inspect', description: 'Inspect', parameters: { type: 'object', properties: {} } }] },
+      })
+      session.append('turn/start', { turn: 1 })
+      session.append('developer/message', {
+        turn: 1, step: 1, headerSeq: header.seq,
+        message: createDeveloperMessage({ source: { kind: 'tool-registry' }, content: [{ type: 'tool-addition', toolName: 'inspect' }] }),
+      }, { surfaceOp: 'append' })
+      session.append('user/message', createUserMessage({ content: [{ type: 'text', text: 'Hi, quick question about the build.' }], source: { kind: 'user' } }), { surfaceOp: 'append' })
+      const instructions = session.append('user/message', createUserMessage({
+        content: [{ type: 'text', text: 'Global and project agent instructions. '.repeat(1200) }],
+        source: { kind: 'agent-instructions', form: 'instructions', baseline: true, changes: [] } as never,
+      }), { surfaceOp: 'append' })
+      const skills = session.append('user/message', createUserMessage({
+        content: [{ type: 'text', text: 'Available skills catalog entries. '.repeat(1200) }],
+        source: { kind: 'skill-catalog', form: 'catalog', entries: [] } as never,
+      }), { surfaceOp: 'append' })
+      const sgInstructions = session.append('user/message', createUserMessage({
+        content: [{ type: 'text', text: 'StrataGate citation instructions. '.repeat(400) }],
+        source: dshMessageSource('instructions'),
+      }), { surfaceOp: 'append' })
+      session.append('assistant/message', {
+        turn: 1, step: 1, stream: [],
+        message: createAssistantMessage({ content: [{ type: 'text', text: 'Sure, the build passes.' }], source: { provider: 'test', model: 'test' } }),
+      }, { surfaceOp: 'append' })
+      const end = session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+      await memory.appendTurn({
+        user: 'Hi, quick question about the build.',
+        assistant: 'Sure, the build passes.',
+        threadId: String(session.id),
+        createdAt: new Date(end.time).toISOString(),
+        userMessageId: `dsh:${String(session.id)}:turn:1:user`,
+      })
+      const namespace = plugin.namespaceFor(session)
+      const internals = plugin as unknown as SurfaceInternals
+      internals.spaces.set(namespace, Promise.resolve(memory))
+      internals.knownSessions.set(String(session.id), new WeakRef(session))
+
+      // Confirm raw surface volume far exceeds the 4096 single-block ceiling.
+      const totalSurfaceTokens = session.deriveMessages().reduce((sum, message) => sum + estimateTokens(JSON.stringify(message)), 0)
+      expect(totalSurfaceTokens).toBeGreaterThan(10_000)
+
+      internals.markSurfaceDirty(session, memory)
+      await internals.runSurfaceMaintenance(session)
+      await plugin.buildAutoContext(session)
+
+      expect(errors).toEqual([])
+      expect(memory.listBlocks()[0]!.surfaceCurrentLevel).toBe(5)
+      expect(session.surface.nodes).toContain(instructions.seq)
+      expect(session.surface.nodes).toContain(skills.seq)
+      expect(session.surface.nodes).toContain(sgInstructions.seq)
+    } finally { await plugin.close() }
+  })
+
+  it('preserves leading and trailing agent-instructions, skill-catalog, and StrataGate instructions outside the replaced range', async () => {
+    const errors: unknown[] = []
+    const flush = vi.fn(async (_session: Session) => {})
+    const plugin = surfaceRuntime(':memory:', flush, error => errors.push(error))
+    const memory = StrataGate.inMemory({
+      blockTurnSize: 1,
+      summarizer: async () => ({ l0Title: 'Edge preservation', l0Tags: [], l1Summary: 'Short summary', l2Keypoints: [], shouldExtract: false }),
+    })
+    const session = Session.create('host-edge-preservation' as never)
+    try {
+      const sys = session.append('system/message', { turn: 1, step: 1, message: createSystemMessage('System prompt') }, { surfaceOp: 'append' })
+      session.append('turn/start', { turn: 1 })
+      const leadInstructions = session.append('user/message', createUserMessage({
+        content: [{ type: 'text', text: 'Leading agent instructions' }],
+        source: { kind: 'agent-instructions', form: 'instructions', baseline: true, changes: [] } as never,
+      }), { surfaceOp: 'append' })
+      const leadSkills = session.append('user/message', createUserMessage({
+        content: [{ type: 'text', text: 'Leading skill catalog' }],
+        source: { kind: 'skill-catalog', form: 'catalog', entries: [] } as never,
+      }), { surfaceOp: 'append' })
+      const user = 'Historical request details. '.repeat(80)
+      const assistant = 'Historical assistant answer. '.repeat(80)
+      session.append('user/message', createUserMessage({ content: [{ type: 'text', text: user }], source: { kind: 'user' } }), { surfaceOp: 'append' })
+      session.append('assistant/message', {
+        turn: 1, step: 1, stream: [],
+        message: createAssistantMessage({ content: [{ type: 'text', text: assistant }], source: { provider: 'test', model: 'test' } }),
+      }, { surfaceOp: 'append' })
+      const trailSkills = session.append('user/message', createUserMessage({
+        content: [{ type: 'text', text: 'Trailing skill catalog' }],
+        source: { kind: 'skill-catalog', form: 'catalog', entries: [] } as never,
+      }), { surfaceOp: 'append' })
+      const trailSgInstructions = session.append('user/message', createUserMessage({
+        content: [{ type: 'text', text: 'Trailing StrataGate instructions' }],
+        source: dshMessageSource('instructions'),
+      }), { surfaceOp: 'append' })
+      const end = session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+      await memory.appendTurn({
+        user, assistant, threadId: String(session.id), createdAt: new Date(end.time).toISOString(),
+        userMessageId: `dsh:${String(session.id)}:turn:1:user`,
+      })
+      const namespace = plugin.namespaceFor(session)
+      const internals = plugin as unknown as SurfaceInternals
+      internals.spaces.set(namespace, Promise.resolve(memory))
+      internals.knownSessions.set(String(session.id), new WeakRef(session))
+      const block = memory.listBlocks()[0]!
+
+      expect(await plugin.adminExpandBlock(namespace, block.id, 3)).toMatchObject({ level: 3, surfaceLevel: 3, surfaceSync: { status: 'applied' } })
+      expect(session.surface.nodes).toContain(sys.seq)
+      expect(session.surface.nodes).toContain(leadInstructions.seq)
+      expect(session.surface.nodes).toContain(leadSkills.seq)
+      expect(session.surface.nodes).toContain(trailSkills.seq)
+      expect(session.surface.nodes).toContain(trailSgInstructions.seq)
+
+      expect(await plugin.adminExpandBlock(namespace, block.id, 0)).toMatchObject({ level: 0, surfaceLevel: 0, surfaceSync: { status: 'applied' } })
+      expect(session.surface.nodes).toContain(leadInstructions.seq)
+      expect(session.surface.nodes).toContain(leadSkills.seq)
+      expect(session.surface.nodes).toContain(trailSkills.seq)
+      expect(session.surface.nodes).toContain(trailSgInstructions.seq)
+      expect(errors).toEqual([])
+    } finally { await plugin.close() }
+  })
+
+  it('keeps conversation-only compression comparison and checkpoint source tokens accurate when sandwiched instructions exist', async () => {
+    const errors: unknown[] = []
+    const flush = vi.fn(async (_session: Session) => {})
+    const plugin = surfaceRuntime(':memory:', flush, error => errors.push(error))
+    const memory = StrataGate.inMemory({
+      blockTurnSize: 1,
+      summarizer: async () => ({ l0Title: 'Tiny', l0Tags: [], l1Summary: 'A verbose summary that is longer than a tiny greeting exchange.', l2Keypoints: ['- point one', '- point two'], shouldExtract: false }),
+    })
+    const session = Session.create('host-compression-benefit' as never)
+    try {
+      session.append('system/message', { turn: 1, step: 1, message: createSystemMessage('System prompt') }, { surfaceOp: 'append' })
+      // Block 1: tiny 2-sentence conversation with huge sandwiched host instructions & StrataGate instructions.
+      session.append('turn/start', { turn: 1 })
+      session.append('user/message', createUserMessage({ content: [{ type: 'text', text: 'Ping?' }], source: { kind: 'user' } }), { surfaceOp: 'append' })
+      const instrSeq = session.append('user/message', createUserMessage({
+        content: [{ type: 'text', text: 'Massive project instructions. '.repeat(1200) }],
+        source: { kind: 'agent-instructions', form: 'instructions', baseline: true, changes: [] } as never,
+      }), { surfaceOp: 'append' }).seq
+      session.append('user/message', createUserMessage({
+        content: [{ type: 'text', text: 'Massive skill catalog. '.repeat(1200) }],
+        source: { kind: 'skill-catalog', form: 'catalog', entries: [] } as never,
+      }), { surfaceOp: 'append' })
+      session.append('user/message', createUserMessage({
+        content: [{ type: 'text', text: 'StrataGate guidance. '.repeat(200) }],
+        source: dshMessageSource('instructions'),
+      }), { surfaceOp: 'append' })
+      session.append('assistant/message', {
+        turn: 1, step: 1, stream: [],
+        message: createAssistantMessage({ content: [{ type: 'text', text: 'Pong.' }], source: { provider: 'test', model: 'test' } }),
+      }, { surfaceOp: 'append' })
+      const end1 = session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+      await memory.appendTurn({
+        user: 'Ping?', assistant: 'Pong.', threadId: String(session.id), createdAt: new Date(end1.time).toISOString(),
+        userMessageId: `dsh:${String(session.id)}:turn:1:user`,
+      })
+
+      // Block 2: medium conversation (~1000 tokens) with sandwiched instructions + StrataGate instructions + tail marker,
+      // which DOES benefit from compressing once decayed.
+      session.append('turn/start', { turn: 2 })
+      const medUser = 'Medium historical user turn discussing implementation details. '.repeat(60)
+      const medAssistant = 'Medium historical assistant answer with structured reasoning. '.repeat(60)
+      session.append('user/message', createUserMessage({ content: [{ type: 'text', text: medUser }], source: { kind: 'user' } }), { surfaceOp: 'append' })
+      session.append('user/message', createUserMessage({
+        content: [{ type: 'text', text: 'Sandwiched project instructions. '.repeat(1000) }],
+        source: { kind: 'agent-instructions', form: 'instructions', baseline: true, changes: [] } as never,
+      }), { surfaceOp: 'append' })
+      session.append('user/message', createUserMessage({
+        content: [{ type: 'text', text: 'Sandwiched StrataGate instructions.' }],
+        source: dshMessageSource('instructions'),
+      }), { surfaceOp: 'append' })
+      session.append('assistant/message', {
+        turn: 2, step: 1, stream: [],
+        message: createAssistantMessage({ content: [{ type: 'text', text: medAssistant }], source: { provider: 'test', model: 'test' } }),
+      }, { surfaceOp: 'append' })
+      const end2 = session.append('turn/end', { turn: 2, reason: { kind: 'completed' } })
+      await memory.appendTurn({
+        user: medUser, assistant: medAssistant, threadId: String(session.id), createdAt: new Date(end2.time).toISOString(),
+        userMessageId: `dsh:${String(session.id)}:turn:2:user`,
+      })
+      const block2 = memory.listBlocks()[1]!
+      session.append('user/message', createUserMessage({
+        content: [{ type: 'text', text: `[StrataGate historical conversation block]\nThe preceding turns ${block2.startTurn}-${block2.endTurn} are sealed as a historical conversation block.\nBlock: ${block2.id} | Turns: ${block2.startTurn}-${block2.endTurn}\nLevel: L5` }],
+        source: dshMessageSource('notice'),
+      }), { surfaceOp: 'append' })
+
+      // Add later blocks so Block 1 & Block 2 naturally decay toward L0/L1.
+      for (const turn of [3, 4, 5, 6, 7, 8, 9]) {
+        await new Promise((resolve) => setTimeout(resolve, 2))
+        session.append('turn/start', { turn })
+        const u = `Later turn ${turn} user.`
+        const a = `Later turn ${turn} assistant.`
+        session.append('user/message', createUserMessage({ content: [{ type: 'text', text: u }], source: { kind: 'user' } }), { surfaceOp: 'append' })
+        session.append('assistant/message', {
+          turn, step: 1, stream: [],
+          message: createAssistantMessage({ content: [{ type: 'text', text: a }], source: { provider: 'test', model: 'test' } }),
+        }, { surfaceOp: 'append' })
+        const end = session.append('turn/end', { turn, reason: { kind: 'completed' } })
+        await memory.appendTurn({
+          user: u, assistant: a, threadId: String(session.id), createdAt: new Date(end.time).toISOString(),
+          userMessageId: `dsh:${String(session.id)}:turn:${turn}:user`,
+        })
+      }
+
+      const namespace = plugin.namespaceFor(session)
+      const internals = plugin as unknown as SurfaceInternals
+      internals.spaces.set(namespace, Promise.resolve(memory))
+      internals.knownSessions.set(String(session.id), new WeakRef(session))
+
+      internals.markSurfaceDirty(session, memory)
+      await internals.runSurfaceMaintenance(session)
+      expect(errors).toEqual([])
+
+      const blocks = memory.listBlocks()
+      // Block 1's pure conversation ("Ping?" / "Pong.") is smaller than a checkpoint wrapper,
+      // so excluding host instructions prevents bloating it into a larger checkpoint.
+      expect(blocks[0]!.surfaceCurrentLevel).toBe(5)
+      expect(session.surface.nodes).toContain(instrSeq)
+
+      // Block 2's pure conversation (~1000 tokens) genuinely compresses, and subsequent decay
+      // continues cleanly even though StrataGate form='instructions' and tail-marker were shadowed.
+      expect(blocks[1]!.surfaceCurrentLevel).toBeLessThan(5)
+      const beforeFurtherDecay = blocks[1]!.surfaceCurrentLevel!
+      for (const turn of [10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]) {
+        await new Promise((resolve) => setTimeout(resolve, 2))
+        session.append('turn/start', { turn })
+        const u = `Extra turn ${turn} user.`
+        const a = `Extra turn ${turn} assistant.`
+        session.append('user/message', createUserMessage({ content: [{ type: 'text', text: u }], source: { kind: 'user' } }), { surfaceOp: 'append' })
+        session.append('assistant/message', {
+          turn, step: 1, stream: [],
+          message: createAssistantMessage({ content: [{ type: 'text', text: a }], source: { provider: 'test', model: 'test' } }),
+        }, { surfaceOp: 'append' })
+        const end = session.append('turn/end', { turn, reason: { kind: 'completed' } })
+        await memory.appendTurn({
+          user: u, assistant: a, threadId: String(session.id), createdAt: new Date(end.time).toISOString(),
+          userMessageId: `dsh:${String(session.id)}:turn:${turn}:user`,
+        })
+      }
+      internals.markSurfaceDirty(session, memory)
+      await internals.runSurfaceMaintenance(session)
+      expect(memory.listBlocks()[1]!.surfaceCurrentLevel).toBeLessThanOrEqual(beforeFurtherDecay)
+      expect(memory.listBlocks()[1]!.surfaceCurrentLevel).toBe(0)
+    } finally { await plugin.close() }
+  })
+
+  it('still compresses oversized conversation and tool results while counting host instructions toward full context capacity', async () => {
+    const oversizedTools = await rawFixture({ toolResult: 'Oversized tool result payload. '.repeat(900) })
+    try {
+      oversizedTools.mark()
+      await oversizedTools.run()
+      expect(oversizedTools.errors).toEqual([])
+      expect(oversizedTools.memory.listBlocks()[0]!.surfaceCurrentLevel).toBeLessThan(5)
+    } finally { await oversizedTools.dispose() }
+
+    const f = await rawFixture({ turns: 1 })
+    try {
+      f.session.append('turn/start', { turn: 2 })
+      const hugeInstructions = 'Persistent global/project instructions. '.repeat(1200)
+      f.session.append('user/message', createUserMessage({
+        content: [{ type: 'text', text: hugeInstructions }],
+        source: { kind: 'agent-instructions', form: 'instructions', baseline: true, changes: [] } as never,
+      }), { surfaceOp: 'append' })
+      f.session.append('turn/end', { turn: 2, reason: { kind: 'completed' } })
+
+      // First shrink Block 1 to L0.
+      expect(await f.plugin.adminExpandBlock(f.namespace, f.block.id, 0)).toMatchObject({ surfaceSync: { status: 'applied' } })
+      // Set contextWindow larger than L5 alone, but smaller than L5 + persistent agent-instructions.
+      const l5Tokens = estimateTokens(JSON.stringify(createUserMessage({
+        content: [{ type: 'text', text: renderBlock(f.block, 5) }], source: dshMessageSource('snapshot'),
+      })))
+      f.session.append('request/context', { provider: 'test', model: 'test', contextWindow: l5Tokens + 500 })
+      await expect(f.plugin.adminExpandBlock(f.namespace, f.block.id, 5)).rejects.toThrow('预计放不下')
+    } finally { await f.dispose() }
+  })
 })
