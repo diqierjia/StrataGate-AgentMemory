@@ -116,14 +116,79 @@
           h('div', { className: 'sg-heat-scale' }, h('span', null, heatmap.length > 14 ? '4 周前' : '2 周前'), h('span', null, '今天'))))
     }
 
+    function readHostStorage(key) {
+      try { return JSON.parse(window.localStorage.getItem(key) || 'null') } catch { return null }
+    }
+
+    function sessionUpdatedTime(item) {
+      if (!item) return 0
+      const raw = item.updatedAt
+      if (typeof raw === 'number') return Number.isFinite(raw) ? raw : 0
+      if (typeof raw === 'string' && raw.trim()) {
+        const numeric = Number(raw)
+        if (Number.isFinite(numeric)) return numeric
+        const parsed = Date.parse(raw)
+        return Number.isFinite(parsed) ? parsed : 0
+      }
+      return 0
+    }
+
+    function mostRecentlyMessagedSessionId(sessionIds, summaries, archives, preferredId) {
+      const archived = new Set(archives || [])
+      let bestId = ''
+      let bestTime = 0
+      for (const rawId of sessionIds || []) {
+        const id = String(rawId || '')
+        const item = summaries?.[id]
+        if (!item || item.origin === 'subagent' || item.origin === 'side' || item.parentId || item.blank === true || archived.has(id)) continue
+        const updated = sessionUpdatedTime(item)
+        if (updated <= 0) continue
+        if (updated > bestTime || (updated === bestTime && (id === preferredId || (bestId !== preferredId && (!bestId || id < bestId))))) {
+          bestTime = updated
+          bestId = id
+        }
+      }
+      return bestId
+    }
+
+    // Mirrors the 0.3/0.4 workspace browser's complete account order.
+    function hostSessionOrder(workspace, summaries, pins, archives, view, currentId) {
+      const ids = Array.isArray(workspace?.sessionIds) ? workspace.sessionIds.map(String) : []
+      const pinned = new Set(pins || []), archived = new Set(archives || [])
+      const recency = (values) => values.filter(id => summaries[id]).sort((a, b) =>
+        sessionUpdatedTime(summaries[b]) - sessionUpdatedTime(summaries[a]) || (a < b ? -1 : a > b ? 1 : 0))
+      let order
+      if (view?.orderBy === 'manual') {
+        const account = view.groupBy === 'flat' ? '__flat_session_order__' : workspace.workspaceId
+        const saved = Array.isArray(view?.sessionOrderByAccount?.[account]) ? view.sessionOrderByAccount[account] : []
+        const member = new Set(ids), seen = new Set(), old = []
+        for (const id of saved) if (member.has(id) && !seen.has(id)) { seen.add(id); old.push(id) }
+        const newPins = (pins || []).filter(id => member.has(id) && !seen.has(id) && !archived.has(id) && summaries[id])
+        newPins.forEach(id => seen.add(id))
+        const missing = recency(ids.filter(id => !seen.has(id)))
+        order = [...newPins, ...old, ...missing.filter(id => !archived.has(id)), ...missing.filter(id => archived.has(id))]
+      } else order = recency(ids)
+      const filter = view?.archivedFilter || 'default'
+      const visible = order.filter(id => {
+        const item = summaries[id]
+        if (!item || item.origin === 'subagent' || item.origin === 'side' || item.parentId || (item.blank && id !== currentId)) return false
+        return filter === 'only' ? archived.has(id) : filter === 'show' || !archived.has(id)
+      })
+      const blank = visible.filter(id => summaries[id].blank)
+      return [...blank, ...visible.filter(id => !summaries[id].blank && pinned.has(id) && !archived.has(id)), ...visible.filter(id => !summaries[id].blank && (!pinned.has(id) || archived.has(id)))]
+    }
+
     function MemoryPage({ useWorkspaces, useSessions, navigationState, usePluginSettings, setSessionMemoryEnabled, setMemoryModel, setEffort, resetEffort, setStrataGateStatus, setShortTermStatus, setRetrievalStatus, setSidebarEntry, onOpenDreamingSession, onOpenConversation, setDailyEnabled, setDailyScope, setDailyTimeZone, setDailyInjectionDays, setDefaultSearchScope }) {
       const TAB_SWATCH = { profile: 'ink', short: 'water', daily: 'sand', long: 'lib' }
       const workspaceItems = useWorkspaces((state) => state.items)
       const sessionById = useSessions((state) => state.byId || {})
+      const sessionPhase = useSessions((state) => state.phase)
+      const pinnedSessionIds = useWorkspaces((state) => state.pinnedSessionIds) || []
+      const archivedSessionIds = useWorkspaces((state) => state.archivedSessionIds) || []
       const [overview, setOverview] = React.useState({ namespaces: [], projectMappingAvailable: null })
       const [namespace, setNamespace] = React.useState('')
       const [workspaceTitles, setWorkspaceTitles] = React.useState({})
-      const workspaceSignature = JSON.stringify((workspaceItems || []).map((item) => [item.path, item.title, item.sessionIds]))
+      const workspaceSignature = JSON.stringify((workspaceItems || []).map((item) => [item.workspaceId, item.path, item.title, item.sessionIds]))
       const [workspaceSessionIds, setWorkspaceSessionIds] = React.useState({})
       const [conversationId, setConversationId] = React.useState('')
       const [section, setSection] = React.useState('overview')
@@ -144,6 +209,7 @@
       namespaceRef.current = namespace
       const dashboardEtagsRef = React.useRef(new Map())
       const loadedNamespaceRef = React.useRef('')
+      const overviewLoadedRef = React.useRef(false)
       const feedbackDeepLinkRef = React.useRef(readFeedbackNavigationState(navigationState) || readFeedbackDeepLink())
       const graphNodeNavigationRef = React.useRef(readGraphNodeNavigationState(navigationState) || readGraphNodeDeepLink())
       const feedbackNavigationStateRef = React.useRef(navigationState)
@@ -154,6 +220,19 @@
       const conversationIdRef = React.useRef(conversationId)
       conversationIdRef.current = conversationId
       const [sourceError, setSourceError] = React.useState('')
+      const initialHostSessionRef = React.useRef(readHostStorage('dsh.sessions.current')?.sessionId || '')
+      const hostSelectionResolvedRef = React.useRef(false)
+      const conversationDefaultRef = React.useRef('')
+      const [hostViewRevision, setHostViewRevision] = React.useState(0)
+      React.useEffect(() => {
+        if (typeof window.setInterval !== 'function') return undefined
+        let previous = JSON.stringify(readHostStorage('dsh.workspace.view.v5'))
+        const timer = window.setInterval(() => {
+          const next = JSON.stringify(readHostStorage('dsh.workspace.view.v5'))
+          if (next !== previous) { previous = next; setHostViewRevision(value => value + 1) }
+        }, 1000)
+        return () => window.clearInterval(timer)
+      }, [])
       const reportError = (reason) => {
         const message = String(reason?.message || reason)
         setError(message)
@@ -196,6 +275,7 @@
           if (result.etag) dashboardEtagsRef.current.set(key, result.etag)
           if (result.notModified || !result.data) return null
           const next = result.data
+          overviewLoadedRef.current = true
           setOverview(next.overview || { namespaces: [] })
           setPollFast(next.processing === true)
           if (next.namespace) {
@@ -346,13 +426,27 @@
       const runtimeState = overviewRuntimeState(overviewSelected, loading, error)
       const project = projectName(selected || namespace, workspaceTitles)
       const activeProjectKey = namespace.includes(':project:') ? namespace.split(':project:').pop() : ''
-      const hostSessionIds = projectMetadata.find((item) => item.namespace === namespace)?.sessionIds || workspaceSessionIds[activeProjectKey] || []
+      const hostProject = projectMetadata.find((item) => item.namespace === namespace)
+      const hostWorkspace = (workspaceItems || []).find((item) => item.workspaceId === hostProject?.projectId)
+        || (workspaceItems || []).find((item) => (workspaceSessionIds[activeProjectKey] || []).some(id => (item.sessionIds || []).includes(id)))
+      const hostSessionIds = hostWorkspace?.sessionIds || hostProject?.sessionIds || workspaceSessionIds[activeProjectKey] || []
+      // Reading on each render also sees changes made in this same renderer, where
+      // the browser does not dispatch a storage event to the writing window.
+      void hostViewRevision
+      const hostView = readHostStorage('dsh.workspace.view.v5') || {}
+      const retainedChatId = Object.values(sessionById).find(item => (item?.retainedBy?.mainView || 0) > 0)?.id || ''
+      const currentChatId = initialHostSessionRef.current || retainedChatId
+      const orderedHostIds = hostWorkspace && Object.keys(sessionById).length > 0
+        ? hostSessionOrder(hostWorkspace, sessionById, pinnedSessionIds, archivedSessionIds, hostView, currentChatId)
+        : hostSessionIds.filter((id) => {
+            const session = sessionById[id]
+            return !(session?.origin === 'subagent' || session?.origin === 'side' || session?.parentId)
+          })
       const memoryConversations = new Map(data.conversations.map((conversation) => [conversation.id, conversation]))
       const conversations = []
       const seenConversations = new Set()
-      for (const id of hostSessionIds) {
+      for (const id of orderedHostIds) {
         const session = sessionById[id]
-        if (session?.parentId) continue
         const memory = memoryConversations.get(id)
         const dshTitle = String(session?.title || '').trim()
         conversations.push({ ...(memory || {}), id, label: dshTitle || memory?.label || ('对话 ' + id.slice(0, 8)) })
@@ -360,11 +454,46 @@
       }
       for (const memory of data.conversations) {
         if (seenConversations.has(memory.id)) continue
+        const session = sessionById[memory.id]
+        if (session?.origin === 'subagent' || session?.origin === 'side' || session?.parentId) continue
+        if (hostWorkspace && hostSessionIds.includes(memory.id)) continue
         conversations.push(memory)
+        seenConversations.add(memory.id)
       }
       conversations.sort((left, right) => left.id === '__legacy__' ? 1 : right.id === '__legacy__' ? -1 : 0)
+      const allWorkspaceSessionIds = (workspaceItems || []).flatMap((item) => Array.isArray(item.sessionIds) ? item.sessionIds.map(String) : [])
+      const latestGlobalMessagedId = mostRecentlyMessagedSessionId(allWorkspaceSessionIds, sessionById, archivedSessionIds, currentChatId)
+      React.useEffect(() => {
+        if (!overviewLoadedRef.current || hostSelectionResolvedRef.current || feedbackDeepLinkRef.current || graphNodeNavigationRef.current) return
+        if (sessionPhase && sessionPhase !== 'ready') return
+        const candidateIds = [latestGlobalMessagedId, initialHostSessionRef.current, retainedChatId].filter((value, index, list) => value && list.indexOf(value) === index)
+        if (!candidateIds.length) return
+        let target = ''
+        for (const id of candidateIds) {
+          const ws = (workspaceItems || []).find(item => (item.sessionIds || []).includes(id))
+          if (!ws) continue
+          const project = projectMetadata.find(item => item.projectId === ws.workspaceId || (item.sessionIds || []).includes(id))
+          const fallback = Object.entries(workspaceSessionIds).find(([, ids]) => ids.includes(id))
+          target = project?.namespace || (overview.projectMappingAvailable !== true && fallback ? 'dsh:project:' + fallback[0] : '')
+          if (target) break
+        }
+        if (!target) return
+        hostSelectionResolvedRef.current = true
+        if (target !== namespaceRef.current) setNamespace(target)
+      }, [workspaceSignature, overview, workspaceSessionIds, latestGlobalMessagedId, retainedChatId, sessionPhase])
+      const preferredWorkspaceSessionId = mostRecentlyMessagedSessionId(orderedHostIds, sessionById, archivedSessionIds, currentChatId)
+        || (orderedHostIds.includes(currentChatId) ? currentChatId : '')
+      const conversationSignature = JSON.stringify(conversations.map(item => item.id))
+      React.useEffect(() => {
+        if (section !== 'short' || view.name !== 'root' || loading || loadedNamespaceRef.current !== namespace || (sessionPhase && sessionPhase !== 'ready')) return
+        const key = namespace + ':short'
+        if (conversationDefaultRef.current === key || !conversations.length) return
+        conversationDefaultRef.current = key
+        const chosen = preferredWorkspaceSessionId || conversations[0].id
+        if (chosen !== conversationId) { setConversationId(chosen); void loadDashboard(namespace, { threadId: chosen, force: true }) }
+      }, [section, view.name, loading, namespace, conversationSignature, preferredWorkspaceSessionId, conversationId, sessionPhase, loadDashboard])
       const clearSource = () => { sourceRequestRef.current?.abort(); sourceRequestRef.current = null; setSource(null); setSourceError('') }
-      const goSection = (next) => { directoryScrollRef.current = null; setSection(next); setView({ name: 'root' }); clearSource() }
+      const goSection = (next) => { if (next === 'short' && section !== 'short') conversationDefaultRef.current = ''; directoryScrollRef.current = null; setSection(next); setView({ name: 'root' }); clearSource() }
       const sourceParams = (kind, item) => kind === 'event' ? { eventId: item.id } : kind === 'element' ? { elementId: item.id } : { blockId: item.id }
       const loadSource = (kind, item) => {
         clearSource()
@@ -434,6 +563,7 @@
       const refresh = (options = {}) => loadDashboard(namespace, { threadId: conversationId, force: true, ...options })
       const refreshDirectory = React.useCallback(() => loadDashboard(namespace, { threadId: conversationId, background: true, force: true }), [namespace, conversationId, loadDashboard])
       const selectConversation = (nextConversationId) => {
+        conversationDefaultRef.current = namespace + ':short'
         setConversationId(nextConversationId)
         return loadDashboard(namespace, { threadId: nextConversationId, force: true })
       }
@@ -471,7 +601,7 @@
         onOpenEvent: openEvent,
         onOpenSession: (block) => {
           directoryScrollRef.current = null
-          if (block?.threadId) setConversationId(block.threadId)
+          if (block?.threadId) { conversationDefaultRef.current = namespace + ':short'; setConversationId(block.threadId) }
           setSection('short')
           setView({ name: 'root' })
           clearSource()
@@ -501,7 +631,7 @@
               h('span', { className: 'sg-brand-copy' }, h('span', { className: 'sg-brand-title' }, h('span', { className: 'sg-brand-name' }, 'StrataGate'), overview.pluginVersion && overview.pluginVersion !== 'unknown' ? h('span', { className: 'sg-brand-version' }, 'v' + overview.pluginVersion) : null))),
             // Workspace switcher sits right beside Star, not on its own row.
             h('div', { className: 'sg-header-end' },
-              h('div', { className: 'sg-project' }, h('i', { className: 'sg-runtime-dot', 'data-testid': 'overview-workspace-dot', 'data-state': runtimeState.state, role: 'img', 'aria-label': runtimeState.text, title: runtimeState.text }), h('span', { className: 'sg-project-label' }, '当前工作区'), h('select', { className: 'sg-project-select', value: namespace, onChange: (event) => setNamespace(event.target.value), 'aria-label': '当前工作区', title: (projectMetadata.find((item) => item.namespace === namespace)?.directories || []).join('\n') }, [!namespace ? h('option', { key: '', value: '' }, '选择工作区') : null, ...workspaceOptions.map((item) => h('option', { key: item.namespace, value: item.namespace }, workspaceOptionLabel(item, workspaceTitles, overview.projectMappingAvailable)))])),
+              h('div', { className: 'sg-project' }, h('i', { className: 'sg-runtime-dot', 'data-testid': 'overview-workspace-dot', 'data-state': runtimeState.state, role: 'img', 'aria-label': runtimeState.text, title: runtimeState.text }), h('span', { className: 'sg-project-label' }, '当前工作区'), h('select', { className: 'sg-project-select', value: namespace, onChange: (event) => { hostSelectionResolvedRef.current = true; conversationDefaultRef.current = ''; setNamespace(event.target.value) }, 'aria-label': '当前工作区', title: (projectMetadata.find((item) => item.namespace === namespace)?.directories || []).join('\n') }, [!namespace ? h('option', { key: '', value: '' }, '选择工作区') : null, ...workspaceOptions.map((item) => h('option', { key: item.namespace, value: item.namespace }, workspaceOptionLabel(item, workspaceTitles, overview.projectMappingAvailable)))])),
               GITHUB_FEEDBACK_ENABLED ? h(HeaderStarLink) : null)),
         h('nav', { className: 'sg-tabs', 'aria-label': '记忆视图' }, [['overview', '总览'], ['profile', '常驻画像'], ['short', '会话记忆'], ['daily', '短期记忆'], ['long', '长期记忆'], ['more', '更多']].map(([id, label]) => h('button', { key: id, type: 'button', className: 'sg-tab ' + (section === id ? 'active' : ''), 'aria-current': section === id ? 'page' : undefined, onClick: () => goSection(id) }, TAB_SWATCH[id] ? h('i', { key: 'sw', className: 'sg-tab-swatch ' + TAB_SWATCH[id], 'aria-hidden': 'true' }) : null, label))),
         h('div', { className: 'sg-page-body' },

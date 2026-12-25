@@ -361,16 +361,18 @@ async function main() {
     let usedRealDb = false
 
     if (hasRealDb) {
+      // SQLite may create WAL/SHM files even for a read-only connection. Copy
+      // first, then inspect only the shadow so the user's database is untouched.
+      const sgDir = join(dshHome, 'stratagate')
+      mkdirSync(sgDir, { recursive: true })
+      for (const suffix of ['', '-wal', '-shm']) {
+        const src = realDb + suffix
+        if (existsSync(src)) cpSync(src, join(sgDir, `memory.db${suffix}`))
+      }
       const sessionMap = indexSessionDirs(join(realDsh, 'sessions'))
-      const classified = classifyRealSessionBlocks(realDb, sessionMap)
+      const classified = classifyRealSessionBlocks(join(sgDir, 'memory.db'), sessionMap)
       if (classified.switchable.length > 0) {
         usedRealDb = true
-        const sgDir = join(dshHome, 'stratagate')
-        mkdirSync(sgDir, { recursive: true })
-        for (const suffix of ['', '-wal', '-shm']) {
-          const src = realDb + suffix
-          if (existsSync(src)) cpSync(src, join(sgDir, `memory.db${suffix}`))
-        }
         const realDaily = join(realDsh, 'stratagate', 'daily')
         if (existsSync(realDaily)) cpSync(realDaily, join(sgDir, 'daily'), { recursive: true })
 
@@ -390,6 +392,7 @@ async function main() {
     }
 
     if (!usedRealDb) {
+      for (const suffix of ['', '-wal', '-shm']) rmSync(join(dshHome, 'stratagate', `memory.db${suffix}`), { force: true })
       console.log('[test:e2e-surface-real] Real DB/sessions unavailable; seeding realistic DSH 0.3 v4 fixtures')
       const seeded = await seedFallbackFixtures(dshHome)
       switchTargets = [{ block: { id: seeded.switchBlock.id, thread_id: seeded.switchBlock.threadId, namespace: seeded.namespace, l0_title: seeded.switchBlock.l0Title }, hasDsh03PluginEvents: true }]
