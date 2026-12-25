@@ -7,7 +7,7 @@ import { surfaceRuntime, type SurfaceInternals } from './fixtures/surface-mainte
 
 afterEach(() => vi.restoreAllMocks())
 
-async function rawFixture(options: { leading?: 'system' | 'developer'; middle?: 'system' | 'developer' | 'foreign' | 'agent-instructions' | 'skill-catalog' | 'runtime-context' | 'time-context'; turns?: number; toolResult?: string; recall?: string } = {}) {
+async function rawFixture(options: { leading?: 'system' | 'developer'; middle?: 'system' | 'developer' | 'foreign' | 'agent-instructions' | 'skill-catalog' | 'runtime-context' | 'time-context'; turns?: number; stableTurnIds?: boolean; toolResult?: string; recall?: string } = {}) {
   const errors: unknown[] = []
   const flush = vi.fn(async (_session: Session) => {})
   const plugin = surfaceRuntime(':memory:', flush, error => errors.push(error))
@@ -54,6 +54,7 @@ async function rawFixture(options: { leading?: 'system' | 'developer'; middle?: 
     session.append('assistant/message', { turn, step: 1, stream: [], message: createAssistantMessage({ content: [{ type: 'text', text: assistant }], source: { provider: 'test', model: 'test' } }) }, { surfaceOp: 'append' })
     const end = session.append('turn/end', { turn, reason: { kind: 'completed' } })
     await memory.appendTurn({ user, assistant, threadId: String(session.id), createdAt: new Date(end.time).toISOString(),
+      ...(options.stableTurnIds ? { userMessageId: `dsh:${String(session.id)}:turn:${turn}:user` } : {}),
       ...(options.toolResult ? { assistantToolCalls: [{ name: 'inspect', arguments: {}, result: options.toolResult }] } : {}),
     })
   }
@@ -138,7 +139,8 @@ describe('safe native context replacement', () => {
   })
 
   it.each(['runtime-context', 'time-context'] as const)('compresses a sealed range containing %s and its trailing marker without touching the next turn', async kind => {
-    const f = await rawFixture({ leading: 'system', middle: kind, turns: 2 })
+    vi.spyOn(Date, 'now').mockReturnValue(1_800_000_000_000)
+    const f = await rawFixture({ leading: 'system', middle: kind, turns: 2, stableTurnIds: true })
     try {
       const block = f.block
       const marker = f.session.append('user/message', createUserMessage({
