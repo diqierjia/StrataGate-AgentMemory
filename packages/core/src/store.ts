@@ -46,6 +46,7 @@ import {
   STRATAGATE_STORAGE_SCHEMA_VERSION,
   KNOWLEDGE_GRAPH_PROJECTOR_VERSION,
   DERIVATION_MAX_ATTEMPTS,
+  MAX_EXTRACTION_PAUSE_WAVES,
   DERIVATION_LEASE_MS,
   graphProjectionNeedsRecovery,
   graphProjectionSourceIds,
@@ -67,27 +68,29 @@ import {
   type UsageAudit,
   type UsageReceipt,
 } from './storage.js';
-import type {
-  AppendTurnResult,
-  AgentEventRecordOptions,
-  AgentEventRecordResult,
-  AgentEventCardInput,
-  AgentMemoryCategory,
-  BlockLevel,
-  BlockLiftSource,
-  BlockSummarizer,
-  ElementCard,
-  MemoryCriticality,
-  ElementProjectionContext,
-  ElementProjectionResult,
-  ElementProjector,
-  ElementSearchOptions,
-  ElementSearchResult,
-  EventCard,
-  EventCardInput,
-  EventExtractor,
-  EventSearchResult,
-  EventTemporal,
+import {
+  ExtractionPausedError,
+  type AppendTurnResult,
+  type AgentEventRecordOptions,
+  type AgentEventRecordResult,
+  type AgentEventCardInput,
+  type AgentMemoryCategory,
+  type BlockLevel,
+  type BlockLiftSource,
+  type BlockSummarizer,
+  type ElementCard,
+  type MemoryCriticality,
+  type ElementProjectionContext,
+  type ElementProjectionResult,
+  type ElementProjector,
+  type ElementSearchOptions,
+  type ElementSearchResult,
+  type EventCard,
+  type EventCardInput,
+  type EventExtractor,
+  type EventSearchResult,
+  type EventTemporal,
+  type ExtractionCheckpoint,
   ExternalMemoryAction,
   ExternalMemoryCandidate,
   ExternalMemoryCommitOptions,
@@ -1183,6 +1186,7 @@ export class StrataGate {
           dismissedAt: undefined,
           lastError: null,
           nextRetryAt: null,
+          ...(job.checkpoint ? { checkpoint: { ...structuredClone(job.checkpoint), pauseCount: 0 } } : {}),
           updatedAt: toUtc8Iso(this.now()),
         });
       });
@@ -5258,7 +5262,7 @@ export class StrataGate {
         const oldSummary = this.summaryJobs.get(blockId);
         const oldExtraction = this.extractionJobs.get(blockId);
         const state = { block: originalBlock ? copyBlockWithoutRaw(originalBlock) : undefined,
-          summaryJob: oldSummary ? { ...oldSummary } : undefined, extractionJob: oldExtraction ? { ...oldExtraction } : undefined };
+          summaryJob: oldSummary ? { ...oldSummary } : undefined, extractionJob: oldExtraction ? structuredClone(oldExtraction) : undefined };
         const result = prepare(state);
         const blockChanged = state.block && originalBlock && !isDeepStrictEqual(state.block, copyBlockWithoutRaw(originalBlock));
         const summaryChanged = !isDeepStrictEqual(state.summaryJob, oldSummary);
@@ -5269,7 +5273,7 @@ export class StrataGate {
           kind: 'derivation-job', updatedAt: toUtc8Iso(this.now()),
           ...(blockChanged ? { block: state.block! } : {}),
           ...(summaryChanged && state.summaryJob ? { summaryJob: state.summaryJob } : {}),
-          ...(extractionChanged && state.extractionJob ? { extractionJob: state.extractionJob } : {}),
+          ...(extractionChanged && state.extractionJob ? { extractionJob: structuredClone(state.extractionJob) } : {}),
           ...(guardJob ? { leaseGuard: { kind: guardJob[0], id: blockId, attempts: guardJob[1].attempts, leaseUntil: guardJob[1].leaseUntil ?? null } } : {}),
         };
         const apply = () => {
@@ -5279,7 +5283,7 @@ export class StrataGate {
             }
           }
           if (summaryChanged && state.summaryJob) this.summaryJobs.set(blockId, state.summaryJob);
-          if (extractionChanged && state.extractionJob) this.extractionJobs.set(blockId, state.extractionJob);
+          if (extractionChanged && state.extractionJob) this.extractionJobs.set(blockId, structuredClone(state.extractionJob));
           return result;
         };
         return { mutation, apply, changed: Boolean(blockChanged || summaryChanged || extractionChanged) };
@@ -5302,7 +5306,7 @@ export class StrataGate {
       for (const [job, collection] of [[prepared.mutation.summaryJob, baseline.summaryJobs], [prepared.mutation.extractionJob, baseline.extractionJobs]] as const) {
         if (!job) continue;
         const index = collection.findIndex(item => item.blockId === blockId);
-        if (index < 0) collection.push({ ...job } as never); else collection[index] = { ...job } as never;
+        if (index < 0) collection.push(structuredClone(job) as never); else collection[index] = structuredClone(job) as never;
       }
       if (prepared.mutation.block?.processingStatus === 'ready') this.registerCommittedReadyPayloads();
       return result;
@@ -5497,6 +5501,7 @@ export class StrataGate {
       }
       const attempts = (current?.attempts ?? 0) + 1;
       const updatedAt = toUtc8Iso(this.now());
+      const initialCheckpoint = current?.checkpoint ? structuredClone(current.checkpoint) : null;
       state.extractionJob = {
         blockId,
         status: 'running',
@@ -5504,9 +5509,10 @@ export class StrataGate {
         lastError: null,
         nextRetryAt: null,
         leaseUntil: new Date(this.now().getTime() + DERIVATION_LEASE_MS).toISOString(),
+        ...(initialCheckpoint ? { checkpoint: initialCheckpoint } : {}),
         updatedAt,
       };
-      return { attempts, updatedAt };
+      return { attempts, updatedAt, initialCheckpoint };
     });
     if (!claimed) return null;
     const target = findLiveBlock();
@@ -5547,6 +5553,19 @@ export class StrataGate {
       // Capture permissions before calling any integration/custom extractor.
       // Its mutable context must not broaden the historical relationship scope.
       allowedTimelineEventIds = new Set(timelineEvents.keys());
+      const saveCheckpoint = async (checkpoint: ExtractionCheckpoint): Promise<void> => {
+        const snapshot = structuredClone(checkpoint);
+        await this.commitDerivationMutation(blockId, (state) => {
+          const job = state.extractionJob;
+          if (!job || job.status !== 'running' || job.attempts !== claimed.attempts || job.updatedAt !== claimed.updatedAt) {
+            throw new StorageConflictError(this.namespace ?? '', this.revision, this.revision);
+          }
+          state.extractionJob = {
+            ...job,
+            checkpoint: snapshot,
+          };
+        });
+      };
       result = await this.withDerivationLease('extraction', blockId, () => this.extractor!({
         previous: threadBlocks.slice(0, targetIndex).reverse().find((block) => block.l2Keypoints !== undefined) ?? null,
         target,
@@ -5556,9 +5575,49 @@ export class StrataGate {
           scope: event.scope, criticality: event.criticality, status: event.status, supersededBy: event.supersededBy,
           temporal: normalizeEventTemporal(structuredClone(event.temporal)),
         })),
+        checkpoint: {
+          initial: claimed.initialCheckpoint ? structuredClone(claimed.initialCheckpoint) : null,
+          save: saveCheckpoint,
+        },
       }));
     } catch (error) {
       if (error instanceof StorageConflictError) throw error;
+      if (error instanceof ExtractionPausedError) {
+        const nextPauseCount = (error.checkpoint.pauseCount ?? 0) + 1;
+        const canContinue = error.madeProgress && nextPauseCount <= MAX_EXTRACTION_PAUSE_WAVES;
+        const pausedCheckpoint: ExtractionCheckpoint = {
+          ...structuredClone(error.checkpoint),
+          pauseCount: nextPauseCount,
+        };
+        await this.commitDerivationMutation(blockId, (state) => {
+          const job = state.extractionJob;
+          if (!job) return;
+          if (job.status !== 'running' || job.attempts !== claimed.attempts || job.updatedAt !== claimed.updatedAt) {
+            throw new StorageConflictError(this.namespace ?? '', this.revision, this.revision);
+          }
+          const { leaseUntil: _pausedLease, ...pausedBase } = job;
+          state.extractionJob = canContinue
+            ? {
+                ...pausedBase,
+                status: 'pending',
+                attempts: Math.max(0, job.attempts - 1),
+                lastError: null,
+                nextRetryAt: null,
+                checkpoint: pausedCheckpoint,
+                updatedAt: toUtc8Iso(this.now()),
+              }
+            : {
+                ...pausedBase,
+                status: 'failed',
+                lastError: errorMessage(error),
+                nextRetryAt: null,
+                checkpoint: pausedCheckpoint,
+                updatedAt: toUtc8Iso(this.now()),
+              };
+        });
+        if (canContinue) return [];
+        throw error;
+      }
       await this.commitDerivationMutation(blockId, (state) => {
         const job = state.extractionJob;
         if (!job) return;
@@ -5677,7 +5736,8 @@ export class StrataGate {
         }
         const blockCopy = { ...currentBlock };
         this.markBlockReady(blockCopy);
-        const nextExtractionJob: ExtractionJob = { ...job, status: result.shouldExtract ? 'succeeded' : 'skipped',
+        const { checkpoint: _clearedCheckpoint, leaseUntil: _clearedLease, ...completedJobBase } = job;
+        const nextExtractionJob: ExtractionJob = { ...completedJobBase, status: result.shouldExtract ? 'succeeded' : 'skipped',
           lastError: null, nextRetryAt: null, updatedAt: toUtc8Iso(this.now()) };
         const eventIds = stagedEvents.map(event => event.id);
         let elementProjectionJob: ElementProjectionJob | undefined;
@@ -5785,8 +5845,9 @@ export class StrataGate {
         this.queueElementProjection(ids);
         this.queueGraphProjection(ids, 1_000);
       }
+      const { checkpoint: _clearedSlowCheckpoint, leaseUntil: _clearedSlowLease, ...completedSlowJobBase } = job;
       this.extractionJobs.set(blockId, {
-        ...job,
+        ...completedSlowJobBase,
         status: result.shouldExtract ? 'succeeded' : 'skipped',
         lastError: null,
         nextRetryAt: null,
