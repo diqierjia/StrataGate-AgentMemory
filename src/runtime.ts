@@ -6288,13 +6288,16 @@ function inspectSealedSurfaceRangeFromScan(
   })
   const firstNodes = turnNodes(span.selected[0]!)
   const lastNodes = span.selected.length === 1 ? firstNodes : turnNodes(span.selected.at(-1)!)
-  // Preserve leading developer/message instructions before the first turn's
-  // conversation nodes, just as node 0 system/message stays outside the range.
-  const start = firstNodes.find((seq) => session.eventAt(seq)?.type !== 'developer/message')
-  const end = [...lastNodes].reverse().find((seq) => session.eventAt(seq)?.type !== 'developer/message')
+  // Preserve leading/trailing host instruction envelopes (developer messages,
+  // global/project agent-instructions, skill-catalog, StrataGate instructions)
+  // outside the Block replacement span whenever they sit at the turn edges.
+  const start = firstNodes.find((seq) => !isHostInstructionSurfaceEvent(session.eventAt(seq)))
+  const end = [...lastNodes].reverse().find((seq) => !isHostInstructionSurfaceEvent(session.eventAt(seq)))
   if (start === undefined || end === undefined) return { status: 'history-missing' }
   for (let index = 1; index < span.selected.length - 1; index += 1) {
-    if (turnNodes(span.selected[index]!).length === 0) return { status: 'history-missing' }
+    if (!turnNodes(span.selected[index]!).some((seq) => !isHostInstructionSurfaceEvent(session.eventAt(seq)))) {
+      return { status: 'history-missing' }
+    }
   }
   const startIndex = currentSurface.indexOf(start)
   const endIndex = currentSurface.indexOf(end)
@@ -6315,6 +6318,23 @@ function sealedSurfaceSeqs(session: Session, endTurn: number, block: MemoryBlock
 
 function isHostCompactionCheckpoint(event: SessionEvent | undefined): boolean {
   return event?.type === 'user/message' && event.data.source.kind === 'compact-checkpoint'
+}
+
+/**
+ * Persistent host/plugin instruction envelopes (system prompt, developer tool
+ * declarations, global/project agent instructions, skill catalogs, and
+ * StrataGate's own instruction notices). Excluded from Block L5 size budgets
+ * and compression-benefit comparisons so large host envelopes never trigger
+ * premature compression or re-injection loops, while still counting in full
+ * model context-window capacity checks.
+ */
+function isHostInstructionSurfaceEvent(event: SessionEvent | undefined): boolean {
+  if (!event) return false
+  if (event.type === 'system/message' || event.type === 'developer/message') return true
+  if (event.type !== 'user/message') return false
+  const source = event.data.source as { kind?: unknown; form?: unknown }
+  if (source.kind === 'agent-instructions' || source.kind === 'skill-catalog') return true
+  return isStrataGateMessageSource(source) && source.form === 'instructions'
 }
 
 /**
@@ -6510,6 +6530,7 @@ function sourceAttachmentBlocks(session: Session, seqs: readonly SessionSeq[]): 
   const seen = new Set<string>()
   for (const seq of seqs) {
     const event = session.eventAt(seq)
+    if (isHostInstructionSurfaceEvent(event)) continue
     const content = event?.type === 'user/message'
       ? event.data.content
       : event?.type === 'tool/result'
@@ -6618,16 +6639,15 @@ function originalCheckpointSourceTokens(session: Session, seq: SessionSeq): numb
     visited.add(sourceSeq)
     const event = session.eventAt(sourceSeq)
     if (!event) return null
-    if (event.type === 'user/message'
-      && isStrataGateMessageSource(event.data.source) && !isMemoryUpdate(event)) {
+    const blockMessage = blockSurfaceMessage(event)
+    if (blockMessage?.kind === 'tail-marker') {
+      const message = session.deriveEventMessage(event)
+      return message ? surfaceMessageTokens(message) : 0
+    }
+    if (blockMessage?.kind === 'checkpoint'
+      || (event.type === 'user/message' && isStrataGateMessageSource(event.data.source) && !isMemoryUpdate(event) && Boolean(event.sourceEventSeqs?.length))) {
       const sources = event.sourceEventSeqs
-      if (!sources?.length) {
-        if (blockSurfaceMessage(event)?.kind === 'tail-marker') {
-          const message = session.deriveEventMessage(event)
-          return message ? surfaceMessageTokens(message) : 0
-        }
-        return null
-      }
+      if (!sources?.length) return null
       let total = 0
       for (const source of sources) {
         const tokens = visit(source)
@@ -6636,6 +6656,7 @@ function originalCheckpointSourceTokens(session: Session, seq: SessionSeq): numb
       }
       return total
     }
+    if (isHostInstructionSurfaceEvent(event)) return 0
     const message = session.deriveEventMessage(event)
     return message ? surfaceMessageTokens(message) : null
   }
@@ -6750,6 +6771,7 @@ function surfaceMessageTokens(message: NonNullable<ReturnType<Session['deriveEve
 function surfaceRangeTokens(session: Session, seqs: readonly SessionSeq[]): number {
   return seqs.reduce((sum, seq) => {
     const event = session.eventAt(seq)
+    if (isHostInstructionSurfaceEvent(event)) return sum
     const message = event && session.deriveEventMessage(event)
     return sum + (message ? surfaceMessageTokens(message) : 0)
   }, 0)
