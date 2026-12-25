@@ -714,7 +714,6 @@ window.__ModuleLoader__.load({
       .sg-pg-end .sg-conversation-jump:disabled{cursor:wait;opacity:.55}
       .sg-pg-tag{display:inline-flex;align-items:center;gap:6px;color:var(--sg-muted);font-size:12px}
       .sg-pg-end{margin-left:auto;display:flex;align-items:center;gap:8px;min-width:0;max-width:100%}
-      .sg-session-conversations{flex-wrap:wrap;justify-content:flex-end}
       .sg-sw{width:10px;height:10px;flex:none;border-radius:2px;background:var(--sg-text)}
       .sg-sw.moss{background:var(--sg-moss)}.sg-sw.sand{background:var(--sg-sand)}.sg-sw.water{background:var(--sg-water)}.sg-sw.ink{background:var(--sg-ink)}
       .sg-sw.lib{background:color-mix(in srgb,var(--sg-moss) 16%,transparent);box-shadow:inset 0 0 0 1.2px var(--sg-moss)}

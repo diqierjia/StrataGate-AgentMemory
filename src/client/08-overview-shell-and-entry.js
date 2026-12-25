@@ -120,12 +120,43 @@
       try { return JSON.parse(window.localStorage.getItem(key) || 'null') } catch { return null }
     }
 
+    function sessionUpdatedTime(item) {
+      if (!item) return 0
+      const raw = item.updatedAt
+      if (typeof raw === 'number') return Number.isFinite(raw) ? raw : 0
+      if (typeof raw === 'string' && raw.trim()) {
+        const numeric = Number(raw)
+        if (Number.isFinite(numeric)) return numeric
+        const parsed = Date.parse(raw)
+        return Number.isFinite(parsed) ? parsed : 0
+      }
+      return 0
+    }
+
+    function mostRecentlyMessagedSessionId(sessionIds, summaries, archives, preferredId) {
+      const archived = new Set(archives || [])
+      let bestId = ''
+      let bestTime = 0
+      for (const rawId of sessionIds || []) {
+        const id = String(rawId || '')
+        const item = summaries?.[id]
+        if (!item || item.origin === 'subagent' || item.origin === 'side' || item.parentId || item.blank === true || archived.has(id)) continue
+        const updated = sessionUpdatedTime(item)
+        if (updated <= 0) continue
+        if (updated > bestTime || (updated === bestTime && (id === preferredId || (bestId !== preferredId && (!bestId || id < bestId))))) {
+          bestTime = updated
+          bestId = id
+        }
+      }
+      return bestId
+    }
+
     // Mirrors the 0.3/0.4 workspace browser's complete account order.
     function hostSessionOrder(workspace, summaries, pins, archives, view, currentId) {
       const ids = Array.isArray(workspace?.sessionIds) ? workspace.sessionIds.map(String) : []
       const pinned = new Set(pins || []), archived = new Set(archives || [])
       const recency = (values) => values.filter(id => summaries[id]).sort((a, b) =>
-        (Number(summaries[b].updatedAt) || 0) - (Number(summaries[a].updatedAt) || 0) || (a < b ? -1 : a > b ? 1 : 0))
+        sessionUpdatedTime(summaries[b]) - sessionUpdatedTime(summaries[a]) || (a < b ? -1 : a > b ? 1 : 0))
       let order
       if (view?.orderBy === 'manual') {
         const account = view.groupBy === 'flat' ? '__flat_session_order__' : workspace.workspaceId
@@ -140,7 +171,7 @@
       const filter = view?.archivedFilter || 'default'
       const visible = order.filter(id => {
         const item = summaries[id]
-        if (!item || item.origin === 'subagent' || item.origin === 'side' || (item.blank && id !== currentId)) return false
+        if (!item || item.origin === 'subagent' || item.origin === 'side' || item.parentId || (item.blank && id !== currentId)) return false
         return filter === 'only' ? archived.has(id) : filter === 'show' || !archived.has(id)
       })
       const blank = visible.filter(id => summaries[id].blank)
@@ -405,10 +436,14 @@
       const hostView = readHostStorage('dsh.workspace.view.v5') || {}
       const retainedChatId = Object.values(sessionById).find(item => (item?.retainedBy?.mainView || 0) > 0)?.id || ''
       const currentChatId = initialHostSessionRef.current || retainedChatId
-      const orderedHostIds = hostWorkspace ? hostSessionOrder(hostWorkspace, sessionById, pinnedSessionIds, archivedSessionIds, hostView, currentChatId) : hostSessionIds
+      const orderedHostIds = hostWorkspace && Object.keys(sessionById).length > 0
+        ? hostSessionOrder(hostWorkspace, sessionById, pinnedSessionIds, archivedSessionIds, hostView, currentChatId)
+        : hostSessionIds.filter((id) => {
+            const session = sessionById[id]
+            return !(session?.origin === 'subagent' || session?.origin === 'side' || session?.parentId)
+          })
       const memoryConversations = new Map(data.conversations.map((conversation) => [conversation.id, conversation]))
       const conversations = []
-      const otherConversations = []
       const seenConversations = new Set()
       for (const id of orderedHostIds) {
         const session = sessionById[id]
@@ -418,36 +453,45 @@
         seenConversations.add(id)
       }
       for (const memory of data.conversations) {
-        if (seenConversations.has(memory.id) || hostSessionIds.includes(memory.id)) continue
-        // Keep memories that have no Host row reachable separately, without
-        // mixing them into the Host-ordered conversation selector.
-        if (hostWorkspace && memory.id !== '__legacy__') otherConversations.push(memory)
-        else conversations.push(memory)
+        if (seenConversations.has(memory.id)) continue
+        const session = sessionById[memory.id]
+        if (session?.origin === 'subagent' || session?.origin === 'side' || session?.parentId) continue
+        if (hostWorkspace && hostSessionIds.includes(memory.id)) continue
+        conversations.push(memory)
+        seenConversations.add(memory.id)
       }
       conversations.sort((left, right) => left.id === '__legacy__' ? 1 : right.id === '__legacy__' ? -1 : 0)
+      const allWorkspaceSessionIds = (workspaceItems || []).flatMap((item) => Array.isArray(item.sessionIds) ? item.sessionIds.map(String) : [])
+      const latestGlobalMessagedId = mostRecentlyMessagedSessionId(allWorkspaceSessionIds, sessionById, archivedSessionIds, currentChatId)
       React.useEffect(() => {
         if (!overviewLoadedRef.current || hostSelectionResolvedRef.current || feedbackDeepLinkRef.current || graphNodeNavigationRef.current) return
-        const id = initialHostSessionRef.current || retainedChatId
-        if (!id) { if (!sessionPhase || sessionPhase === 'ready') hostSelectionResolvedRef.current = true; return }
-        initialHostSessionRef.current = id
-        const ws = (workspaceItems || []).find(item => (item.sessionIds || []).includes(id))
-        if (!ws) return
-        const project = projectMetadata.find(item => item.projectId === ws.workspaceId || (item.sessionIds || []).includes(id))
-        const fallback = Object.entries(workspaceSessionIds).find(([, ids]) => ids.includes(id))
-        const target = project?.namespace || (overview.projectMappingAvailable !== true && fallback ? 'dsh:project:' + fallback[0] : '')
+        if (sessionPhase && sessionPhase !== 'ready') return
+        const candidateIds = [latestGlobalMessagedId, initialHostSessionRef.current, retainedChatId].filter((value, index, list) => value && list.indexOf(value) === index)
+        if (!candidateIds.length) return
+        let target = ''
+        for (const id of candidateIds) {
+          const ws = (workspaceItems || []).find(item => (item.sessionIds || []).includes(id))
+          if (!ws) continue
+          const project = projectMetadata.find(item => item.projectId === ws.workspaceId || (item.sessionIds || []).includes(id))
+          const fallback = Object.entries(workspaceSessionIds).find(([, ids]) => ids.includes(id))
+          target = project?.namespace || (overview.projectMappingAvailable !== true && fallback ? 'dsh:project:' + fallback[0] : '')
+          if (target) break
+        }
         if (!target) return
         hostSelectionResolvedRef.current = true
         if (target !== namespaceRef.current) setNamespace(target)
-      }, [workspaceSignature, overview, workspaceSessionIds, retainedChatId, sessionPhase])
+      }, [workspaceSignature, overview, workspaceSessionIds, latestGlobalMessagedId, retainedChatId, sessionPhase])
+      const preferredWorkspaceSessionId = mostRecentlyMessagedSessionId(orderedHostIds, sessionById, archivedSessionIds, currentChatId)
+        || (orderedHostIds.includes(currentChatId) ? currentChatId : '')
       const conversationSignature = JSON.stringify(conversations.map(item => item.id))
       React.useEffect(() => {
         if (section !== 'short' || view.name !== 'root' || loading || loadedNamespaceRef.current !== namespace || (sessionPhase && sessionPhase !== 'ready')) return
         const key = namespace + ':short'
         if (conversationDefaultRef.current === key || !conversations.length) return
         conversationDefaultRef.current = key
-        const chosen = orderedHostIds.includes(currentChatId) ? currentChatId : conversations[0].id
+        const chosen = preferredWorkspaceSessionId || conversations[0].id
         if (chosen !== conversationId) { setConversationId(chosen); void loadDashboard(namespace, { threadId: chosen, force: true }) }
-      }, [section, view.name, loading, namespace, conversationSignature, conversationId, sessionPhase, loadDashboard])
+      }, [section, view.name, loading, namespace, conversationSignature, preferredWorkspaceSessionId, conversationId, sessionPhase, loadDashboard])
       const clearSource = () => { sourceRequestRef.current?.abort(); sourceRequestRef.current = null; setSource(null); setSourceError('') }
       const goSection = (next) => { if (next === 'short' && section !== 'short') conversationDefaultRef.current = ''; directoryScrollRef.current = null; setSection(next); setView({ name: 'root' }); clearSource() }
       const sourceParams = (kind, item) => kind === 'event' ? { eventId: item.id } : kind === 'element' ? { elementId: item.id } : { blockId: item.id }
@@ -519,6 +563,7 @@
       const refresh = (options = {}) => loadDashboard(namespace, { threadId: conversationId, force: true, ...options })
       const refreshDirectory = React.useCallback(() => loadDashboard(namespace, { threadId: conversationId, background: true, force: true }), [namespace, conversationId, loadDashboard])
       const selectConversation = (nextConversationId) => {
+        conversationDefaultRef.current = namespace + ':short'
         setConversationId(nextConversationId)
         return loadDashboard(namespace, { threadId: nextConversationId, force: true })
       }
@@ -573,7 +618,7 @@
       else if (view.name === 'display') content = h(DisplayPage, { onBack: moreBack, usePluginSettings, setStrataGateStatus, setShortTermStatus, setRetrievalStatus, setSidebarEntry })
       else if (view.name === 'support') content = h(SupportPage, { key: namespace, namespace, overview, selected, data, recentError, onBack: moreBack })
       else content = h(React.Fragment, null,
-        loading ? h(Loading) : section === 'short' ? h(ShortTermPage, { key: namespace + ':' + (conversationId || data.activeThreadId || ''), blockTurnSize: selected?.blockTurnSize || 6, blocks: data.blocks, blockPage: data.pagination?.blocks, openBlock: data.openBlock, conversations, otherConversations, activeThreadId: conversationId || data.activeThreadId || '', namespace, onConversationChange: selectConversation, onOpenConversation: onOpenConversation || (onOpenDreamingSession ? (sessionId) => onOpenDreamingSession(sessionId, false) : null), refresh, usePluginSettings, sessionMemoryEnabled: overview.sessionMemoryEnabled })
+        loading ? h(Loading) : section === 'short' ? h(ShortTermPage, { key: namespace + ':' + (conversationId || data.activeThreadId || ''), blockTurnSize: selected?.blockTurnSize || 6, blocks: data.blocks, blockPage: data.pagination?.blocks, openBlock: data.openBlock, conversations, activeThreadId: conversationId || data.activeThreadId || '', namespace, onConversationChange: selectConversation, onOpenConversation: onOpenConversation || (onOpenDreamingSession ? (sessionId) => onOpenDreamingSession(sessionId, false) : null), refresh, usePluginSettings, sessionMemoryEnabled: overview.sessionMemoryEnabled })
           : section === 'long' ? null
             : h(MoreHome, { setView, selected, workspaceTitles, overview, graphSettings: overview.graphSettings, refresh, namespace, dataDirectory: overview.dataDirectory, updateSettings, savingSettings, usePluginSettings, setSessionMemoryEnabled, setStrataGateStatus, setShortTermStatus, setRetrievalStatus, setSidebarEntry, setDailyEnabled, setDailyScope, setDailyTimeZone, setDailyInjectionDays, setDefaultSearchScope }))
 

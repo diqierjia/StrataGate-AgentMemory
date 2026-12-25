@@ -425,7 +425,7 @@
             : h('div', { className: 'sg-daily-state' }, h('span', { className: 'sg-daily-icon-wrap' }, h(DailyIcon, { name: 'notebook' })), h('h3', null, '还没有笔记'), h('p', null, 'Agent 推进工作时会自动记录。'))))
     }
 
-    function ShortTermPage({ blocks, blockPage, openBlock, conversations, otherConversations = [], activeThreadId, namespace, onConversationChange, onOpenConversation, refresh, blockTurnSize = 6, usePluginSettings, sessionMemoryEnabled: serverSessionMemoryEnabled }) {
+    function ShortTermPage({ blocks, blockPage, openBlock, conversations, activeThreadId, namespace, onConversationChange, onOpenConversation, refresh, blockTurnSize = 6, usePluginSettings, sessionMemoryEnabled: serverSessionMemoryEnabled }) {
       const pluginSettings = usePluginSettings ? usePluginSettings((state) => state) : null
       const liveSessionMemoryEnabled = pluginSettings?.value?.sessionMemoryEnabled
       const sessionMemoryEnabled = liveSessionMemoryEnabled !== undefined ? liveSessionMemoryEnabled !== false : serverSessionMemoryEnabled !== false
@@ -552,9 +552,8 @@
         h('div', { className: 'sg-pg-head' },
           h('div', { className: 'sg-pg-title' }, h('i', { className: 'sg-sw water', 'aria-hidden': 'true' }), h('h2', null, '会话记忆')),
           !sessionMemoryEnabled ? h('span', { className: 'sg-pg-tag' }, '已关闭 · 由宿主原生管理上下文') : null,
-          conversations.length || otherConversations.length ? h('span', { className: 'sg-pg-end sg-session-conversations' },
-            h('label', { className: 'sg-conversation' }, h('span', null, '当前对话'), h('select', { value: conversations.some(item => item.id === activeThreadId) ? activeThreadId : '', onChange: (event) => { if (event.target.value) onConversationChange(event.target.value) }, 'aria-label': '当前对话' }, [!conversations.some(item => item.id === activeThreadId) ? h('option', { key: '', value: '' }, '选择对话') : null, ...conversations.map((conversation) => h('option', { key: conversation.id, value: conversation.id }, conversation.label))])),
-            otherConversations.length ? h('label', { className: 'sg-conversation' }, h('span', null, '其他历史'), h('select', { value: otherConversations.some(item => item.id === activeThreadId) ? activeThreadId : '', onChange: (event) => { if (event.target.value) onConversationChange(event.target.value) }, 'aria-label': '其他历史会话' }, [h('option', { key: '', value: '' }, '选择历史会话'), ...otherConversations.map((conversation) => h('option', { key: conversation.id, value: conversation.id }, conversation.label))])) : null,
+          conversations.length ? h('span', { className: 'sg-pg-end' },
+            h('label', { className: 'sg-conversation' }, h('span', null, '当前对话'), h('select', { value: activeThreadId || '', onChange: (event) => onConversationChange(event.target.value), 'aria-label': '当前对话' }, conversations.map((conversation) => h('option', { key: conversation.id, value: conversation.id }, conversation.label)))),
             activeThreadId && openTargetConversation ? h('button', { type: 'button', className: 'sg-conversation-jump', onClick: () => openTargetConversation(activeThreadId), title: '直接跳转到当前选中的对话' }, '前往对话 →') : null) : null),
         !sessionMemoryEnabled ? h('div', { className: 'sg-daily-off', 'data-testid': 'stratagate-session-memory-off' }, h(DailyIcon, { name: 'pause' }), '会话记忆已关闭，不再压缩新对话，历史上下文交由宿主原生管理。下方保留已有记录。') : null,
         !sessionMemoryEnabled && visible.length === 0

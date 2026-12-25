@@ -47,7 +47,7 @@ function loadSupportHelpers(stateValues: unknown[] = [], globals: Record<string,
   const instrumented = source.replace(
     "    exports.name = 'stratagate-dsh'",
     "    exports.__test = { feedbackEmailUrl, copyReportAndComposeEmail, handleFeedbackEmailResult, HeaderStarLink, loadStarCount, formatStarCount, GitHubMarkIcon, StrataGateMark, GITHUB_FEEDBACK_ENABLED, FEEDBACK_EMAIL, EMAIL_BODY_HINT, feedbackDraftMarkdown, restoreFeedbackDraftValues, shouldExpandFeedbackPreview, handleFeedbackIssueResult, issueUrl, buildSupportReport, copyReportAndOpenIssue, downloadSupportReport, readFeedbackDeepLink, readFeedbackNavigationState, readNewFeedbackNavigationState, readGraphNodeNavigationState, readGraphNodeDeepLink, consumeFeedbackDeepLink, consumeGraphNodeDeepLink, feedbackLinkTarget, navigateToFeedback, navigateToGraphNode, installFeedbackLinkNavigation, NodePill, StaticEntityPill, EventMetadata, MemoryWeightTrajectory, ProcessingStatus, summaryUnavailable, SummaryUnavailable, TopicBootstrapNotice, taskStatus, OverviewPage, ProfilePage, ProfileLimitSettings, SettingsPage, SupportPage, ISSUE_URL, ISSUE_BODY_HINT, FEEDBACK_AI_PROMPT, apply }; exports.name = 'stratagate-dsh'",
-  ).replace('exports.__test = {', 'exports.__test = { hostSessionOrder, readHostStorage, workspaceOptionLabel, shortTermFeed, refreshShortTermFeed, workspaceProjectKey, projectName, RetrievalModelSettings, MoreHome, DisplayPage, DailyNotesPage, DailyNotesSettings, renderDailyMarkdown, dailyRelative, dailyInline, DreamingPanel, overviewRuntimeState, MemoryPage, LongTermPage, ShortTermPage, BlockLayerPanel, visibleBlockLevel, BlockSelectionFeedback,')
+  ).replace('exports.__test = {', 'exports.__test = { hostSessionOrder, mostRecentlyMessagedSessionId, readHostStorage, workspaceOptionLabel, shortTermFeed, refreshShortTermFeed, workspaceProjectKey, projectName, RetrievalModelSettings, MoreHome, DisplayPage, DailyNotesPage, DailyNotesSettings, renderDailyMarkdown, dailyRelative, dailyInline, DreamingPanel, overviewRuntimeState, MemoryPage, LongTermPage, ShortTermPage, BlockLayerPanel, visibleBlockLevel, BlockSelectionFeedback,')
   .replace('exports.__test = {', 'exports.__test = { SystemPage, EventDetail, EventMemoryDetails, EventProvenanceTabs, EventDossierRail,')
   let definition: any
   runInNewContext(instrumented, {
@@ -122,6 +122,23 @@ describe('StrataGate Web client contract', () => {
     const flat = { groupBy: 'flat', orderBy: 'manual', sessionOrderByAccount: { __flat_session_order__: ['b', 'a', 'c', 'd'] } }
     expect(Array.from(hostSessionOrder(workspace, summaries, ['a', 'd'], ['archived'], flat, ''))).toEqual(['a', 'd', 'b', 'c'])
     expect(Array.from(hostSessionOrder(workspace, summaries, ['a', 'd'], ['archived'], { ...view, archivedFilter: 'only' }, ''))).toEqual(['archived'])
+  })
+
+  it('picks the most recently messaged non-blank session while ignoring blank, archived, and subagent rows', () => {
+    const { mostRecentlyMessagedSessionId } = loadSupportHelpers()
+    const summaries = {
+      a: { updatedAt: 100 },
+      b: { updatedAt: 800 },
+      c: { updatedAt: 800 },
+      blank: { updatedAt: 9999, blank: true },
+      archived: { updatedAt: 9500 },
+      sub: { updatedAt: 9600, origin: 'subagent' },
+      iso: { updatedAt: '2026-12-25T12:00:00Z' },
+    }
+    expect(mostRecentlyMessagedSessionId(['a', 'b', 'c', 'blank', 'archived', 'sub'], summaries, ['archived'], 'c')).toBe('c')
+    expect(mostRecentlyMessagedSessionId(['a', 'b', 'c', 'blank', 'archived', 'sub'], summaries, ['archived'], '')).toBe('b')
+    expect(mostRecentlyMessagedSessionId(['a', 'b', 'iso'], summaries, [], '')).toBe('iso')
+    expect(mostRecentlyMessagedSessionId(['blank', 'archived', 'sub'], summaries, ['archived'], 'blank')).toBe('')
   })
 
   it('falls back safely when host browser storage is unavailable or invalid', () => {
