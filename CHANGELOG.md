@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.44
+
+- 将自动封块与自然衰减的单块表面容量上限由 `min(4,096 tokens, 窗口 4%)` 调整为固定 `32,768 tokens`（32k），避免常规编程对话刚封块即破前缀缓存或因 L4 略超 4k 直接坠落至 L2，同时仍自动压缩超 32k 的重度工具输出巨块（PR #287）：
+  - 移除 `src/runtime.ts` 中的 `SURFACE_MAX_WINDOW_FRACTION` 及 `SurfaceMaintenance.checkpointLimit` 变更追踪，保留手动选层的整段 `contextWindow` 容量校验；
+  - 同步更新 `docs/user-operation-priority.md` 与 surface 单测回归用例。
+
 ## 0.4.43
 
 - 优化工作区与「会话记忆」导航体验（PR #286，兼容 DSH 0.3 与 DSH 0.4）：
