@@ -210,7 +210,7 @@ describe('DSH plugin composition', () => {
         expect(prompt.contexts.filter(({ name }) => name === 'stratagate:memory-directory' || name === 'stratagate:auto-memory')
           .map(({ name }) => name)).toEqual(['stratagate:auto-memory'])
         expect(prompt.sections.find(({ name }) => name === 'stratagate:memory-directory')?.text)
-          .toContain('  - 架构与配置决策')
+          .toContain('## 架构与配置决策')
         expect(prompt.contexts.find(({ name }) => name === 'stratagate:auto-memory')?.text)
           .toContain('[Activated long-term memory]')
         expect(load.mock.calls.filter(([key]) => key === namespace)).toHaveLength(1)
@@ -256,9 +256,9 @@ describe('DSH plugin composition', () => {
         const prompt = await ctx.systemPrompt.assemble({ agent: { session } as Agent })
         const directoryText = prompt.sections.find(({ name }) => name === 'stratagate:memory-directory')?.text
         const autoText = prompt.contexts.find(({ name }) => name === 'stratagate:auto-memory')?.text
-        expect(directoryText).toContain('StrataGate；系统设计记录')
-        expect(directoryText).toContain('星桥部署')
-        expect(directoryText).toContain('  - 部署与安装')
+        expect(directoryText).toContain('# StrataGate')
+        expect(directoryText).toContain('系统设计记录')
+        expect(directoryText).toContain('## 架构与配置决策')
         expect(autoText).toContain('external-event')
         expect(autoText).toContain('星桥部署改用 pnpm。')
         expect(prompt.sections.some(({ name }) => name === 'stratagate:memory-directory')).toBe(true)
@@ -274,7 +274,8 @@ describe('DSH plugin composition', () => {
       finally { await forgettingWriter.close() }
       load.mockClear(); open.mockClear()
       const forgotten = await ctx.systemPrompt.assemble({ agent: { session } as Agent })
-      expect(forgotten.sections.find(({ name }) => name === 'stratagate:memory-directory')?.text).toContain('StrataGate；系统设计记录')
+      expect(forgotten.sections.find(({ name }) => name === 'stratagate:memory-directory')?.text).toContain('# StrataGate')
+      expect(forgotten.sections.find(({ name }) => name === 'stratagate:memory-directory')?.text).toContain('系统设计记录')
       expect(forgotten.contexts.find(({ name }) => name === 'stratagate:auto-memory')?.text).toContain('[Activated long-term memory]')
       expect(forgotten.sections.find(({ name }) => name === 'stratagate:memory-directory')?.text).not.toContain('星桥部署')
       expect(forgotten.contexts.find(({ name }) => name === 'stratagate:auto-memory')?.text).not.toContain('external-event')

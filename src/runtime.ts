@@ -63,7 +63,9 @@ import {
   type SearchOptions,
   type SuccessfulModelResponse,
   type StrataGateSnapshot,
+  type AdminReadModel,
   type MemoryTopic,
+  DREAMING_AUTO_INTERVAL,
   DREAMING_IDLE_TIME,
   staleFailedJobs,
   type FailedJobRef,
@@ -95,8 +97,20 @@ import {
 import { EventDuplicateMaintenance, sourceContext } from './event-duplicate-maintenance.js'
 import { eventDuplicateMergeCompatible, eventDuplicateManualMergeBlockReason, eventDuplicateFingerprint, validEventMergeDraft, type EventDuplicatePair, type EventMergeDraft } from '@diqier/stratagate'
 import { containsCredentials, DiagnosticsRecorder, type DiagnosticStage } from './diagnostics.js'
-import { boundedTopic, renderMemoryDirectory, topicPage, type TopicListOptions } from './topics.js'
-import { dreamingTool, dreamingPayload, dreamingEstimatedTokens, dreamingStatus, enrichDreamingChanges, listDreamingFailedJobs, STRATAGATE_VERSION, type DreamingAction } from './dreaming.js'
+import { boundedTopic, renderDirectoryMdContext, topicPage, type TopicListOptions } from './topics.js'
+import {
+  TopicDirectoryMdStore,
+  TopicDirectoryMdConflictError,
+  computeWarehouseEvents,
+  filterDirectoryMdForVisibleEvents,
+  parseTopicDirectoryMd,
+  resolveVisibleDirectoryTopic,
+  resolveEventByIdOrShortPrefix,
+  type TopicDirectoryMdSnapshot,
+  type TopicDirectoryMdWriteResult,
+  type DirectoryMdChapter,
+} from './topic-directory-md.js'
+import { dreamingEvents, dreamingTool, dreamingPayload, dreamingEstimatedTokens, dreamingStatus, enrichDreamingChanges, listDreamingFailedJobs, STRATAGATE_VERSION, type DreamingAction, type DreamingDirectoryMdOrientInfo } from './dreaming.js'
 import type { DreamingRun, DreamingCommand, DreamingDirectoryOperation, DreamingEventEdit, DreamingExperienceEdit } from '@diqier/stratagate'
 import { DailyLetters, type ArchivedLetter, type DreamingLetterJob } from './letters.js'
 import { DshProjectPartitions, type WorkspaceRegistry04 } from './dsh-project-partitions.js'
@@ -415,8 +429,28 @@ export function eventContentHash(event: { title: string; summary: string }): str
   return createHash('sha256').update(`${event.title}\u0000${event.summary}`).digest('hex')
 }
 
+export interface DreamingScheduleInfo {
+  autoEnabled: boolean
+  workspaceAutoEnabled: boolean
+  budgetExceeded: boolean
+  cooldownMs: number
+  cooldownRemainingMs: number
+  idleThresholdMs: number
+  idleRemainingMs: number
+  hasActiveSession: boolean
+  lastAutoDreamingAt: string | null
+  lastDreamingUpdatedAt: string | null
+  nextAutoAt: string | null
+  warehouseCount: number
+  hasChanges: boolean
+  readyNow: boolean
+  statusCode: 'running' | 'paused' | 'disabled' | 'workspace_disabled' | 'budget_exceeded' | 'no_changes' | 'cooldown' | 'waiting_idle' | 'ready'
+  statusText: string
+}
+
 export class StrataGateRuntime {
   dailyNotes: DailyNotes
+  readonly topicDirectoryMd: TopicDirectoryMdStore
   private readonly dailySnapshots = new Map<string, Promise<string>>()
   get sessionMemoryEnabled(): boolean { return this.config.sessionMemoryEnabled !== false }
   get dailyNotesEnabled(): boolean { return this.config.dailyNotesEnabled !== false }
@@ -737,6 +771,7 @@ export class StrataGateRuntime {
     private readonly resumeLiveSession?: (sessionId: string) => Promise<Session | undefined>,
   ) {
     this.dailyNotes = new DailyNotes(config.database, config.dailyNotesTimeZone, config.dailyNotesContextMaxChars, config.dailyNotesInjectionDays, config.dailyNotesScope)
+    this.topicDirectoryMd = new TopicDirectoryMdStore(config.database)
     this.diagnostics = new DiagnosticsRecorder(config.database)
     this.models.setDiagnostics?.(this.diagnostics, (session, sessionId) => session
       ? this.namespaceFor(session) : this.diagnosticNamespaceForSession(sessionId ?? '') ?? '@shared')
@@ -857,7 +892,8 @@ export class StrataGateRuntime {
         const metadata = new DshMetadataStore(this.config.database)
         try {
           const now = Date.now()
-          namespaces = storage.dueBackgroundNamespaces(now, typeof this.models.topicProjector === 'function', metadata.topicBootstrapNotBefore(now))
+          // Legacy automatic topicProjector is retired; never wake idle namespaces for topic jobs.
+          namespaces = storage.dueBackgroundNamespaces(now, false, metadata.topicBootstrapNotBefore(now))
         } finally { metadata.close() }
       }
     } catch (error) {
@@ -880,7 +916,7 @@ export class StrataGateRuntime {
     try {
       metadata = new DshMetadataStore(this.config.database)
       const now = Date.now()
-      const time = this.profileStorage.nextBackgroundWorkAt(typeof this.models.topicProjector === 'function', metadata.topicBootstrapNotBefore(now))
+      const time = this.profileStorage.nextBackgroundWorkAt(false, metadata.topicBootstrapNotBefore(now))
       // The 3s cap discovers other processes and independently checks Profile maintenance.
       // Due-but-busy namespaces wait for their session worker or the next lightweight poll.
       return time !== null && time > now ? Math.min(BACKGROUND_WORKER_INTERVAL_MS, time - now) : BACKGROUND_WORKER_INTERVAL_MS
@@ -1159,7 +1195,8 @@ export class StrataGateRuntime {
         await this.refreshExternalImportMemory(namespace, currentMemory)
         initialRevision = currentMemory.storageRevision
         if (shouldYield()) return
-        const canProjectTopics = typeof this.models.topicProjector === 'function'
+        // Legacy single-shot topicProjector is retired; long-term directory.md is maintained by Dreaming.
+        const canProjectTopics = false
         const graphPolicy = this.graphPolicyFor(namespace)
         const runnable = currentMemory.hasSealableTail() || [
           ...currentMemory.listSummaryJobs(),
@@ -1517,7 +1554,7 @@ export class StrataGateRuntime {
       const isolate = namespaces.length > 1
       for (const namespace of namespaces) {
         try {
-          if (await this.readWorkspace(session, namespace, (memory) => this.visibleTopics(memory).some((topic) => topic.id === topicId))) found.push(namespace)
+          if (await this.readWorkspace(session, namespace, (memory) => resolveVisibleDirectoryTopic(this.topicDirectoryMd, namespace, this.visibleEventsForDirectory(memory), this.visibleTopics(memory), topicId))) found.push(namespace)
         } catch (error) {
           if (!isolate) throw error
           firstError ??= error
@@ -1534,7 +1571,9 @@ export class StrataGateRuntime {
     const lanes = await this.readWorkspaceBatch(session, namespaces, async (memory, namespace) => {
       let eventIds = searchOptions.eventIds
       if (topicId !== undefined) {
-        eventIds = this.visibleTopics(memory).find(({ id }) => id === topicId)!.sourceEventIds
+        const topic = await resolveVisibleDirectoryTopic(this.topicDirectoryMd, namespace, this.visibleEventsForDirectory(memory), this.visibleTopics(memory), topicId)
+        if (!topic) throw new Error(`Unknown or unavailable memory topic: ${topicId}`)
+        eventIds = topic.sourceEventIds
         if (!query.trim() && searchOptions.temporalIntent === undefined) searchOptions.temporalIntent = 'first'
         if (!query.trim() && !searchOptions.eventType && !searchOptions.participants?.length
           && !searchOptions.happenedFrom && !searchOptions.happenedTo) totalSourceEvents = eventIds.length
@@ -1558,7 +1597,7 @@ export class StrataGateRuntime {
     })
     const count = lanes.reduce((sum, lane) => sum + lane.hits.length, 0)
     return this.groupedSearch(session, lanes, searchOptions.limit ?? 6, topicId === undefined ? {} : {
-      topicId, totalSourceEvents, offset,
+      topicId, totalSourceEvents, offset, ...(topicId.startsWith('md-ch:') ? { anchorOnly: true } : {}),
       nextOffset: count === Math.max(1, Math.min(20, searchOptions.limit ?? 6))
         && (totalSourceEvents === null || offset + count < totalSourceEvents) ? offset + count : null,
     })
@@ -1581,10 +1620,54 @@ export class StrataGateRuntime {
       const isSelected = selected.includes(namespace)
       const isolate = !(requireCurrent && namespace === current) && !(selected.length === 1 && isSelected)
       try {
-        const page = await this.readWorkspace(session, namespace, (memory) => ({
-          page: topicPage(this.visibleTopics(memory), memory.listAllEvents(), options),
-          populated: memory.listAllEvents().length > 0 || memory.listBlocks().length > 0,
-        }))
+        const page = await this.readWorkspace(session, namespace, async (memory) => {
+          const visibleEvents = this.visibleEventsForDirectory(memory)
+          const legacyTopics = this.visibleTopics(memory)
+          const formalLegacy = legacyTopics.filter((topic) => !topic.isFallback)
+          const mdSnap = await this.topicDirectoryMd.read(namespace)
+          if (mdSnap.exists) {
+            const filtered = filterDirectoryMdForVisibleEvents(mdSnap.content, visibleEvents)
+            const parsed = parseTopicDirectoryMd(filtered.markdown, visibleEvents)
+            const q = options.query?.trim().toLowerCase() ?? ''
+            const matched = q
+              ? parsed.chapters.filter((ch) =>
+                ch.title.toLowerCase().includes(q)
+                || ch.description.toLowerCase().includes(q)
+                || ch.sections.some((sec) => sec.title.toLowerCase().includes(q)))
+              : parsed.chapters
+            const offset = Number.isFinite(options.offset) ? Math.max(0, Math.floor(options.offset!)) : 0
+            const limit = Number.isFinite(options.limit) ? Math.max(1, Math.min(20, Math.floor(options.limit!))) : 12
+            const slice = matched.slice(offset, offset + limit).map((ch) => ({
+              id: ch.id,
+              title: ch.title,
+              description: ch.description,
+              category: 'other' as const,
+              sourceEventCount: ch.sourceEventIds.length,
+              sections: ch.sections.map((sec) => ({ key: sec.key, title: sec.title, citationCount: sec.citations.length })),
+              isFallback: false,
+            }))
+            return {
+              page: {
+                navigationOnly: true as const,
+                total: matched.length,
+                offset,
+                nextOffset: offset + slice.length < matched.length ? offset + slice.length : null,
+                categories: [],
+                topics: slice,
+                directoryMd: {
+                  estimatedTokens: estimateTokens(filtered.markdown),
+                  targetBudget: mdSnap.targetBudget,
+                  warehouseTotal: computeWarehouseEvents(visibleEvents, memory.getMemoryTopicState()).length,
+                },
+              },
+              populated: memory.listAllEvents().length > 0 || memory.listBlocks().length > 0,
+            }
+          }
+          return {
+            page: topicPage(formalLegacy.length ? legacyTopics : this.visibleTopics(memory), memory.listAllEvents(), options),
+            populated: memory.listAllEvents().length > 0 || memory.listBlocks().length > 0,
+          }
+        })
         const workspace = this.workspaceLabel(namespace)
         if (namespace !== current && page.populated) otherWorkspaces.push({ workspace, namespace })
         if (isSelected) groups.push({ workspace, namespace, isCurrentWorkspace: namespace === current, ...page.page })
@@ -1604,6 +1687,40 @@ export class StrataGateRuntime {
 
   async expandTopic(session: Session, id: string, workspace?: string): Promise<unknown> {
     await this.flush()
+    if (id.startsWith('md-ch:')) {
+      const targetNamespaces = workspace !== undefined
+        ? await this.workspaceNamespaces(session, { workspace })
+        : [this.namespaceFor(session), ...(await this.workspaceNamespaces(session)).filter((ns) => ns !== this.namespaceFor(session))]
+      const matches: Array<{ namespace: string; workspace: string; navigationOnly: boolean; topic: unknown }> = []
+      for (const namespace of targetNamespaces) {
+        const found = await this.readWorkspace(session, namespace, async (memory) => {
+          const visibleEvents = this.visibleEventsForDirectory(memory)
+          const chapter = await resolveVisibleDirectoryTopic(this.topicDirectoryMd, namespace, visibleEvents, this.visibleTopics(memory), id) as DirectoryMdChapter | null
+          if (!chapter) return null
+          return {
+            namespace,
+            workspace: this.workspaceLabel(namespace),
+            navigationOnly: true,
+            topic: {
+              id: chapter.id,
+              title: chapter.title,
+              description: chapter.description,
+              sourceEventIds: chapter.sourceEventIds,
+              sections: chapter.sections.map((sec) => ({
+                key: sec.key,
+                title: sec.title,
+                text: sec.blocks.map((block) => block.rawText).join('\n'),
+                citations: sec.citations.map((c) => ({ index: c.index, eventId: c.eventId, title: c.title })),
+              })),
+            },
+          }
+        })
+        if (found) matches.push(found)
+      }
+      if (matches.length > 1) throw new Error(`Ambiguous memory topic ${id}; specify workspace: ${matches.map(item => item.workspace).join(', ')}`)
+      if (matches.length) return matches[0]
+      throw new Error(`Unknown or unavailable memory topic: ${id}`)
+    }
     const namespace = await this.locateWorkspace(session, id, workspace, memory => this.visibleTopics(memory).some(item => item.id === id))
     return this.readWorkspace(session, namespace, async (memory) => {
       const topic = this.visibleTopics(memory).find((candidate) => candidate.id === id)
@@ -1618,6 +1735,22 @@ export class StrataGateRuntime {
     })
   }
 
+  private visibleEventsForDirectory(memory: StrataGate): EventCard[] {
+    return (this.agentMemoryRetrievalWeight > 0 ? memory.listAllEvents() : memory.listEvents())
+      .filter((event) => event.status === 'active' || event.status === 'superseded')
+  }
+
+  private async renderWorkspaceDirectoryMd(namespace: string, memory: StrataGate, allowMigrateWrite: boolean): Promise<string> {
+    const visibleEvents = this.visibleEventsForDirectory(memory)
+    const legacyTopics = this.visibleTopics(memory).filter((topic) => !topic.isFallback)
+    const mdSnap = allowMigrateWrite
+      ? await this.topicDirectoryMd.ensureMigrated(namespace, legacyTopics, visibleEvents)
+      : await this.topicDirectoryMd.readOrPreview(namespace, legacyTopics, visibleEvents)
+    const filtered = filterDirectoryMdForVisibleEvents(mdSnap.content, visibleEvents)
+    const warehouse = computeWarehouseEvents(visibleEvents, memory.getMemoryTopicState())
+    return renderDirectoryMdContext(filtered.markdown, warehouse)
+  }
+
   async buildMemoryDirectory(session: Session): Promise<string> {
     await this.flush()
     await this.ensureSessionNamespace(session)
@@ -1629,7 +1762,7 @@ export class StrataGateRuntime {
     if (active && this.config.namespaceMode !== 'global') {
       const memory = await active
       await this.refreshExternalImportMemory(namespace, memory)
-      directory = renderMemoryDirectory(this.visibleTopics(memory), memory.listAllEvents())
+      directory = await this.renderWorkspaceDirectoryMd(namespace, memory, true)
     }
     if (this.config.database === ':memory:' || !existsSync(this.config.database)) return directory
     const storage = new SqliteStorage({ filename: this.config.database, readonly: true })
@@ -1637,8 +1770,13 @@ export class StrataGateRuntime {
       if (!active && this.config.namespaceMode !== 'global') {
         const loaded = storage.readEventModelWithRevision(namespace)
         if (loaded) {
-          const allEvents = [...loaded.model.events, ...loaded.model.agentEvents]
-          directory = renderMemoryDirectory(this.visibleTopicsFromModel(loaded.model), allEvents)
+          const visibleEvents = [...loaded.model.events, ...(this.agentMemoryRetrievalWeight > 0 ? loaded.model.agentEvents : [])]
+            .filter((event) => event.status === 'active' || event.status === 'superseded')
+          const legacyTopics = this.visibleTopicsFromModel(loaded.model).filter((topic) => !topic.isFallback)
+          const mdSnap = await this.topicDirectoryMd.readOrPreview(namespace, legacyTopics, visibleEvents)
+          const filtered = filterDirectoryMdForVisibleEvents(mdSnap.content, visibleEvents)
+          const warehouse = computeWarehouseEvents(visibleEvents, loaded.model.memoryTopicState)
+          directory = renderDirectoryMdContext(filtered.markdown, warehouse)
         }
       }
       const names: string[] = []
@@ -1846,9 +1984,20 @@ export class StrataGateRuntime {
 
   async expandEvent(session: Session, id: string, workspace?: string): Promise<unknown> {
     await this.flush()
-    const namespace = await this.locateWorkspace(session, id, workspace, memory => memory.listAllEvents().some(item => item.id === id), false, 'eventId')
+    const namespace = await this.locateWorkspace(
+      session,
+      id,
+      workspace,
+      (memory) => resolveEventByIdOrShortPrefix(memory.listAllEvents(), id).status !== 'missing',
+      false,
+      'eventId',
+    )
     return this.readWorkspace(session, namespace, async (memory) => {
-      const event = memory.listAllEvents().find((candidate) => candidate.id === id)
+      const resolved = resolveEventByIdOrShortPrefix(memory.listAllEvents(), id)
+      if (resolved.status === 'ambiguous') {
+        throw new Error(`Ambiguous event id prefix ${JSON.stringify(id)} (${resolved.matches?.length ?? 0} matches); please provide a longer event id`)
+      }
+      const event = resolved.event
       if (!event) throw new Error(`Unknown event: ${id}`)
       const sourceMessages = memory.getRawMessagesByIds(event.sourceMessageIds).slice(0, 6).map((message) => {
         const bounded = boundVerbatimText(message.content, EXPAND_EVENT_SOURCE_MAX_CHARS)
@@ -3886,6 +4035,7 @@ export class StrataGateRuntime {
     const workspace = await this.dreamingHost?.checkWorkspace?.(namespace)
     const status = dreamingStatus(run, snapshots) as Record<string, unknown> | null
     const settings = this.dreamingSettings()
+    const schedule = this.getDreamingSchedule(namespace, snapshot)
     return {
       namespace,
       run: status && { ...status, sessionArchived: run?.sessionId ? this.dreamingHost?.isSessionArchived?.(run.sessionId) : undefined },
@@ -3895,7 +4045,142 @@ export class StrataGateRuntime {
       letterDates: this.letterStore()?.dates(namespace) ?? [],
       settings: { ...settings, workspaceAutoEnabled: !settings.disabledNamespaces.includes(namespace) },
       usage: this.dreamingDailyUsage(),
+      schedule,
     }
+  }
+
+  getDreamingSchedule(namespace: string, snapshot?: AdminReadModel | null, now = Date.now()): DreamingScheduleInfo {
+    const settings = this.dreamingSettings()
+    const autoEnabled = settings.autoEnabled
+    const workspaceAutoEnabled = !settings.disabledNamespaces.includes(namespace)
+    const usage = this.dreamingDailyUsage(0, now)
+    const budgetExceeded = usage.budgetExceeded
+    const topicState = snapshot?.memoryTopicState
+    const run = topicState?.dreaming
+    const visibleEvents = snapshot
+      ? [...snapshot.events, ...(this.agentMemoryRetrievalWeight > 0 ? snapshot.agentEvents : [])]
+          .filter((event) => event.status === 'active' || event.status === 'superseded')
+      : []
+    const warehouseCount = snapshot ? computeWarehouseEvents(visibleEvents, topicState).length : 0
+    const lastAutoDreamingAt = topicState?.lastAutoDreamingAt ?? null
+    const lastDreamingUpdatedAt = run?.updatedAt ?? lastAutoDreamingAt ?? null
+    const lastAutoMs = lastAutoDreamingAt ? Date.parse(lastAutoDreamingAt) : Number.NaN
+    const cooldownEndMs = Number.isFinite(lastAutoMs) ? lastAutoMs + DREAMING_AUTO_INTERVAL : 0
+    const cooldownRemainingMs = Math.max(0, cooldownEndMs - now)
+    const hasActiveSession = [...this.knownSessions.values()].some((reference) => {
+      const session = reference.deref()
+      return Boolean(session && !this.isDreamingSession(session) && session.header.origin !== 'subagent'
+        && (hostTurnActive(session) || hostCompactionActive(session)))
+    })
+    const idleRemainingMs = hasActiveSession
+      ? DREAMING_IDLE_TIME
+      : Math.max(0, (this.lastMainActivity + DREAMING_IDLE_TIME) - now)
+    const hasChanges = warehouseCount > 0 || Boolean(
+      snapshot?.experiences?.some((item) => item.status === 'needs-review'),
+    )
+    const isRunning = Boolean(run && ['running', 'pausing'].includes(run.status) && (!run.leaseUntil || Date.parse(run.leaseUntil) > now))
+    const isPaused = Boolean(run && (run.status === 'paused' || (['running', 'pausing'].includes(run.status) && run.leaseUntil && Date.parse(run.leaseUntil) <= now)))
+    let statusCode: DreamingScheduleInfo['statusCode']
+    let statusText: string
+    if (isRunning) {
+      statusCode = 'running'
+      statusText = '正在整理中'
+    } else if (isPaused) {
+      statusCode = 'paused'
+      statusText = '本轮已暂停，进度已保留'
+    } else if (!autoEnabled) {
+      statusCode = 'disabled'
+      statusText = '全局自动 Dreaming 已关闭（可随时手动叫醒）'
+    } else if (!workspaceAutoEnabled) {
+      statusCode = 'workspace_disabled'
+      statusText = '当前工作区已关闭自动 Dreaming（可随时手动叫醒）'
+    } else if (budgetExceeded) {
+      statusCode = 'budget_exceeded'
+      statusText = '今日自动 Dreaming 额度已用完，明日零点恢复'
+    } else if (!hasChanges) {
+      statusCode = 'no_changes'
+      statusText = '暂无新增变动，等新记忆入库后按周期自动整理'
+    } else if (cooldownRemainingMs > 0) {
+      statusCode = 'cooldown'
+      statusText = '距离下一次 24h 自动周期还需冷却，冷却后在空闲时自动启动'
+    } else if (idleRemainingMs > 0) {
+      statusCode = 'waiting_idle'
+      statusText = '已过 24h 冷却，等主会话空闲满 30 分钟后自动启动'
+    } else {
+      statusCode = 'ready'
+      statusText = '已满足全部触发条件，即将自动启动整理'
+    }
+    const nextAutoAt = autoEnabled && workspaceAutoEnabled && !budgetExceeded && hasChanges && !isRunning
+      ? new Date(now + Math.max(cooldownRemainingMs, idleRemainingMs)).toISOString()
+      : null
+    return {
+      autoEnabled,
+      workspaceAutoEnabled,
+      budgetExceeded,
+      cooldownMs: DREAMING_AUTO_INTERVAL,
+      cooldownRemainingMs,
+      idleThresholdMs: DREAMING_IDLE_TIME,
+      idleRemainingMs,
+      hasActiveSession,
+      lastAutoDreamingAt,
+      lastDreamingUpdatedAt,
+      nextAutoAt,
+      warehouseCount,
+      hasChanges,
+      readyNow: statusCode === 'ready',
+      statusCode,
+      statusText,
+    }
+  }
+
+  async adminReadTopicDirectoryMd(namespace: string, snapshot?: AdminReadModel | null): Promise<TopicDirectoryMdSnapshot> {
+    const readModel = snapshot ?? await this.adminSnapshot(namespace)
+    if (!readModel) return this.topicDirectoryMd.read(namespace)
+    const visibleEvents = [...readModel.events, ...(this.agentMemoryRetrievalWeight > 0 ? readModel.agentEvents : [])]
+      .filter((event) => event.status === 'active' || event.status === 'superseded')
+    const directory = new MemoryTopicDirectory()
+    directory.restore(readModel.memoryTopicState)
+    const state = directory.snapshot(visibleEvents)
+    directory.restore(state)
+    const legacyTopics = directory.list(visibleEvents).filter((topic) => !topic.isFallback)
+    return this.topicDirectoryMd.readOrPreview(namespace, legacyTopics, visibleEvents)
+  }
+
+  async adminTopicDirectoryMdVersion(namespace: string): Promise<string> {
+    return this.topicDirectoryMd.readVersionSignature(namespace)
+  }
+
+  async adminOpenTopicDirectoryFile(namespace: string, signal: AbortSignal): Promise<{ opened: true; path: string }> {
+    if (!this.topicDirectoryMd.isPersistent) {
+      throw new Error('StrataGate 当前使用内存数据库，无本地 directory.md 文件路径。')
+    }
+    const readModel = await this.adminSnapshot(namespace)
+    const visibleEvents = readModel
+      ? [...readModel.events, ...(this.agentMemoryRetrievalWeight > 0 ? readModel.agentEvents : [])]
+          .filter((event) => event.status === 'active' || event.status === 'superseded')
+      : []
+    const legacyTopics = (() => {
+      if (!readModel) return []
+      const directory = new MemoryTopicDirectory()
+      directory.restore(readModel.memoryTopicState)
+      return directory.list(visibleEvents).filter((topic) => !topic.isFallback)
+    })()
+    const snap = await this.topicDirectoryMd.ensureMigrated(namespace, legacyTopics, visibleEvents,
+      () => this.retryExternalImportWrite(namespace, memory => memory.seedDreamingWatermarkFromProjectedVersions()))
+    if (!snap.exists) {
+      await this.topicDirectoryMd.write(namespace, {
+        kind: 'write',
+        content: '# 长期记忆地图\n\n> 尚无自动整理的长期主题。可点击「立刻叫醒整理」让 Dreaming 生成，或直接在此编辑。\n',
+        reason: 'init',
+      })
+    }
+    const filePath = this.topicDirectoryMd.filePath(namespace)!
+    await this.openPath(filePath, signal)
+    return { opened: true, path: filePath }
+  }
+
+  async adminRevertTopicDirectoryMd(namespace: string, snapshotId?: string): Promise<TopicDirectoryMdWriteResult> {
+    return this.topicDirectoryMd.revertBackup(namespace, snapshotId)
   }
 
   dreamingSettings(): DreamingSettings {
@@ -4276,7 +4561,41 @@ export class StrataGateRuntime {
     let run = await this.dreamingRun(namespace, id)
     run = await this.dreamingMutate(namespace, run, { kind: 'prepare' })
     const { memory, owned } = await this.openAdminMemory(namespace)
-    try { await this.refreshExternalImportMemory(namespace, memory); return { run, payload: run.status === 'running' ? dreamingPayload(memory, run, this.config.dailyNotesTimeZone ?? 'Asia/Shanghai') : null } }
+    try {
+      await this.refreshExternalImportMemory(namespace, memory)
+      if (run.status !== 'running') return { run, payload: null }
+      let directoryMdInfo: DreamingDirectoryMdOrientInfo | null = null
+      if (run.scope === 'memory') {
+        const visibleEvents = dreamingEvents(memory, run)
+        const legacyTopics = this.visibleTopics(memory).filter((topic) => !topic.isFallback)
+        const mdSnap = await this.topicDirectoryMd.ensureMigrated(namespace, legacyTopics, visibleEvents, () => memory.seedDreamingWatermarkFromProjectedVersions())
+        const filtered = filterDirectoryMdForVisibleEvents(mdSnap.content, visibleEvents)
+        const parsed = parseTopicDirectoryMd(filtered.markdown, visibleEvents)
+        const warehouse = computeWarehouseEvents(visibleEvents, memory.getMemoryTopicState())
+        const estimatedTokens = estimateTokens(filtered.markdown)
+        directoryMdInfo = {
+          exists: mdSnap.exists,
+          estimatedTokens,
+          targetBudget: mdSnap.targetBudget,
+          overBudget: estimatedTokens > mdSnap.targetBudget,
+          needsReview: filtered.needsReview,
+          staleRefs: filtered.staleRefs,
+          chapterCount: parsed.chapters.length,
+          updatedAt: mdSnap.updatedAt,
+          warehouseTotal: warehouse.length,
+          warehousePreview: warehouse.slice(0, 10).map((event) => ({
+            id: event.id,
+            title: event.title,
+            createdAt: event.createdAt,
+            status: event.status,
+          })),
+        }
+      }
+      return {
+        run,
+        payload: dreamingPayload(memory, run, this.config.dailyNotesTimeZone ?? 'Asia/Shanghai', directoryMdInfo),
+      }
+    }
     finally { if (owned) await memory.close() }
   }
 
@@ -4306,6 +4625,49 @@ export class StrataGateRuntime {
       if (action.tool === 'dreaming_workspace') {
         if (run.scope !== 'memory' || !workspaceRoot || !this.isWorkspaceNamespace(namespace)) throw new Error('该记忆空间无法读取工作区。')
         result = await dreamingWorkspace(workspaceRoot, action.args)
+      } else if (run.scope === 'memory' && writeTarget === 'directory' && (action.args.kind === 'edit' || action.args.kind === 'write')) {
+        if (action.args.kind === 'edit') {
+          const currentMd = await this.topicDirectoryMd.read(namespace)
+          if (!currentMd.exists) {
+            const opened = await this.openAdminMemory(namespace)
+            try {
+              const visibleEvents = this.visibleEventsForDirectory(opened.memory)
+              const legacyTopics = this.visibleTopics(opened.memory).filter((topic) => !topic.isFallback)
+              await this.topicDirectoryMd.ensureMigrated(namespace, legacyTopics, visibleEvents, () => opened.memory.seedDreamingWatermarkFromProjectedVersions())
+            } finally { if (opened.owned) await opened.memory.close() }
+          }
+        }
+        const written = await this.topicDirectoryMd.write(
+          namespace,
+          {
+            kind: action.args.kind,
+            content: action.args.content as string,
+            ...(typeof action.args.old_text === 'string' ? { old_text: action.args.old_text } : {}),
+            ...(action.args.version !== undefined ? { expectedVersion: action.args.version === null ? null : String(action.args.version) } : {}),
+            reason: 'dreaming',
+          },
+          async () => {
+            const current = await this.dreamingRun(namespace, id)
+            const currentStop = this.dreamingAutoStopReason(current, namespace)
+            if (currentStop) throw new Error(currentStop)
+            if (current.owner !== this.dreamingOwner || current.epoch !== run.epoch || current.status !== 'running'
+              || !current.leaseUntil || Date.parse(current.leaseUntil) <= Date.now()) {
+              throw new Error('本轮已暂停或终止，directory.md 未写入。')
+            }
+          },
+        )
+        let watermarkAdvanced = 0
+        if (Array.isArray(action.args.processedEventIds) && action.args.processedEventIds.length > 0) {
+          const ids = action.args.processedEventIds.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+          if (ids.length > 0) {
+            const adv = await this.retryExternalImportWrite(
+              namespace,
+              (memory) => memory.advanceDreamingWatermark({ id, owner: this.dreamingOwner, epoch: run.epoch }, ids),
+            )
+            watermarkAdvanced = adv.advanced
+          }
+        }
+        result = { ...written, ...(watermarkAdvanced > 0 ? { watermarkAdvanced } : {}) }
       } else if (action.tool === 'dreaming_directory' || writeTarget === 'directory') {
         const next = await this.dreamingMutate(namespace, run, { kind: 'apply', operations: action.args.operations as DreamingDirectoryOperation[],
           ...(typeof action.args.topicId === 'string' ? { topicId: action.args.topicId } : {}),
@@ -4346,7 +4708,13 @@ export class StrataGateRuntime {
         const opened = await this.openAdminMemory(namespace)
         try {
           await this.refreshExternalImportMemory(namespace, opened.memory)
-          const read = await dreamingTool(opened.memory, run, action, this.dailyNotesEnabled ? { store: this.dailyNotes, namespace } : undefined)
+          const read = await dreamingTool(
+            opened.memory,
+            run,
+            action,
+            this.dailyNotesEnabled ? { store: this.dailyNotes, namespace } : undefined,
+            { store: this.topicDirectoryMd, namespace },
+          )
           result = read.result; evidenceIds = read.evidenceIds
         } finally { if (opened.owned) await opened.memory.close() }
       }
@@ -4355,7 +4723,16 @@ export class StrataGateRuntime {
         await this.dreamingMutate(namespace, run, { kind: 'suspend', reason: DREAMING_REPLAN_REASON, replanRequired: true })
         return { error: DREAMING_REPLAN_REASON, replanRequired: true }
       }
-      result = { error: error instanceof Error ? error.message : 'Tool failed' }
+      if (error instanceof TopicDirectoryMdConflictError) {
+        const opened = await this.openAdminMemory(namespace)
+        try {
+          await this.refreshExternalImportMemory(namespace, opened.memory)
+          const snapshot = await this.topicDirectoryMd.read(namespace)
+          const visible = dreamingEvents(opened.memory, run)
+          result = { error: error.message, conflictCode: error.code, currentVersion: snapshot.version,
+            currentDirectory: filterDirectoryMdForVisibleEvents(snapshot.content, visible).markdown }
+        } finally { if (opened.owned) await opened.memory.close() }
+      } else result = { error: error instanceof Error ? error.message : 'Tool failed' }
     }
     await this.dreamingMutate(namespace, run, { kind: 'checkpoint', trace: { ...action, result }, evidenceIds, estimatedTokens: 0 })
     return result

@@ -64,7 +64,7 @@ describe('Dreaming agent-driven failed job handling', () => {
     } finally { await runtime?.close(); await rm(directory, { recursive: true, force: true }) }
   })
 
-  it.each([true, false])('lets Dreaming inspect failedJobs in briefing and retry a topic job on demand (success=%s)', async success => {
+  it('omits retired legacy topic-projection jobs from Dreaming briefing and overview failure banners', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'sg-topic-recovery-'))
     const database = join(directory, 'memory.db'); const namespace = 'isolated:topic-recovery'
     let runtime: StrataGateRuntime | undefined
@@ -76,7 +76,6 @@ describe('Dreaming agent-driven failed job handling', () => {
       await memory.addEvent({ title: 'Topic event', summary: 'Retained', sourceBlockId: block.id, sourceMessageIds: [block.l5Raw[0]!.id] })
       const job = (await memory.claimNextTopicProjection())!
       await memory.failTopicProjection(job.jobId, new Error('original failure'))
-      expect(memory.exportSnapshot().memoryTopicState!.jobs.find(item => item.id === job.jobId)?.lastError).toBe('worker-failed')
       await memory.close()
       const db = new DatabaseSync(database)
       const row = db.prepare('SELECT payload_json FROM memory_topic_jobs WHERE namespace = ? AND id = ?').get(namespace, job.jobId) as { payload_json: string }
@@ -84,12 +83,7 @@ describe('Dreaming agent-driven failed job handling', () => {
       failed.attempts = 3; failed.nextRetryAt = null
       db.prepare('UPDATE memory_topic_jobs SET attempts = 3, payload_json = ? WHERE namespace = ? AND id = ?').run(JSON.stringify(failed), namespace, job.jobId)
       db.close()
-      const projector = vi.fn(async (input: any) => {
-        if (!success) throw new Error('topic model failed')
-        const ids = input.events.map((event: any) => event.id)
-        return { topics: [{ title: 'Topic', description: 'Topic', sourceEventIds: ids,
-          sections: [{ title: 'Details', sourceEventIds: ids }], overview: [] }] }
-      })
+      const projector = vi.fn(async () => ({ topics: [] }))
       const models = { isReady: () => true, onAdaptersUpdated: () => () => {}, topicProjector: projector,
         dreamingStep: async () => ({ tool: 'finish', args: {} }),
         runDetached: (_id: string, operation: () => Promise<unknown>) => operation() } as unknown as DshModelBridge
@@ -102,35 +96,19 @@ describe('Dreaming agent-driven failed job handling', () => {
       }, 'memory')
       const status = await runtime.adminDreamingControl(namespace, 'start') as any
       const run = status.run
-      // Starting Dreaming does NOT blindly invoke topicProjector
-      expect(run.failedJobRecovery).toEqual({ settled: 0, retried: 0, recovered: 0, remainingFailed: 1 })
+      expect(run.failedJobRecovery).toEqual({ settled: 0, retried: 0, recovered: 0, remainingFailed: 0 })
       expect(projector).not.toHaveBeenCalled()
 
-      // Dreaming opening briefing surfaces the failed job for the agent to inspect
+      // Dreaming opening briefing surfaces directoryMd + warehouse, not retired topic-projection failures
       const ctx = await runtime.dreamingContext(namespace, run.id)
       const payload = ctx.payload as any
-      expect(payload.failedJobsCount).toBe(1)
-      expect(payload.failedJobs[0]).toMatchObject({ kind: 'topic-projection', id: job.jobId })
+      expect(payload.failedJobsCount).toBeUndefined()
+      expect(payload.warehouse.total).toBe(1)
 
-      // Agent decides to retry via unified dreaming_write(target: 'job')
-      const retryResult = await runtime.dreamingExecute(namespace, run.id, {
-        tool: 'dreaming_write',
-        args: { target: 'job', kind: 'retry', jobKind: 'topic-projection', id: job.jobId },
-      }, run.epoch) as any
-      expect(retryResult).toMatchObject({ target: 'job', kind: 'retry', jobKind: 'topic-projection', id: job.jobId, recovered: success, remainingFailed: success ? 0 : 1 })
-      expect(projector).toHaveBeenCalledTimes(1)
-
-      const updatedStatus = await runtime.adminDreamingStatus(namespace) as any
-      expect(updatedStatus.run.failedJobRecovery).toEqual({ settled: 1, retried: 1, recovered: success ? 1 : 0, remainingFailed: success ? 0 : 1 })
-      const jobs = (await runtime.adminSnapshot(namespace))!.memoryTopicState!.jobs
-      expect(jobs.find(item => item.id === job.jobId)?.superseded).toBe(true)
-      expect(jobs.filter(item => !item.superseded).at(-1)).toMatchObject(success ? { status: 'completed' } : { status: 'failed', nextRetryAt: null })
-      if (!success) {
-        let response = ''; const res = { statusCode: 0, setHeader: () => {}, end: (body: string) => { response = body } }
-        await handleAdminRequest(runtime, { method: 'GET', url: '/api/stratagate/overview' }, res)
-        const detail = JSON.parse(response).namespaces.find((item: any) => item.namespace === namespace).failedJobDetails.find((item: any) => item.kind === 'topic-projection')
-        expect(detail.lastError).toBe('worker-failed: topic worker failed')
-      }
+      let response = ''; const res = { statusCode: 0, setHeader: () => {}, end: (body: string) => { response = body } }
+      await handleAdminRequest(runtime, { method: 'GET', url: '/api/stratagate/overview' }, res)
+      const nsRow = JSON.parse(response).namespaces.find((item: any) => item.namespace === namespace)
+      expect(nsRow.failedJobDetails.some((item: any) => item.kind === 'topic-projection')).toBe(false)
     } finally { await runtime?.close(); await rm(directory, { recursive: true, force: true }) }
   })
 

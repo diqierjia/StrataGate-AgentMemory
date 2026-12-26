@@ -76,7 +76,9 @@ import {
 import {
   TOPIC_DIRECTORY_VIEW_VERSION,
   eventTopicContext,
+  openTopicDirectoryFile,
   retryTopicProjection,
+  revertTopicDirectoryMd,
   topicDirectory,
   topicDirectoryProjection,
   topicEvents,
@@ -321,7 +323,7 @@ async function overview(runtime: StrataGateRuntime, cachedEntries?: readonly Adm
           : memoryTopicUnfinishedJobEventIds(job, topicState, topicVersions).length,
         blockIds: [], threadIds: [], blockDetails: [] }
     }
-    const topicStatus = summarizeDerivationJobs(topicJobs, (job) => job.status === 'completed')
+    const topicStatus = { processing: 0, retryable: 0, terminalFailed: 0, completed: summarizeDerivationJobs(topicJobs, (job) => job.status === 'completed').completed, blocked: 0 }
     const summaryJobs = snapshot.summaryJobs.filter(job => !(job.status === 'failed' && (job.dismissedAt || stale.has(`block-summary\0${job.blockId}`))))
     const extractionJobs = snapshot.extractionJobs.filter(job => !(job.status === 'failed' && (job.dismissedAt || stale.has(`event-extraction\0${job.blockId}`))))
     const summaryStatus = summarizeDerivationJobs(summaryJobs, (job) => job.status === 'succeeded' || job.status === 'skipped')
@@ -329,10 +331,9 @@ async function overview(runtime: StrataGateRuntime, cachedEntries?: readonly Adm
     const policy = runtime.adminGraphSettings?.()
     const graphWork = liveGraphProjection(snapshot, policy ? policy.enabled && !policy.paused : true)
     const graphStatus = graphWork.status
-    const failedJobs = summaryStatus.terminalFailed + extractionStatus.terminalFailed + graphStatus.terminalFailed + topicStatus.terminalFailed
-    const processingJobs = summaryStatus.processing + extractionStatus.processing + graphStatus.processing + topicStatus.processing
+    const failedJobs = summaryStatus.terminalFailed + extractionStatus.terminalFailed + graphStatus.terminalFailed
+    const processingJobs = summaryStatus.processing + extractionStatus.processing + graphStatus.processing
     const failedJobDetails = [
-      ...topicJobs.filter((job) => derivationJobState(job, job.status === 'completed') === 'terminal-failed').map(describeTopicJob),
       ...summaryJobs
         .filter((job) => derivationJobState(job, job.status === 'succeeded' || job.status === 'skipped') === 'terminal-failed')
         .map((job) => describeBlockJob('block-summary', job)),
@@ -344,7 +345,6 @@ async function overview(runtime: StrataGateRuntime, cachedEntries?: readonly Adm
         .map(describeGraphJob),
     ]
     const processingJobDetails = [
-      ...topicJobs.filter((job) => ['processing', 'retryable'].includes(derivationJobState(job, job.status === 'completed'))).map(describeTopicJob),
       ...snapshot.summaryJobs
         .filter((job) => derivationJobState(job, job.status === 'succeeded' || job.status === 'skipped') === 'processing'
           || derivationJobState(job, job.status === 'succeeded' || job.status === 'skipped') === 'retryable')
@@ -364,18 +364,16 @@ async function overview(runtime: StrataGateRuntime, cachedEntries?: readonly Adm
       ...snapshot.graphNodes.map(({ updatedAt }) => updatedAt),
       ...snapshot.usageReceipts.map(({ createdAt }) => createdAt),
     ].sort()
-    // Optional directory metadata must not turn a region read failure into a
-    // failure of the complete overview. The directory reader reports its own
-    // failure; diagnostics must keep recovery disabled until a revision exists.
     let topicDirectoryRevision: string | null = null
     let topicDirectoryReadError = false
     let directoryLayer: MemoryOverviewStats['layers']['directory'] | null = null
     try {
-      const projection = topicDirectoryProjection(snapshot, runtime.adminAgentMemoryRetrievalWeight?.() ?? 1)
+      const directoryMdSnapshot = await runtime.adminReadTopicDirectoryMd?.(namespace, snapshot)
+      const projection = topicDirectoryProjection(snapshot, runtime.adminAgentMemoryRetrievalWeight?.() ?? 1, { directoryMdSnapshot })
       topicDirectoryRevision = projection.data.revision
       directoryLayer = {
-        chapters: projection.chapters.length,
-        updatedAt: latestIso(projection.chapters.map((chapter) => chapter.updatedAt)),
+        chapters: projection.directoryMd.chapters.length || projection.chapters.length,
+        updatedAt: projection.directoryMd.updatedAt ?? latestIso(projection.chapters.map((chapter) => chapter.updatedAt)),
       }
     } catch {
       topicDirectoryReadError = true
@@ -992,18 +990,21 @@ async function dashboard(runtime: StrataGateRuntime, url: URL, ifNoneMatch: stri
   const agentMemoryWeight = runtime.adminAgentMemoryRetrievalWeight?.() ?? 1
   const sessionMemoryEnabled = runtime.sessionMemoryEnabled !== false
   const { dailyNotesScope, defaultSearchScope } = adminScopeSettings(runtime)
-  const etagFor = (entries: readonly { namespace: string; revision: number }[]): string => {
+  const etagFor = async (entries: readonly { namespace: string; revision: number }[]): Promise<string> => {
     const selectedNamespace = requestedNamespace || entries[0]?.namespace || ''
     const revisionKey = entries.map(({ namespace, revision }) => `${namespace}:${revision}`).join('|')
+    const mdVersion = selectedNamespace ? (await runtime.adminTopicDirectoryMdVersion?.(selectedNamespace).catch(() => '') ?? '') : ''
+    const dreamingSettings = runtime.dreamingSettings?.()
     const duplicateKey = JSON.stringify([
       entries.map(({ namespace }) => runtime.adminDuplicateRepairStatus?.(namespace) ?? null),
       entries.map(({ namespace }) => runtime.adminSurfaceSyncFingerprint?.(namespace, threadId || undefined) ?? ''),
       runtime.adminGraphSettings?.(), sessionMemoryEnabled, dailyNotesScope, defaultSearchScope, runtime.listWorkspaceProjectMetadata?.(),
+      mdVersion, dreamingSettings?.autoEnabled ?? null, dreamingSettings?.disabledNamespaces ?? null,
     ])
     return `"${createHash('sha256').update(`${STRATAGATE_DSH_VERSION}\0${TOPIC_DIRECTORY_VIEW_VERSION}\0${revisionKey}\0${selectedNamespace}\0${threadId}\0${agentMemoryWeight}\0${duplicateKey}\0${queryKey}`).digest('base64url').slice(0, 24)}"`
   }
   if (ifNoneMatch && typeof runtime.adminReadNamespaceRevisions === 'function') {
-    const etag = etagFor(await runtime.adminReadNamespaceRevisions())
+    const etag = await etagFor(await runtime.adminReadNamespaceRevisions())
     if (ifNoneMatch.split(',').map(value => value.trim()).includes(etag)) return { etag, notModified: true }
   }
   const entries = typeof runtime.adminReadDashboardEntries === 'function' && !url.searchParams.get('q')?.trim()
@@ -1012,7 +1013,7 @@ async function dashboard(runtime: StrataGateRuntime, url: URL, ifNoneMatch: stri
   const selected = requestedNamespace ? entries.find(({ namespace }) => namespace === requestedNamespace) : entries[0]
   // Include the plugin version so an upgraded server cannot validate an ETag
   // generated by the previous UI/server pair when the memory revision is unchanged.
-  const etag = etagFor(entries)
+  const etag = await etagFor(entries)
   if (ifNoneMatch.split(',').map((value) => value.trim()).includes(etag)) return { etag, notModified: true }
 
   const overviewValue = await overview(runtime, entries)
@@ -1053,13 +1054,37 @@ async function dashboard(runtime: StrataGateRuntime, url: URL, ifNoneMatch: stri
     .namespaces?.find(({ namespace }) => namespace === selected.namespace)
   let topicDirectoryData: ReturnType<typeof topicDirectoryProjection>['data']
   try {
-    topicDirectoryData = topicDirectoryProjection(selected.snapshot, agentMemoryWeight).data
+    const directoryMdSnapshot = await runtime.adminReadTopicDirectoryMd?.(selected.namespace, selected.snapshot)
+    const dreamingSchedule = runtime.getDreamingSchedule?.(selected.namespace, selected.snapshot) ?? null
+    topicDirectoryData = topicDirectoryProjection(selected.snapshot, agentMemoryWeight, {
+      directoryMdSnapshot,
+      dreamingSchedule,
+    }).data
   } catch {
     topicDirectoryData = {
       navigationOnly: true as const,
       dreaming: dreamingStatus(selected.snapshot.memoryTopicState?.dreaming, selected.snapshot.memoryTopicState?.dreamingSnapshots ?? []),
+      dreamingSchedule: runtime.getDreamingSchedule?.(selected.namespace, selected.snapshot) ?? null,
       revision: '',
       context: '',
+      directoryMd: {
+        exists: false,
+        migratedFromLegacy: false,
+        charCount: 0,
+        chapters: [],
+        estimatedTokens: 0,
+        targetBudget: 2_000,
+        overBudget: false,
+        needsReview: false,
+        hiddenBlockCount: 0,
+        staleRefs: [],
+        filePath: null,
+        updatedAt: null,
+        hasBackup: false,
+        backups: [],
+        version: null,
+      },
+      warehouse: { total: 0, preview: [] },
       topics: [],
       pending: { total: 0 },
       bootstrap: null,
@@ -1073,9 +1098,7 @@ async function dashboard(runtime: StrataGateRuntime, url: URL, ifNoneMatch: stri
       revision: selected.revision,
       overview: overviewValue,
       processing: Number(selectedOverview?.processingJobs ?? 0) > 0
-        || selectedOverview?.duplicateRepair?.status === 'pending'
-        || (topicDirectoryData.bootstrap !== null && topicDirectoryData.bootstrap.total > 0
-          && (topicDirectoryData.bootstrap.status === 'pending' || topicDirectoryData.bootstrap.status === 'running')),
+        || selectedOverview?.duplicateRepair?.status === 'pending',
       data: {
         events: eventResult.items ?? [],
         graph: graphResult,
@@ -1139,6 +1162,14 @@ const ADMIN_ROUTES = new Map<string, AdminRouteHandler>([
   ['/api/stratagate/topics/retry', async (runtime, req, url, res) => {
     if (req.method !== 'POST') throw new AdminHttpError(405, 'Topic retry requires POST')
     sendJson(res, 200, await retryTopicProjection(runtime, url))
+  }],
+  ['/api/stratagate/topics/open-file', async (runtime, req, url, res) => {
+    if (req.method !== 'POST') throw new AdminHttpError(405, 'Opening directory.md requires POST')
+    sendJson(res, 200, await openTopicDirectoryFile(runtime, url))
+  }],
+  ['/api/stratagate/topics/revert-md', async (runtime, req, url, res) => {
+    if (req.method !== 'POST') throw new AdminHttpError(405, 'Reverting directory.md requires POST')
+    sendJson(res, 200, await revertTopicDirectoryMd(runtime, url, req))
   }],
   ['/api/stratagate/letters/note', (runtime, req, url, res) => handleLettersNote(runtime, req, url, res)],
   ['/api/stratagate/dreaming', (runtime, req, url, res) => handleDreaming(runtime, req, url, res)],

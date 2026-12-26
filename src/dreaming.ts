@@ -4,6 +4,12 @@ import { DERIVATION_MAX_ATTEMPTS, TOPIC_MAX_ATTEMPTS, buildGraphViewIndex, effec
   normalizeMemoryTopicLabel,
   type BlockLevel, type DreamingEventRollbackRecord, type DreamingRun, type EventCard, type MemoryTopic, type StrataGate } from '@diqier/stratagate'
 import { memoryTopicSections, sortMemoryTopics, topicPage } from './topics.js'
+import {
+  computeWarehouseEvents,
+  filterDirectoryMdForVisibleEvents,
+  resolveVisibleDirectoryTopic,
+  type TopicDirectoryMdStore,
+} from './topic-directory-md.js'
 import type { DailyNotes } from './daily-notes.js'
 import { dailyDate } from './daily-notes.js'
 
@@ -127,7 +133,7 @@ function textPage(value: unknown, args: Record<string, unknown>): { content: str
 }
 export function dreamingEvents(memory: StrataGate, run: DreamingRun): EventCard[] {
   if (run.scope === 'memory') return (run.includeAgentEvents === false ? memory.listEvents() : memory.listAllEvents())
-    .filter(event => event.status !== 'forgotten' && event.status !== 'archived')
+    .filter(event => event.status !== 'forgotten' && event.status !== 'archived' && (!run.pendingAllowedEventIds || run.pendingAllowedEventIds.includes(event.id)))
   return memory.listAllEvents().filter(event => event.status !== 'forgotten' && event.status !== 'archived'
     && run.sourceVersions[event.id] === memoryTopicEventFingerprint(event))
 }
@@ -143,7 +149,13 @@ export interface DreamingFailedJobItem {
   deferral?: { version: string; reason: string }
 }
 
-export const STRATAGATE_VERSION = String((createRequire(import.meta.url)('../package.json') as { version: string }).version)
+export const STRATAGATE_VERSION = (() => {
+  try {
+    return String((createRequire(import.meta.url)('../package.json') as { version?: string }).version ?? 'unknown')
+  } catch {
+    return 'unknown'
+  }
+})()
 
 /** Lightweight read-only list of actionable failed jobs for Dreaming inspection (zero hydration). */
 export function listDreamingFailedJobs(memory: StrataGate, version = STRATAGATE_VERSION): DreamingFailedJobItem[] {
@@ -170,19 +182,42 @@ export function listDreamingFailedJobs(memory: StrataGate, version = STRATAGATE_
     items.push({ kind: 'graph-projection', id: job.id, sourceEventIds: job.sourceEventIds.slice(0, 8), attempts: job.attempts,
       lastError: safeSlice(job.lastError ?? '', 240), updatedAt: job.updatedAt, ...classify('graph-projection', job.id, job) })
   }
-  for (const job of memory.listTopicProjectionJobs()) {
-    if (job.status !== 'failed' || job.dismissedAt || job.superseded) continue
-    items.push({ kind: 'topic-projection', id: job.id, sourceEventIds: job.sourceEventIds.slice(0, 8), attempts: job.attempts,
-      lastError: safeSlice(job.lastError ?? '', 240), updatedAt: job.updatedAt, ...classify('topic-projection', job.id, job) })
-  }
   return items
+}
+
+export interface DreamingDirectoryMdOrientInfo {
+  exists: boolean
+  estimatedTokens: number
+  targetBudget: number
+  overBudget: boolean
+  needsReview: boolean
+  staleRefs: string[]
+  chapterCount: number
+  updatedAt: string | null
+  warehouseTotal: number
+  warehousePreview: Array<{ id: string; title: string; createdAt: string; status: EventCard['status'] }>
 }
 
 /** Deliberately bypasses Runtime's chat evidence batches and record-use hooks. */
 export async function dreamingTool(memory: StrataGate, run: DreamingRun, action: DreamingAction,
-  notes?: { store: DailyNotes; namespace: string }): Promise<{ result: unknown; evidenceIds: string[] }> {
+  notes?: { store: DailyNotes; namespace: string },
+  directoryMd?: { store: TopicDirectoryMdStore; namespace: string }): Promise<{ result: unknown; evidenceIds: string[] }> {
   const { tool, args } = action
   const events = dreamingEvents(memory, run)
+  if (tool === 'dreaming_search' && run.scope === 'memory' && args.kind === 'warehouse') {
+    const query = typeof args.query === 'string' ? args.query.trim().toLowerCase() : ''
+    const warehouse = computeWarehouseEvents(events, memory.getMemoryTopicState())
+      .filter((event) => !query || `${event.title} ${event.summary}`.toLowerCase().includes(query))
+      .map((event) => ({
+        id: event.id,
+        title: event.title,
+        summary: safeSlice(event.summary, 420),
+        createdAt: event.createdAt,
+        status: event.status,
+        scope: event.scope,
+      }))
+    return { result: page(warehouse, args), evidenceIds: [] }
+  }
   if (tool === 'dreaming_search' && run.scope === 'memory' && args.kind === 'failed_jobs') {
     const query = typeof args.query === 'string' ? args.query.trim().toLowerCase() : ''
     const items = listDreamingFailedJobs(memory).filter(item => (!args.status || item.category === args.status) && (!args.jobKind || item.kind === args.jobKind) && (!query
@@ -227,6 +262,9 @@ export async function dreamingTool(memory: StrataGate, run: DreamingRun, action:
   }
   const allowed = new Set(events.map(event => event.id))
   const topics = memory.listMemoryTopics([...allowed]).filter(topic => !topic.isFallback)
+  const resolveTopic = async (id: unknown) => typeof id !== 'string' ? null
+    : directoryMd ? resolveVisibleDirectoryTopic(directoryMd.store, directoryMd.namespace, events, topics, id)
+    : topics.find(topic => topic.id === id) ?? null
   const evidenceIds: string[] = []
   if (tool === 'memory_list_topics' || (tool === 'dreaming_search' && args.kind === 'topics')) {
     const listed = topicPage(topics, events, {
@@ -255,6 +293,11 @@ export async function dreamingTool(memory: StrataGate, run: DreamingRun, action:
     return { result: listed, evidenceIds }
   }
   if (tool === 'memory_expand_topic' || (tool === 'dreaming_read' && args.kind === 'topic')) {
+    if (typeof args.id === 'string' && args.id.startsWith('md-ch:')) {
+      const chapter = await resolveTopic(args.id)
+      if (!chapter || !('sections' in chapter)) throw new Error('Unknown topic')
+      return { result: { ...chapter, anchorOnly: true }, evidenceIds }
+    }
     const topic = topics.find(t => t.id === args.id)
     if (!topic) throw new Error('Unknown topic')
     const membershipSections = memoryTopicMembershipSections(topic)
@@ -328,7 +371,7 @@ export async function dreamingTool(memory: StrataGate, run: DreamingRun, action:
     const offset = integer(args.offset, 0, Number.MAX_SAFE_INTEGER)
     const limit = Math.max(1, integer(args.limit, 12, 20))
     if (args.kind === 'events') {
-      const topic = args.topicId === undefined ? null : topics.find(t => t.id === args.topicId)
+      const topic = args.topicId === undefined ? null : await resolveTopic(args.topicId)
       if (args.topicId !== undefined && !topic) throw new Error('Unknown topic')
       const ids = topic ? topic.sourceEventIds : [...allowed]
       const results = await memory.searchEvents(args.query, { eventIds: ids, offset, limit, trackRetrieval: false })
@@ -338,7 +381,8 @@ export async function dreamingTool(memory: StrataGate, run: DreamingRun, action:
         summary: safeSlice(event.summary, 1500), scope: event.scope, temporal: event.temporal, needsFullRead: event.summary.length > 1500,
       }))
       // Search hits are navigation; source details are either in the initial batch or read explicitly.
-      return { result: { items, offset, nextOffset: items.length === limit ? offset + items.length : null }, evidenceIds }
+      return { result: { items, offset, nextOffset: items.length === limit ? offset + items.length : null,
+        ...(typeof args.topicId === 'string' && args.topicId.startsWith('md-ch:') ? { anchorOnly: true } : {}) }, evidenceIds }
     }
     if (args.kind === 'raw') {
       // Only expose messages actually cited by surviving frozen Event evidence.
@@ -372,6 +416,32 @@ export async function dreamingTool(memory: StrataGate, run: DreamingRun, action:
     throw new Error('Unknown search kind')
   }
   if (tool === 'dreaming_read') {
+    if (run.scope === 'memory' && args.kind === 'directory') {
+      if (!directoryMd) throw new Error('Markdown topic directory is unavailable')
+      const snap = await directoryMd.store.ensureMigrated(directoryMd.namespace, topics, events, () => memory.seedDreamingWatermarkFromProjectedVersions())
+      const filtered = filterDirectoryMdForVisibleEvents(snap.content, events)
+      const warehouseTotal = computeWarehouseEvents(events, memory.getMemoryTopicState()).length
+      return {
+        result: {
+          exists: snap.exists,
+          content: filtered.markdown,
+          version: snap.version,
+          estimatedTokens: estimateTokens(filtered.markdown),
+          targetBudget: snap.targetBudget,
+          overBudget: estimateTokens(filtered.markdown) > snap.targetBudget,
+          needsReview: filtered.needsReview,
+          staleRefs: filtered.staleRefs,
+          hiddenBlockCount: filtered.hiddenBlockCount,
+          warehouseTotal,
+          filePath: snap.filePath,
+          updatedAt: snap.updatedAt,
+          ...(filtered.needsReview
+            ? { note: `有 ${filtered.hiddenBlockCount} 处引用指向已遗忘或隐藏的事件，已在视图中自动过滤；如需从文件落盘彻底清理，可直接用 dreaming_write(target:"directory", kind:"write") 写回精简后的全文。` }
+            : {}),
+        },
+        evidenceIds,
+      }
+    }
     if (typeof args.id !== 'string') throw new Error('id is required')
     if (args.kind === 'event') {
       const event = resolveEventByIdOrPrefix(events, args.id)
@@ -437,7 +507,12 @@ export async function dreamingTool(memory: StrataGate, run: DreamingRun, action:
   throw new Error('Unknown Dreaming tool')
 }
 
-export function dreamingPayload(memory: StrataGate, run: DreamingRun, timeZone = 'Asia/Shanghai'): unknown {
+export function dreamingPayload(
+  memory: StrataGate,
+  run: DreamingRun,
+  timeZone = 'Asia/Shanghai',
+  directoryMdInfo?: DreamingDirectoryMdOrientInfo | null,
+): unknown {
   const unit = run.units[run.cursor]!
   if (run.scope === 'memory') {
     const visible = new Set(memory.dreamingMessages().map(message => message.id))
@@ -586,6 +661,24 @@ export function dreamingPayload(memory: StrataGate, run: DreamingRun, timeZone =
         .filter(item => item.status === 'needs-review' && unit.experienceIds?.includes(item.id))
         .slice(0, DREAMING_CHANGE_PREVIEW_LIMIT).map(({ id, title }) => ({ id, title })) : [],
       noteDates: (unit.noteDates ?? []).slice(0, DREAMING_CHANGE_PREVIEW_LIMIT), graphEnabled: memory.graphEnabled,
+      ...(directoryMdInfo
+        ? {
+            directoryMd: {
+              exists: directoryMdInfo.exists,
+              estimatedTokens: directoryMdInfo.estimatedTokens,
+              targetBudget: directoryMdInfo.targetBudget,
+              overBudget: directoryMdInfo.overBudget,
+              needsReview: directoryMdInfo.needsReview,
+              ...(directoryMdInfo.staleRefs.length ? { staleRefs: directoryMdInfo.staleRefs } : {}),
+              chapterCount: directoryMdInfo.chapterCount,
+              updatedAt: directoryMdInfo.updatedAt,
+            },
+            warehouse: {
+              total: directoryMdInfo.warehouseTotal,
+              preview: directoryMdInfo.warehousePreview,
+            },
+          }
+        : {}),
       ...(directoryOverview ? { directoryOverview } : {}),
       ...(Object.keys(todayAndChanged).length ? { todayAndChanged } : {}),
       ...(() => {

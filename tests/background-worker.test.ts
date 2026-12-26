@@ -217,7 +217,7 @@ describe('Issue #128 indexed background discovery', () => {
     } finally { await runtime.close() }
   }, 30_000)
 
-  it('opens only the namespace with work and schedules Summary, Extraction, Graph and dynamic Topic without a Job', async () => {
+  it('opens only the namespace with work and schedules Summary, Extraction, Graph while keeping legacy topicProjector retired', async () => {
     const database = await databasePath()
     for (const namespace of ['idle:a', 'idle:b', 'busy']) {
       const seed = await StrataGate.open({ database, namespace, blockTurnSize: 1, summarizer: summary })
@@ -245,7 +245,10 @@ describe('Issue #128 indexed background discovery', () => {
       await runtime.adminGraphControl('enable', preview.token)
       opens.mockClear()
       await poll(runtime)
-      for (const call of Object.values(calls)) expect(call).toHaveBeenCalledTimes(1)
+      expect(calls.summary).toHaveBeenCalledTimes(1)
+      expect(calls.extraction).toHaveBeenCalledTimes(1)
+      expect(calls.graph).toHaveBeenCalledTimes(1)
+      expect(calls.topic).not.toHaveBeenCalled()
       expect(opens.mock.calls.every(([options]) => options.namespace === 'busy')).toBe(true)
       expect(opens).toHaveBeenCalledTimes(1)
       await poll(runtime)
@@ -301,7 +304,7 @@ describe('Issue #128 indexed background discovery', () => {
     } finally { await runtime.close() }
   })
 
-  it('skips full loading while historical Topic allowance is exhausted, then resumes at reset', async () => {
+  it('never wakes or loads idle historical namespaces for retired legacy Topic projection', async () => {
     const database = await databasePath()
     const seed = await StrataGate.open({ database, namespace: 'history', blockTurnSize: 1, summarizer: summary,
       graphEnabled: true, graphProjector: models.graphProjector })
@@ -311,26 +314,14 @@ describe('Issue #128 indexed background discovery', () => {
     const graph = (await seed.claimNextGraphProjection())!; await seed.completeGraphProjection(graph.jobId, { reason: 'none', nodes: [], edges: [] })
     const snapshot = seed.exportSnapshot(); delete snapshot.memoryTopicState
     const storage = new SqliteStorage({ filename: database }); await storage.save('history', snapshot, seed.storageRevision); await storage.close(); await seed.close()
-    const metadata = new DshMetadataStore(database)
-    for (let call = 0; call < TOPIC_BOOTSTRAP_WINDOW_CALLS; call++) expect(metadata.reserveTopicBootstrapCall()).toBe(true)
-    metadata.close()
     const topic = vi.fn(async (context: TopicProjectionContext) => ({ topics: [{ title: 'History', description: 'Historical project.',
       sourceEventIds: context.events.map(({ id }) => id), sections: [{ title: 'Decisions', sourceEventIds: context.events.map(({ id }) => id) }], overview: [] }] }))
     const loads = vi.spyOn(SqliteStorage.prototype, 'load')
     const runtime = runtimeFor(database, { topicProjector: topic })
     try {
       await poll(runtime); await poll(runtime)
-      expect(loads).not.toHaveBeenCalled(); expect(topic).not.toHaveBeenCalled()
-      const db = new DatabaseSync(database)
-      db.prepare("UPDATE stratagate_dsh_settings SET value = ? WHERE key = 'topicBootstrapBudget'").run(JSON.stringify({ used: 2, resetAt: Date.now() - 1 }))
-      db.close()
-      // Reading the clock twice across a millisecond boundary must not make
-      // an available allowance look like a future deadline.
-      let clock = Date.now()
-      vi.spyOn(Date, 'now').mockImplementation(() => ++clock)
-      await poll(runtime)
-      expect(topic).toHaveBeenCalledTimes(1)
-      expect(loads.mock.calls.map(([namespace]) => namespace)).toEqual(['history'])
+      expect(loads).not.toHaveBeenCalled()
+      expect(topic).not.toHaveBeenCalled()
     } finally { await runtime.close() }
   })
 
@@ -531,7 +522,7 @@ describe('Issue #128 indexed background discovery', () => {
     }
   })
 
-  it('propagates topic projection StorageConflictError cleanly without marking the topic job failed', async () => {
+  it('does not invoke retired legacy topicProjector during background polling', async () => {
     const database = await databasePath()
     const session = { id: 'topic-conflict', header: { cwd: 'C:\\topic-conflict' }, snapshotEvents: () => [] } as unknown as Session
     const errors = vi.fn()
@@ -548,10 +539,9 @@ describe('Issue #128 indexed background discovery', () => {
       } finally { await seed.close() }
 
       const live = await space(session)
-      vi.spyOn(live, 'completeTopicProjection').mockRejectedValue(new StorageConflictError(namespace, 1, 2))
       await poll(runtime)
 
-      expect(topicProjector).toHaveBeenCalledTimes(1)
+      expect(topicProjector).not.toHaveBeenCalled()
       expect(errors).not.toHaveBeenCalled()
       expect(live.listTopicProjectionJobs().filter((job) => job.status === 'failed')).toHaveLength(0)
     } finally { await runtime.close() }

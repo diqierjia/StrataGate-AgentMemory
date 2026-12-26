@@ -279,6 +279,12 @@ export function legacyMemoryTopicEventFingerprints(event: EventCard): string[] {
   return unique(candidates);
 }
 
+/** An event-specific V2 watermark takes precedence over its legacy baseline. */
+export function isEventWatermarkSatisfied(event: EventCard, watermark: Record<string, string> = {}, projected: Record<string, string> = {}): boolean {
+  const stored = watermark[`event:${event.id}`] ?? projected[event.id];
+  return stored !== undefined && (stored === memoryTopicEventFingerprint(event) || legacyMemoryTopicEventFingerprints(event).includes(stored));
+}
+
 function topicTemporal(event: EventCard): EventCard['temporal'] {
   // These Graph references are a derived index, never topic evidence.
   const { participantNodeIds: _nodes, ...temporal } = normalizeEventTemporal(event.temporal);
@@ -468,6 +474,46 @@ export class MemoryTopicDirectory {
     this.state.dreaming = run;
     pruneSettledDreamingRun(this.state.dreaming);
     this.stateRevision++;
+  }
+
+  seedDreamingWatermarkFromProjectedVersions(): number {
+    const missing = Object.entries(this.state.projectedVersions).filter(([id]) => this.state.dreamingWatermark?.[`event:${id}`] === undefined);
+    if (!missing.length) return 0;
+    const watermark = (this.state.dreamingWatermark ??= {});
+    for (const [id, version] of missing) watermark[`event:${id}`] = version;
+    this.stateRevision++;
+    return missing.length;
+  }
+
+  advanceDreamingWatermark(run: DreamingRun, events: readonly EventCard[], eventIds: readonly string[]): number {
+    if (!eventIds.length) return 0;
+    const visibleEvents = events.filter(visible);
+    const byId = new Map(visibleEvents.map((event) => [event.id, event]));
+    const watermark = (this.state.dreamingWatermark ??= {});
+    const discovery = (run.discoveryVersions ??= {});
+    let advanced = 0;
+    for (const rawId of eventIds) {
+      const trimmed = typeof rawId === 'string' ? rawId.trim().replace(/^\[|\]$/g, '') : '';
+      if (!trimmed) continue;
+      let event = byId.get(trimmed);
+      if (!event && trimmed.length >= 8) {
+        const matches = visibleEvents.filter((candidate) => candidate.id.startsWith(trimmed));
+        if (matches.length === 1) event = matches[0];
+      }
+      if (!event) continue;
+      const key = `event:${event.id}`;
+      const fp = memoryTopicEventFingerprint(event);
+      if (watermark[key] !== fp || discovery[key] !== fp) {
+        watermark[key] = fp;
+        discovery[key] = fp;
+        advanced++;
+      }
+    }
+    if (advanced > 0) {
+      this.state.dreaming = run;
+      this.stateRevision++;
+    }
+    return advanced;
   }
 
   recordDreamingSnapshot(record: DreamingEventRollbackRecord): void {

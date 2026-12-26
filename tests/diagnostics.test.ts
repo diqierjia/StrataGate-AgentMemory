@@ -5,13 +5,21 @@ import { DatabaseSync } from 'node:sqlite'
 import { createRequire } from 'node:module'
 import type { StreamChunk } from '@deepseek-ai/dsh-llm'
 import { describe, expect, it, vi } from 'vitest'
-import { DiagnosticsRecorder, diagnosticText, formatLocalDay, observeModelStream } from '../src/diagnostics.js'
+import { containsCredentials, DiagnosticsRecorder, diagnosticText, formatLocalDay, observeModelStream } from '../src/diagnostics.js'
 
 const scope = { namespace: 'test:one', stage: 'extractor' as const }
 const route = { provider: 'test', model: 'test' }
 async function consume(stream: AsyncIterable<StreamChunk>) { const chunks = []; for await (const chunk of stream) chunks.push(chunk); return chunks }
 
 describe('local operational diagnostics', () => {
+  it.each(['Bearer abc', 'Token abc', 'basic abcdefgh', 'token mysecret', 'Bearer abc!def', 'Token abc!def', 'Authorization: basic a', 'password=a', 'Password=ab'])('fully redacts %s', value => {
+    expect(containsCredentials(value)).toBe(true)
+    expect(diagnosticText(value)).toBe('[credential]')
+  })
+  it.each(['Token 预算 2000', 'token 消耗', 'Token budget', 'Token budget.', 'Basic 认证', 'basic authentication', '(Token limit)'])('keeps ordinary documentation: %s', value => {
+    expect(containsCredentials(value)).toBe(false)
+    expect(diagnosticText(value)).toBe(value)
+  })
   it('discounts legacy daily cache reads before and after merging new usage', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'diagnostics-legacy-'))
     const filename = join(directory, 'memory.db')

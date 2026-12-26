@@ -900,7 +900,1541 @@
       return renderSettings(progressCard)
     }
 
-    function TopicDirectory({ directory, namespace, active = true, openEvent, onDirectoryChanged }) {
+    const MD_BOOKSHELF_STYLES = `
+      .sg-long-explorer,.sg-md-shell{--sg-book-moss:color-mix(in srgb,#607f4e 76%,var(--sg-text));--sg-book-moss-deep:color-mix(in srgb,#607f4e 58%,var(--sg-text));--sg-book-moss-soft:color-mix(in srgb,#607f4e 9%,var(--sg-page));--sg-book-ribbon:color-mix(in srgb,#607f4e 28%,var(--sg-text))}
+      .sg-long-explorer,.sg-long-explorer .sg-pg-head h2,.sg-md-head-tools,.sg-md-shell,.sg-md-shell button{font-family:var(--sg-sans);font-variant-numeric:tabular-nums}
+      .sg-long-explorer .sg-pg-head{margin-bottom:14px}
+      .sg-long-explorer .sg-pg-head h2{font:700 22px var(--sg-serif);letter-spacing:0;color:var(--sg-ink)}
+      .sg-long-explorer .sg-pg-end{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+      .sg-md-head-tools{display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap}
+      .sg-md-gauge-pill{display:inline-flex;align-items:center;gap:7px;height:29px;padding:0 10px;border-radius:7px;border:1px solid color-mix(in srgb,var(--sg-book-moss) 26%,var(--sg-border));background:var(--sg-book-moss-soft);color:var(--sg-book-moss-deep);font:500 11.5px var(--sg-mono);white-space:nowrap}
+      .sg-md-gauge-pill.is-over{border-color:color-mix(in srgb,var(--sg-sand) 34%,var(--sg-border));background:var(--sg-sand-soft);color:var(--sg-sand-deep)}
+      .sg-md-gauge-bar{width:30px;height:3.5px;border-radius:99px;background:color-mix(in srgb,var(--sg-text) 10%,var(--sg-page));overflow:hidden;display:inline-flex;flex:0 0 auto}
+      .sg-md-gauge-pill.is-over .sg-md-gauge-bar{background:color-mix(in srgb,var(--sg-sand) 24%,var(--sg-page))}
+      .sg-md-gauge-fill{height:100%;border-radius:99px;background:var(--sg-book-moss);transition:width .24s ease}
+      .sg-md-gauge-pill.is-over .sg-md-gauge-fill{background:var(--sg-sand)}
+      .sg-md-head-btn{display:inline-flex;align-items:center;gap:5px;height:29px;padding:0 10px;border-radius:7px;border:1px solid var(--sg-border);background:var(--sg-page);color:var(--sg-text);font-size:12px;font-weight:500;cursor:pointer;white-space:nowrap;transition:transform .14s cubic-bezier(.22,1,.36,1),border-color .14s ease,color .14s ease,background .14s ease}
+      .sg-md-head-btn:hover:not(:disabled){border-color:var(--sg-book-moss);color:var(--sg-book-moss-deep);background:var(--sg-book-moss-soft)}
+      .sg-md-head-btn:active:not(:disabled){transform:scale(.96)}
+      .sg-md-head-btn:disabled{opacity:.55;cursor:default}
+      .sg-md-head-btn svg{flex:0 0 auto;opacity:.82}
+      .sg-md-modal-backdrop{position:fixed;inset:0;z-index:2147482050;background:rgba(16,22,18,.44);display:flex;align-items:center;justify-content:center;padding:20px}
+      .sg-md-modal-card{width:min(468px,100%);max-height:min(560px,calc(100vh - 40px));overflow:auto;border-radius:14px;background:var(--sg-page);border:1px solid var(--sg-border);box-shadow:0 24px 60px rgba(14,24,18,.24);padding:20px 22px 18px;display:flex;flex-direction:column;gap:12px;font-family:var(--sg-sans);font-variant-numeric:tabular-nums;text-align:left;animation:sg-md-apple-pop .24s cubic-bezier(.22,1.12,.36,1) both}
+      .sg-md-modal-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
+      .sg-md-modal-title{margin:0;font-size:16px;font-weight:700;color:var(--sg-ink);line-height:1.35}
+      .sg-md-modal-close{border:0;background:transparent;color:var(--sg-muted);font-size:18px;line-height:1;padding:2px 4px;cursor:pointer;border-radius:6px}
+      .sg-md-modal-close:hover{color:var(--sg-ink);background:color-mix(in srgb,var(--sg-text) 6%,transparent)}
+      .sg-md-modal-desc{margin:0;font-size:12.5px;line-height:1.6;color:var(--sg-muted)}
+      .sg-md-snap-list{display:flex;flex-direction:column;gap:7px;max-height:260px;overflow-y:auto;padding-right:2px}
+      .sg-md-snap-item{display:flex;align-items:center;gap:10px;width:100%;padding:9px 12px;border-radius:10px;border:1px solid var(--sg-border);background:var(--sg-page);color:var(--sg-text);text-align:left;cursor:pointer;transition:border-color .15s ease,background .15s ease}
+      .sg-md-snap-item:hover:not(:disabled){border-color:var(--sg-book-moss);background:color-mix(in srgb,var(--sg-book-moss) 5%,var(--sg-page))}
+      .sg-md-snap-item.is-selected{border-color:var(--sg-book-moss);background:var(--sg-book-moss-soft);box-shadow:0 0 0 1px color-mix(in srgb,var(--sg-book-moss) 24%,transparent)}
+      .sg-md-snap-item:disabled{opacity:.54;cursor:default}
+      .sg-md-snap-radio{width:15px;height:15px;border-radius:50%;border:1.5px solid var(--sg-border);flex:0 0 15px;display:grid;place-items:center}
+      .sg-md-snap-item.is-selected .sg-md-snap-radio{border-color:var(--sg-book-moss)}
+      .sg-md-snap-item.is-selected .sg-md-snap-radio:after{content:"";width:7px;height:7px;border-radius:50%;background:var(--sg-book-moss)}
+      .sg-md-snap-body{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+      .sg-md-snap-label{display:flex;align-items:center;gap:6px;font-size:12.5px;font-weight:600;color:var(--sg-ink)}
+      .sg-md-snap-same{padding:1px 6px;border-radius:999px;font-size:10.5px;font-weight:500;background:color-mix(in srgb,var(--sg-text) 7%,var(--sg-page));color:var(--sg-muted)}
+      .sg-md-snap-time{font-size:11.5px;color:var(--sg-muted)}
+      .sg-md-snap-size{flex:0 0 auto;font-size:11.5px;font-weight:600;color:var(--sg-book-moss-deep);padding:2px 8px;border-radius:999px;background:var(--sg-book-moss-soft)}
+      .sg-md-modal-err{margin:0;padding:8px 10px;border-radius:8px;background:color-mix(in srgb,var(--sg-danger) 9%,var(--sg-page));color:var(--sg-danger);font-size:12px}
+      .sg-md-modal-acts{display:flex;align-items:center;justify-content:flex-end;gap:8px;margin-top:4px;padding-top:12px;border-top:1px solid var(--sg-hair)}
+      .sg-md-modal-cancel{padding:7px 14px;border-radius:8px;border:1px solid var(--sg-border);background:var(--sg-page);color:var(--sg-text);font-size:12.5px;font-weight:600;cursor:pointer}
+      .sg-md-modal-cancel:hover:not(:disabled){border-color:var(--sg-ink)}
+      .sg-long-explorer .sg-md-modal-confirm,.sg-md-shell .sg-md-modal-confirm{padding:7px 15px;border-radius:8px;border:0;background:var(--sg-book-moss);color:var(--sg-page);font-size:12.5px;font-weight:600;cursor:pointer}
+      .sg-long-explorer .sg-md-modal-confirm:hover:not(:disabled),.sg-md-shell .sg-md-modal-confirm:hover:not(:disabled){background:var(--sg-book-moss-deep);color:var(--sg-page)}
+      .sg-long-explorer .sg-md-modal-confirm:disabled,.sg-md-shell .sg-md-modal-confirm:disabled{opacity:.5;cursor:default;color:var(--sg-page)}
+      .sg-md-inline-tools{display:flex;align-items:center;justify-content:flex-end;gap:8px;flex-wrap:wrap;margin:0 0 10px}
+      .sg-md-action-note{margin:0 0 10px;padding:7px 12px;border-radius:8px;background:var(--sg-book-moss-soft);border:1px solid color-mix(in srgb,var(--sg-book-moss) 26%,var(--sg-border));font-size:12px;color:var(--sg-text)}
+      .sg-md-action-note.error{background:color-mix(in srgb,var(--sg-danger) 8%,var(--sg-page));color:var(--sg-danger);border-color:color-mix(in srgb,var(--sg-danger) 32%,var(--sg-border))}
+      .sg-md-review-note{margin:0 0 12px;padding:8px 12px;border:1px solid color-mix(in srgb,var(--sg-sand) 38%,var(--sg-border));border-radius:8px;background:var(--sg-sand-soft);color:var(--sg-sand-deep);font-size:12px;line-height:1.55}
+      /* ================= OLIVE MOSS LINEN BOOK + APPLE FLUID STAGE ================= */
+      .sg-md-shell{position:relative;display:flex;flex-direction:column}
+      .sg-md-hardcover{position:relative;z-index:3;padding:2px 2.5px 5px 2.5px;border-radius:9px;background:color-mix(in srgb,#607f4e 24%,var(--sg-border));border:1px solid color-mix(in srgb,#607f4e 32%,var(--sg-border));box-shadow:0 4px 14px color-mix(in srgb,var(--sg-text) 4%,transparent)}
+      .sg-md-paper-stage{position:relative;min-height:416px;background:var(--sg-page);border:1px solid color-mix(in srgb,#607f4e 24%,var(--sg-border));border-radius:6px;box-shadow:0 2px 0 -1px var(--sg-page),0 3px 0 -1px color-mix(in srgb,#607f4e 26%,var(--sg-border));overflow:visible}
+      .sg-md-paper-stage.is-animating{overflow:hidden}
+      .sg-md-ribbon{position:absolute;top:-1px;right:22px;width:15px;height:30px;color:var(--sg-book-moss);z-index:35;pointer-events:none;filter:drop-shadow(0 1px 2px rgba(0,0,0,.09))}
+      .sg-md-view-layer{position:relative;background:var(--sg-page);border-radius:5px;will-change:transform,opacity,clip-path}
+      .sg-md-view-layer.is-overlay{position:absolute;inset:0;overflow:hidden}
+      .sg-md-view-layer.is-inactive{pointer-events:none}
+      .sg-md-scrim{position:absolute;inset:0;border-radius:5px;background:#141c17;opacity:0;pointer-events:none;z-index:12;will-change:opacity}
+      .sg-md-reader-shadow-host{position:relative;z-index:18}
+      .sg-md-reader-shadow-host.is-overlay{position:absolute;inset:0;pointer-events:none}
+      .sg-md-reader-shadow-host.has-shadow > .sg-md-view-layer{box-shadow:inset 0 0 0 1px var(--sg-border)}
+      .sg-md-reader-shadow-host.is-overlay > .sg-md-view-layer{pointer-events:auto}
+      .sg-md-reader-shadow-host.is-overlay > .sg-md-view-layer.is-inactive{pointer-events:none}
+      /* Level 1: Balanced 2-Page Open Book TOC (Center spine crease ONLY here!) */
+      .sg-md-spread{display:grid;grid-template-columns:1fr 1fr;min-height:416px;position:relative;border-radius:5px;background:var(--sg-page)}
+      .sg-md-spread:after{content:"";position:absolute;top:0;bottom:0;left:50%;width:28px;transform:translateX(-50%);background:linear-gradient(90deg,transparent 0%,color-mix(in srgb,var(--sg-text) 3.5%,transparent) 47%,color-mix(in srgb,var(--sg-text) 10%,var(--sg-page)) 50%,color-mix(in srgb,var(--sg-text) 2.5%,transparent) 53%,transparent 100%);pointer-events:none;z-index:3}
+      .sg-md-leaf{padding:18px 32px 14px;display:flex;flex-direction:column;min-width:0}
+      .sg-md-leaf.is-left{padding-right:36px}
+      .sg-md-leaf.is-right{padding-left:36px}
+      .sg-md-leaf-hdr{display:flex;align-items:center;justify-content:space-between;min-height:30px;padding-bottom:9px;margin-bottom:12px;border-bottom:1px solid var(--sg-hair)}
+      .sg-md-leaf.is-right .sg-md-leaf-hdr{padding-right:26px}
+      .sg-md-leaf-hdr h3{margin:0;font:700 15px var(--sg-serif);letter-spacing:.38em;padding-left:.38em;color:var(--sg-ink)}
+      .sg-md-leaf-hdr span{color:var(--sg-muted);font:500 11.5px var(--sg-mono)}
+      .sg-md-leaf-hdr.is-spacer h3{visibility:hidden}
+      .sg-md-ch-grp{margin-bottom:12px}
+      .sg-md-ch-grp:last-of-type{margin-bottom:10px}
+      .sg-md-ch-row{display:flex;align-items:baseline;gap:9px;width:100%;padding:3.5px 10px;margin:0 -10px 3px;border:0;border-radius:7px;background:transparent;text-align:left;cursor:pointer;transition:background .16s ease,transform .18s cubic-bezier(.22,1,.36,1)}
+      .sg-md-ch-row:hover:not(:disabled){background:var(--sg-book-moss-soft)}
+      .sg-md-ch-row:active:not(:disabled){transform:scale(.985);background:color-mix(in srgb,var(--sg-book-moss) 15%,var(--sg-page))}
+      .sg-md-ch-row:disabled{cursor:default;opacity:.7}
+      .sg-md-ch-ord{font-size:12px;font-weight:600;color:var(--sg-book-moss);white-space:nowrap;flex:0 0 auto}
+      .sg-md-ch-name{font-size:14px;font-weight:700;color:var(--sg-ink);flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+      .sg-md-sec-btn{display:flex;align-items:baseline;gap:8px;width:100%;padding:4px 10px 4px 14px;margin:0 -10px;border:0;border-radius:7px;background:transparent;text-align:left;cursor:pointer;color:var(--sg-text);font-size:13px;line-height:1.48;transition:background .16s ease,color .16s ease,transform .2s cubic-bezier(.22,1,.36,1)}
+      .sg-md-sec-btn:hover{background:var(--sg-book-moss-soft);color:var(--sg-book-moss-deep);transform:translateX(3px)}
+      .sg-md-sec-btn:active{transform:scale(.982) translateX(2px);background:color-mix(in srgb,var(--sg-book-moss) 15%,var(--sg-page))}
+      .sg-md-sec-btn.is-last{background:var(--sg-book-moss-soft);color:var(--sg-book-moss-deep);font-weight:600}
+      .sg-md-sec-num{font:500 11.5px var(--sg-mono);color:var(--sg-muted);min-width:24px;flex:0 0 auto}
+      .sg-md-sec-title{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+      .sg-md-toc-badge{flex:0 0 auto;padding:0 6px;border-radius:999px;background:color-mix(in srgb,var(--sg-text) 5%,transparent);font:400 10.5px/1.55 var(--sg-sans);color:var(--sg-muted);font-variant-numeric:tabular-nums;white-space:nowrap}
+      .sg-md-sec-btn.is-last .sg-md-toc-badge{background:color-mix(in srgb,var(--sg-book-moss) 16%,transparent);color:var(--sg-book-moss-deep);font-weight:550}
+      .sg-md-sec-arrow{margin-left:auto;padding-left:6px;font-size:11.5px;color:var(--sg-book-moss-deep);opacity:0;flex:0 0 auto;transition:opacity .16s ease,transform .16s ease}
+      .sg-md-sec-btn:hover .sg-md-sec-arrow,.sg-md-sec-btn.is-last .sg-md-sec-arrow{opacity:.72;transform:translateX(2px)}
+      .sg-md-leaf-foot{margin-top:auto;padding-top:10px;border-top:1px solid var(--sg-hair);display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:28px;font-size:11.5px;line-height:1.3;color:var(--sg-muted)}
+      .sg-md-empty-spread{display:flex;flex-direction:column;justify-content:center;align-items:center;text-align:center;gap:8px;min-height:416px;padding:40px 24px;color:var(--sg-muted)}
+      .sg-md-empty-spread h4{margin:0;font-size:16px;font-weight:700;color:var(--sg-ink)}
+      .sg-md-empty-spread p{margin:0;max-width:44ch;font-size:13px;line-height:1.65}
+      /* Level 2: Pure Single-Column Chapter Reader (ZERO center line!) */
+      .sg-md-reader-wrap{min-height:416px;display:flex;flex-direction:column;background:var(--sg-page);border-radius:5px}
+      .sg-md-open-hdr{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 54px 10px 22px;border-bottom:1px solid var(--sg-hair)}
+      .sg-md-open-hdr-l{display:flex;align-items:center;gap:10px;min-width:0;flex:1}
+      .sg-md-back-btn{display:inline-flex;align-items:center;gap:5px;padding:5px 12px;border-radius:7px;border:1px solid color-mix(in srgb,var(--sg-book-moss) 32%,var(--sg-border));background:var(--sg-page);color:var(--sg-book-moss-deep);font-size:12.5px;font-weight:600;cursor:pointer;white-space:nowrap;flex:0 0 auto;transition:background .15s ease,transform .18s cubic-bezier(.22,1,.36,1)}
+      .sg-md-back-btn:hover{background:var(--sg-book-moss-soft)}
+      .sg-md-back-btn:active{transform:scale(.95)}
+      .sg-md-open-crumb{font-size:13px;font-weight:600;color:var(--sg-muted);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+      .sg-md-pill-track-wrap{position:relative;padding:7px 22px;border-bottom:1px solid var(--sg-hair);overflow-x:auto;scrollbar-width:none;mask-image:linear-gradient(to right,#000 calc(100% - 26px),transparent 100%);-webkit-mask-image:linear-gradient(to right,#000 calc(100% - 26px),transparent 100%)}
+      .sg-md-pill-track-wrap::-webkit-scrollbar{display:none}
+      .sg-md-pill-track{position:relative;display:inline-flex;align-items:center;gap:3px;padding:3px;border-radius:999px;background:var(--sg-sheet)}
+      .sg-md-pill-slider{position:absolute;top:3px;bottom:3px;left:0;border-radius:999px;background:var(--sg-book-moss);box-shadow:0 2px 6px color-mix(in srgb,var(--sg-book-moss) 22%,transparent);z-index:1;pointer-events:none;will-change:transform,width}
+      .sg-md-open-pill{position:relative;z-index:2;display:inline-flex;align-items:baseline;gap:4px;padding:3.5px 10px;border-radius:999px;border:0;background:transparent;color:var(--sg-muted);font-size:11.5px;font-weight:500;cursor:pointer;white-space:nowrap;transition:color .18s ease}
+      .sg-md-open-pill:hover{color:var(--sg-ink)}
+      .sg-md-open-pill.is-active{color:var(--sg-page);font-weight:600}
+      .sg-md-open-pill.is-static-active{background:var(--sg-book-moss);color:var(--sg-page);font-weight:600;box-shadow:0 2px 6px color-mix(in srgb,var(--sg-book-moss) 22%,transparent)}
+      .sg-md-open-body{max-width:780px;margin:0 auto;padding:16px 28px 14px;width:100%;flex:1;display:flex;flex-direction:column;will-change:transform,opacity}
+      .sg-md-open-body.is-slide-next{animation:sg-md-glide-next .28s cubic-bezier(.22,1,.36,1) both}
+      .sg-md-open-body.is-slide-prev{animation:sg-md-glide-prev .28s cubic-bezier(.22,1,.36,1) both}
+      @keyframes sg-md-glide-next{0%{opacity:0;transform:translateX(20px)}100%{opacity:1;transform:translateX(0)}}
+      @keyframes sg-md-glide-prev{0%{opacity:0;transform:translateX(-20px)}100%{opacity:1;transform:translateX(0)}}
+      .sg-md-reader-eyebrow{font-size:12px;font-weight:600;color:var(--sg-book-moss)}
+      .sg-md-reader-title{margin:3px 0 13px;font-size:19.5px;line-height:1.35;font-weight:700;color:var(--sg-ink)}
+      .sg-md-reader-desc{margin:0 0 15px;padding:9px 14px;border-left:3px solid var(--sg-book-moss);border-radius:0 7px 7px 0;background:var(--sg-book-moss-soft);color:var(--sg-muted);font-size:13px;line-height:1.68}
+      .sg-md-prose{display:flex;flex-direction:column;gap:12px;font-size:13.5px;line-height:1.86;color:var(--sg-text);overflow-wrap:anywhere}
+      .sg-md-prose p{margin:0}
+      .sg-md-prose ul{margin:0;padding-left:20px;display:flex;flex-direction:column;gap:8px}
+      .sg-md-prose li{margin:0}
+      .sg-md-prose h4{margin:6px 0 0;font-size:14.5px;line-height:1.45;font-weight:700;color:var(--sg-ink)}
+      .sg-md-prose blockquote{margin:0;padding:8px 13px;border-left:2.5px solid var(--sg-book-moss);background:var(--sg-sheet);color:var(--sg-muted);font-size:13px;border-radius:0 6px 6px 0}
+      .sg-md-block-wrap{display:flex;flex-direction:column}
+      .sg-md-cite-badge{display:inline-flex;align-items:center;justify-content:center;min-width:20px;height:19px;margin:0 2px;padding:0 5px;border:1px solid color-mix(in srgb,var(--sg-book-moss) 36%,var(--sg-border));border-radius:5px;background:var(--sg-book-moss-soft);color:var(--sg-book-moss-deep);font-size:11px;font-weight:600;line-height:1;vertical-align:1px;cursor:pointer;transition:transform .16s cubic-bezier(.22,1,.36,1),background .14s ease,border-color .14s ease,color .14s ease}
+      .sg-md-cite-badge:active{transform:scale(.9)}
+      .sg-md-cite-badge:hover,.sg-md-cite-badge.is-open{background:var(--sg-book-moss);border-color:var(--sg-book-moss);color:var(--sg-page)}
+      .sg-md-cite-bubble{position:relative;margin:9px 0 10px;padding:12px 15px;border:1.5px solid var(--sg-book-moss);border-radius:12px;background:var(--sg-page);box-shadow:0 10px 24px color-mix(in srgb,var(--sg-text) 10%,transparent);transform-origin:28px top;animation:sg-md-apple-pop .34s cubic-bezier(.22,1.18,.36,1) both}
+      .sg-md-cite-bubble:before{content:"";position:absolute;top:-6.5px;left:24px;width:11px;height:11px;background:var(--sg-page);border-left:1.5px solid var(--sg-book-moss);border-top:1.5px solid var(--sg-book-moss);transform:rotate(45deg)}
+      @keyframes sg-md-apple-pop{0%{opacity:0;transform:translateY(-6px) scale(.94)}100%{opacity:1;transform:translateY(0) scale(1)}}
+      .sg-md-cite-card-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:5px;font-size:11.5px;color:var(--sg-muted)}
+      .sg-md-cite-card-tag{padding:1px 7px;border-radius:5px;background:var(--sg-book-moss);color:var(--sg-page);font-size:11px;font-weight:600}
+      .sg-md-cite-card-id{font-size:11px;color:var(--sg-muted)}
+      .sg-md-cite-card-date{margin-left:auto;font-size:11px;color:var(--sg-muted)}
+      .sg-md-cite-card-close{border:0;background:transparent;color:var(--sg-muted);font-size:16px;line-height:1;padding:0 4px;cursor:pointer}
+      .sg-md-cite-card-close:hover{color:var(--sg-ink)}
+      .sg-md-cite-card-title{margin:0 0 4px;font-size:13.5px;line-height:1.45;font-weight:700;color:var(--sg-ink)}
+      .sg-md-cite-card-sum{margin:0 0 9px;font-size:12px;line-height:1.65;color:var(--sg-muted);overflow-wrap:anywhere}
+      .sg-md-cite-card-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+      .sg-md-cite-open-btn{border:0;background:transparent;padding:0;color:var(--sg-book-moss-deep);font-size:12px;font-weight:600;cursor:pointer}
+      .sg-md-cite-open-btn:hover{text-decoration:underline;text-underline-offset:3px}
+      .sg-md-pager{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-top:auto;padding-top:20px;border-top:1px solid var(--sg-hair)}
+      .sg-md-pager-btn{display:inline-flex;align-items:center;gap:6px;padding:6px 12px;border:1px solid var(--sg-border);border-radius:7px;background:var(--sg-page);color:var(--sg-ink);font-size:12px;font-weight:500;cursor:pointer;max-width:250px;transition:border-color .14s ease,color .14s ease,background .14s ease,transform .16s cubic-bezier(.22,1,.36,1)}
+      .sg-md-pager-btn:hover{border-color:var(--sg-book-moss);color:var(--sg-book-moss-deep);background:var(--sg-book-moss-soft)}
+      .sg-md-pager-btn:active{transform:scale(.96)}
+      .sg-md-pager-btn span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+      .sg-md-folio{text-align:center;font-size:11.5px;color:var(--sg-muted)}
+      /* ================= OPTION 2: FLAT ROUND-6 EDITORIAL DESK + SAPPHIRE MOON-PHASE DIAL ================= */
+      .sg-pipe-wrap{position:relative;margin-top:12px}
+      .sg-pipe-stage{position:relative;border-radius:12px;border:1px solid var(--sg-border);background:var(--sg-sheet);padding:13px 16px;display:grid;grid-template-columns:minmax(340px,1.42fr) 82px 168px 106px;align-items:center}
+      /* 1) Clean 2-Layer Archival Slip Tray */
+      .sg-crate-wrap{position:relative;min-width:0}
+      .sg-crate-box{position:relative;min-height:94px;border-radius:9px;background:var(--sg-page);border:1px solid var(--sg-border);padding:12px 12px 10px;display:flex;align-items:center;justify-content:center}
+      .sg-crate-tag{position:absolute;top:-10px;left:14px;z-index:12;display:inline-flex;align-items:center;gap:5px;padding:1.5px 9px;border-radius:999px;background:var(--sg-page);border:1px solid var(--sg-border);font-size:10.5px;font-weight:700;color:var(--sg-ink);cursor:default}
+      .sg-crate-tag.is-clickable{cursor:pointer;transition:border-color .15s ease,transform .16s cubic-bezier(.22,1,.36,1)}
+      .sg-crate-tag.is-clickable:hover{border-color:var(--sg-book-moss);transform:translateY(-1px)}
+      .sg-crate-tag.is-clickable:active{transform:scale(.96)}
+      .sg-crate-tag-sep{opacity:.45}
+      .sg-crate-pin{display:inline-flex;align-items:center;justify-content:center;font-weight:700;color:var(--sg-sand-deep)}
+      .sg-crate-pin.is-empty{color:var(--sg-book-moss)}
+      .sg-crate-more-btn{position:absolute;top:-10px;right:14px;z-index:12;padding:1.5px 8px;border-radius:999px;background:var(--sg-page);border:1px solid var(--sg-border);font-size:10.5px;font-weight:600;color:var(--sg-muted);cursor:pointer;transition:border-color .15s ease,color .15s ease}
+      .sg-crate-more-btn:hover{border-color:var(--sg-book-moss);color:var(--sg-book-moss-deep)}
+      .sg-crate-cards{width:100%;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px;align-items:center}
+      .sg-crate-cards.is-few{grid-template-columns:repeat(auto-fit,minmax(140px,1fr))}
+      .sg-crate-note{background:var(--sg-sheet);border:1px solid var(--sg-border);border-radius:8px;padding:8px 10px;min-height:74px;display:flex;flex-direction:column;justify-content:space-between;gap:5px;text-align:left;cursor:pointer;transition:transform .22s cubic-bezier(.22,1.2,.36,1),box-shadow .18s ease,border-color .16s ease,background .16s ease}
+      .sg-crate-note:hover{transform:translateY(-3px);background:var(--sg-page);border-color:var(--sg-book-moss);box-shadow:0 6px 14px color-mix(in srgb,var(--sg-text) 8%,transparent);z-index:8}
+      .sg-crate-note:active{transform:translateY(-1px) scale(.985)}
+      .sg-crate-note-meta{display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:9.5px;color:var(--sg-muted);white-space:nowrap}
+      .sg-crate-note-rule{width:14px;height:2px;border-radius:2px;flex:0 0 14px;opacity:.85}
+      .sg-crate-note-txt{font-size:11px;font-weight:600;line-height:1.38;color:var(--sg-ink);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+      .sg-crate-empty-seal{display:inline-flex;align-items:center;gap:12px;padding:4px 8px;border:0;border-radius:8px;background:transparent}
+      .sg-crate-wax-seal{width:32px;height:32px;border-radius:50%;flex:0 0 32px;background:var(--sg-book-moss-soft);border:1.2px solid color-mix(in srgb,var(--sg-book-moss) 36%,var(--sg-border));color:var(--sg-book-moss-deep);display:flex;align-items:center;justify-content:center}
+      .sg-crate-wax-seal svg{display:block}
+      .sg-crate-empty-copy{display:flex;flex-direction:column;gap:2px;text-align:left}
+      .sg-crate-empty-copy strong{font-size:12.5px;font-weight:700;color:var(--sg-ink)}
+      .sg-crate-empty-copy span{font-size:11px;color:var(--sg-muted)}
+      .sg-crate-drawer{margin-top:10px;padding:13px 16px;border:1px solid var(--sg-border);border-radius:12px;background:var(--sg-page);box-shadow:0 6px 18px color-mix(in srgb,var(--sg-text) 6%,transparent)}
+      .sg-crate-drawer-hdr{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px;padding-bottom:8px;border-bottom:1px solid var(--sg-hair);font-size:12.5px;font-weight:600;color:var(--sg-ink)}
+      .sg-crate-drawer-close{border:1px solid var(--sg-border);border-radius:6px;background:var(--sg-page);color:var(--sg-muted);padding:3px 10px;font-size:11.5px;cursor:pointer}
+      .sg-crate-drawer-close:hover{border-color:var(--sg-book-moss);color:var(--sg-book-moss-deep)}
+      /* 2) Precision Architectural Flow Conduit */
+      .sg-pipe-belt{min-width:0;display:flex;align-items:center;justify-content:center}
+      .sg-pipe-belt svg{width:100%;height:56px;overflow:visible;display:block}
+      /* 3) Braun / Apple Watch Sapphire Moon-Phase Horology Instrument */
+      .sg-orb-wrap{position:relative;display:flex;flex-direction:column;align-items:center;gap:8px;z-index:20}
+      .sg-orb-ring-box{position:relative;width:86px;height:86px;border-radius:50%;border:1px solid color-mix(in srgb,var(--sg-text) 14%,var(--sg-page));padding:0;background:linear-gradient(145deg,var(--sg-page),color-mix(in srgb,#9e9c90 14%,var(--sg-page)));box-shadow:0 8px 20px color-mix(in srgb,var(--sg-text) 9%,transparent),inset 0 1px 2px color-mix(in srgb,#ffffff 90%,transparent);display:grid;place-items:center;cursor:pointer;transition:transform .24s cubic-bezier(.22,1.25,.36,1),box-shadow .22s ease}
+      .sg-orb-ring-box:hover{transform:scale(1.04);box-shadow:0 11px 24px color-mix(in srgb,var(--sg-text) 13%,transparent)}
+      .sg-orb-ring-box:active{transform:scale(.96)}
+      .sg-orb-ring-svg{position:absolute;inset:0;width:84px;height:84px;pointer-events:none}
+      .sg-orb-core{width:60px;height:60px;border-radius:50%;background:radial-gradient(circle at 32% 28%,#283b59 0%,#152136 66%,#0c1423 100%);border:1px solid rgba(255,255,255,.14);box-shadow:inset 0 2px 6px rgba(130,174,255,.26),inset 0 -4px 8px rgba(0,0,0,.55);display:grid;place-items:center;transition:box-shadow .22s ease,transform .24s cubic-bezier(.22,1.25,.36,1)}
+      .sg-pipe-wrap.is-running .sg-orb-core{background:radial-gradient(circle at 32% 28%,#3b5ea8 0%,#1f3970 65%,#112246 100%);box-shadow:inset 0 2px 8px rgba(176,208,255,.42),0 0 0 5px rgba(54,89,212,.16);animation:sg-orb-breathe 2.6s ease-in-out infinite}
+      .sg-pipe-wrap.is-paused .sg-orb-core{background:radial-gradient(circle at 32% 28%,#4c3b22 0%,#2d2213 68%,#1a140b 100%);border-color:rgba(236,192,110,.32)}
+      @keyframes sg-orb-breathe{0%,100%{box-shadow:inset 0 2px 8px rgba(176,208,255,.35),0 0 0 3px rgba(54,89,212,.14)}50%{box-shadow:inset 0 2px 10px rgba(196,220,255,.52),0 0 0 7px rgba(54,89,212,.22)}}
+      .sg-orb-tooltip{position:absolute;bottom:calc(100% + 10px);left:50%;transform:translateX(-50%) translateY(6px);width:268px;padding:11px 13px;border-radius:12px;background:#1a211e;color:#f3f6f4;border:1px solid rgba(255,255,255,.12);box-shadow:0 14px 32px rgba(10,16,13,.28);opacity:0;visibility:hidden;pointer-events:none;z-index:45;transition:opacity .18s ease,transform .22s cubic-bezier(.22,1,.36,1),visibility .18s ease;text-align:left}
+      .sg-orb-tooltip:after{content:"";position:absolute;left:50%;bottom:-6px;width:11px;height:11px;background:#1a211e;border-right:1px solid rgba(255,255,255,.12);border-bottom:1px solid rgba(255,255,255,.12);transform:translateX(-50%) rotate(45deg)}
+      .sg-orb-wrap:hover .sg-orb-tooltip,.sg-orb-wrap:focus-within .sg-orb-tooltip,.sg-orb-wrap.is-tip-pinned .sg-orb-tooltip{opacity:1;visibility:visible;pointer-events:auto;transform:translateX(-50%) translateY(0)}
+      .sg-orb-tip-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:7px;padding-bottom:6px;border-bottom:1px solid rgba(255,255,255,.10);font-size:12px;font-weight:700}
+      .sg-orb-tip-pill{padding:1px 7px;border-radius:999px;font-size:10.5px;font-weight:600;background:rgba(122,149,232,.22);color:#c5d5ff}
+      .sg-orb-tip-pill.is-ready{background:rgba(72,187,120,.22);color:#9ae6b4}
+      .sg-orb-tip-row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:2.5px 0;font-size:11.5px}
+      .sg-orb-tip-label{color:#a8b4ae}
+      .sg-orb-tip-val{font-weight:600;color:#ffffff;text-align:right}
+      .sg-orb-tip-val.is-ready{color:#86efac}
+      .sg-orb-tip-foot{margin-top:6px;padding-top:6px;border-top:1px solid rgba(255,255,255,.08);font-size:11px;line-height:1.45;color:#b8c4be}
+      .sg-orb-controls{display:flex;align-items:center;justify-content:center;gap:5px;flex-wrap:wrap}
+      .sg-dial-capsule{display:inline-flex;align-items:center;gap:6px;padding:2.5px 3px 2.5px 10px;border-radius:999px;background:var(--sg-page);border:1px solid color-mix(in srgb,var(--sg-text) 14%,var(--sg-page));box-shadow:0 2px 6px color-mix(in srgb,var(--sg-text) 5%,transparent)}
+      .sg-dial-readout{font-size:11px;font-weight:700;color:var(--sg-ink);white-space:nowrap}
+      .sg-dial-readout.is-ready{color:var(--sg-book-moss-deep)}
+      .sg-orb-wake-btn{width:22px;height:22px;border-radius:50%;border:0;background:var(--sg-book-moss);color:var(--sg-page);display:inline-flex;align-items:center;justify-content:center;cursor:pointer;transition:transform .18s cubic-bezier(.22,1.3,.36,1),background .15s ease}
+      .sg-orb-wake-btn:hover:not(:disabled){background:var(--sg-book-moss-deep);transform:scale(1.08)}
+      .sg-orb-wake-btn:active:not(:disabled){transform:scale(.9)}
+      .sg-orb-wake-btn:disabled{opacity:.5;cursor:default}
+      .sg-orb-ctrl-btn{padding:3px 8px;border-radius:999px;border:1px solid var(--sg-border);background:var(--sg-page);color:var(--sg-text);font-size:11px;font-weight:600;cursor:pointer;white-space:nowrap}
+      .sg-orb-ctrl-btn:hover:not(:disabled){border-color:var(--sg-book-moss);color:var(--sg-book-moss-deep)}
+      .sg-orb-ctrl-btn.is-danger{color:var(--sg-danger)}
+      .sg-orb-ctrl-btn.is-danger:hover:not(:disabled){border-color:var(--sg-danger);color:var(--sg-danger)}
+      .sg-orb-live-bar{margin-top:10px;padding:10px 14px;border-radius:11px;border:1px solid color-mix(in srgb,var(--sg-book-moss) 28%,var(--sg-border));background:var(--sg-book-moss-soft);display:flex;flex-direction:column;gap:6px;font-size:12px;color:var(--sg-text)}
+      /* 4) Fine Curved Moss Optical Fiber Rising Into Open Book */
+      .sg-pipe-chute{position:relative;height:100px;min-width:0}
+      .sg-pipe-chute-svg{position:absolute;left:-10px;top:-28px;width:calc(100% + 14px);height:136px;overflow:visible;pointer-events:none;z-index:8}
+      @keyframes sg-conduit-pulse{0%{opacity:.25;transform:translateX(-28px)}50%{opacity:1}100%{opacity:.25;transform:translateX(20px)}}
+      .sg-pipe-wrap.is-running .sg-conduit-bead{animation:sg-conduit-pulse 1.4s cubic-bezier(.4,0,.2,1) infinite}
+      @media (prefers-reduced-motion:reduce){
+        .sg-md-cite-bubble,.sg-md-open-body.is-slide-next,.sg-md-open-body.is-slide-prev,.sg-pipe-wrap.is-running .sg-orb-core,.sg-pipe-wrap.is-running .sg-conduit-bead{animation:none!important}
+      }
+      @container sg-topic-directory (max-width: 900px){
+        .sg-md-spread{grid-template-columns:1fr;min-height:360px}
+        .sg-md-spread:after{display:none}
+        .sg-md-leaf.is-left,.sg-md-leaf.is-right{padding:18px 20px 14px}
+        .sg-md-leaf-hdr.is-spacer{display:none}
+        .sg-pipe-stage{grid-template-columns:1fr;gap:14px;padding:16px}
+        .sg-pipe-belt,.sg-pipe-chute{display:none}
+      }
+      @media (max-width: 900px){
+        .sg-md-spread{grid-template-columns:1fr;min-height:360px}
+        .sg-md-spread:after{display:none}
+        .sg-md-leaf.is-left,.sg-md-leaf.is-right{padding:18px 20px 14px}
+        .sg-md-leaf-hdr.is-spacer{display:none}
+        .sg-pipe-stage{grid-template-columns:1fr;gap:14px;padding:16px}
+        .sg-pipe-belt,.sg-pipe-chute{display:none}
+      }
+    `
+
+    function formatCompactTokens(value) {
+      const n = Math.max(0, Math.round(Number(value || 0)))
+      if (n < 1000) return String(n)
+      return (n / 1000).toFixed(1).replace(/\.0$/, '') + 'k'
+    }
+
+    function formatCountdownMs(ms) {
+      const value = Number(ms || 0)
+      if (!Number.isFinite(value) || value <= 0) return '已满足'
+      const totalMinutes = Math.ceil(value / 60_000)
+      if (totalMinutes < 1) return '< 1 分钟'
+      const hours = Math.floor(totalMinutes / 60)
+      const minutes = totalMinutes % 60
+      if (hours > 0) return '还剩 ' + hours + ' 小时' + (minutes ? ' ' + minutes + ' 分' : '')
+      return '还剩 ' + minutes + ' 分钟'
+    }
+
+    function formatCompactCountdownMs(ms) {
+      const value = Number(ms || 0)
+      if (!Number.isFinite(value) || value <= 0) return '已就绪'
+      const totalMinutes = Math.ceil(value / 60_000)
+      if (totalMinutes < 1) return '<1m'
+      const hours = Math.floor(totalMinutes / 60)
+      const minutes = totalMinutes % 60
+      if (hours > 0) return hours + 'h' + (minutes ? ' ' + minutes + 'm' : '')
+      return minutes + 'm'
+    }
+
+    function formatSlipDate(iso) {
+      if (!iso) return ''
+      const date = new Date(iso)
+      if (Number.isNaN(date.getTime())) return eventDayKey(iso) || ''
+      const now = new Date()
+      const pad = (v) => String(v).padStart(2, '0')
+      const timeStr = pad(date.getHours()) + ':' + pad(date.getMinutes())
+      const sameDay = (a, b) => a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate()
+      if (sameDay(date, now)) return '今天 ' + timeStr
+      const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1)
+      if (sameDay(date, yesterday)) return '昨天 ' + timeStr
+      return pad(date.getMonth() + 1) + '-' + pad(date.getDate())
+    }
+
+    function splitChaptersForSpread(chapters) {
+      const list = Array.isArray(chapters) ? chapters.map((chapter, chIdx) => ({ chapter, chIdx })) : []
+      if (list.length <= 1) return { left: list, right: [] }
+      const weights = list.map((item) => 1.5 + ((item.chapter?.sections || []).length || 1))
+      const totalWeight = weights.reduce((acc, w) => acc + w, 0)
+      let bestSplit = 1
+      let bestDiff = Infinity
+      let running = 0
+      for (let i = 0; i < list.length - 1; i++) {
+        running += weights[i]
+        const diff = Math.abs(running - (totalWeight - running))
+        if (diff < bestDiff) {
+          bestDiff = diff
+          bestSplit = i + 1
+        }
+      }
+      return { left: list.slice(0, bestSplit), right: list.slice(bestSplit) }
+    }
+
+    function createSpringValue(initial = 0, stiffness = 260, damping = 30) {
+      return {
+        x: initial,
+        v: 0,
+        target: initial,
+        stiffness,
+        damping,
+        step(dt) {
+          const sub = 4
+          const h = dt / sub
+          for (let i = 0; i < sub; i++) {
+            const a = -this.stiffness * (this.x - this.target) - this.damping * this.v
+            this.v += a * h
+            this.x += this.v * h
+          }
+        },
+        settled() {
+          return Math.abs(this.x - this.target) < 0.004 && Math.abs(this.v) < 0.02
+        },
+      }
+    }
+
+    function canRunFluidSpring() {
+      if (typeof window === 'undefined' || typeof window.requestAnimationFrame !== 'function' || typeof window.cancelAnimationFrame !== 'function') return false
+      if (typeof Element === 'undefined') return false
+      try {
+        if (typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return false
+      } catch {}
+      return true
+    }
+
+    function hasDirectoryMdModel(directory) {
+      return Boolean(directory?.directoryMd && (directory.directoryMd.exists || (directory.directoryMd.chapters?.length || 0) > 0 || directory.warehouse || directory.dreamingSchedule))
+    }
+
+    function formatBackupReason(reason) {
+      if (reason === 'dreaming') return 'Dreaming 修改前'
+      if (reason === 'before-revert') return '上次撤销前'
+      if (reason === 'init') return '初始化前'
+      return '手动修改前'
+    }
+
+    function formatBackupTime(iso) {
+      if (!iso) return ''
+      const date = new Date(iso)
+      if (Number.isNaN(date.getTime())) return String(iso).slice(0, 19)
+      const pad = (v) => String(v).padStart(2, '0')
+      return pad(date.getMonth() + 1) + '-' + pad(date.getDate()) + ' ' + pad(date.getHours()) + ':' + pad(date.getMinutes()) + ':' + pad(date.getSeconds())
+    }
+
+    function selectDistinctBackups(backups, currentVersion) {
+      const list = Array.isArray(backups) ? backups : []
+      const seenVersions = new Map()
+      for (const item of list) {
+        if (!item || !item.id) continue
+        const key = item.version || item.id
+        const prev = seenVersions.get(key)
+        if (!prev) {
+          seenVersions.set(key, item)
+        } else if (prev.reason === 'before-revert' && item.reason !== 'before-revert') {
+          seenVersions.set(key, item)
+        }
+      }
+      return [...seenVersions.values()]
+        .map((item) => ({
+          ...item,
+          isCurrent: Boolean(currentVersion && item.version && item.version === currentVersion),
+        }))
+        .sort((left, right) => {
+          if (left.isCurrent !== right.isCurrent) return left.isCurrent ? 1 : -1
+          return String(right.createdAt || '').localeCompare(String(left.createdAt || ''))
+        })
+    }
+
+    function MdHeaderTools({ directoryMd, namespace, onDirectoryChanged, onFeedback }) {
+      const [fileBusy, setFileBusy] = React.useState('')
+      const [revertOpen, setRevertOpen] = React.useState(false)
+      const [selectedSnapId, setSelectedSnapId] = React.useState('')
+      const [revertError, setRevertError] = React.useState('')
+      const estimatedTokens = Number(directoryMd?.estimatedTokens || 0)
+      const targetBudget = Number(directoryMd?.targetBudget || 2000)
+      const overBudget = Boolean(directoryMd?.overBudget)
+      const currentChars = Number(directoryMd?.charCount ?? (typeof directoryMd?.raw === 'string' ? directoryMd.raw.length : 0))
+      const fillPct = Math.min(100, Math.max(6, Math.round((estimatedTokens / Math.max(1, targetBudget)) * 100)))
+      const exactBudgetLabel = '地图体积 ' + estimatedTokens.toLocaleString('zh-CN') + ' / ' + targetBudget.toLocaleString('zh-CN') + ' tokens'
+      const budgetTitle = overBudget
+        ? (exactBudgetLabel + ' · 略超建议体积，下次 Dreaming 会自动合并精简零碎过程（不会拒收）')
+        : (exactBudgetLabel + ' · 长期记忆地图软体积预算')
+
+      const distinctBackups = React.useMemo(
+        () => selectDistinctBackups(directoryMd?.backups, directoryMd?.version),
+        [directoryMd?.backups, directoryMd?.version],
+      )
+      const restorableBackups = React.useMemo(
+        () => distinctBackups.filter((item) => !item.isCurrent),
+        [distinctBackups],
+      )
+
+      React.useEffect(() => {
+        if (!revertOpen || typeof window === 'undefined' || typeof window.addEventListener !== 'function') return undefined
+        const onKeyDown = (event) => {
+          if (event.key === 'Escape' && !fileBusy) setRevertOpen(false)
+        }
+        window.addEventListener('keydown', onKeyDown)
+        return () => window.removeEventListener?.('keydown', onKeyDown)
+      }, [revertOpen, fileBusy])
+
+      const handleOpenFile = async () => {
+        if (fileBusy) return
+        setFileBusy('open')
+        onFeedback?.({ kind: '', text: '' })
+        try {
+          await api('topics/open-file', { namespace }, { method: 'POST' })
+          onFeedback?.({ kind: 'ok', text: '已打开本地 directory.md，保存后这里会自动刷新。' })
+        } catch (reason) {
+          onFeedback?.({ kind: 'error', text: reason?.message || '暂时无法打开 directory.md。' })
+        } finally {
+          setFileBusy('')
+        }
+      }
+
+      const openRevertConfirm = () => {
+        if (fileBusy) return
+        setRevertError('')
+        const preferred = restorableBackups.find((item) => item.reason !== 'before-revert')
+          || restorableBackups[0]
+          || distinctBackups[0]
+          || null
+        setSelectedSnapId(preferred?.id || '')
+        setRevertOpen(true)
+      }
+
+      const handleConfirmRevert = async () => {
+        if (fileBusy) return
+        const targetSnap = distinctBackups.find((item) => item.id === selectedSnapId) || restorableBackups[0] || null
+        if (distinctBackups.length > 0 && !targetSnap) return
+        setFileBusy('revert')
+        setRevertError('')
+        onFeedback?.({ kind: '', text: '' })
+        try {
+          const payload = targetSnap?.id ? { snapshotId: targetSnap.id } : {}
+          await api('topics/revert-md', { namespace }, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+          })
+          setRevertOpen(false)
+          const timeText = targetSnap?.createdAt ? ('（' + formatBackupTime(targetSnap.createdAt) + '）') : ''
+          onFeedback?.({ kind: 'ok', text: '已恢复至选定的 directory.md 历史快照' + timeText + '。' })
+          await onDirectoryChanged?.()
+        } catch (reason) {
+          const msg = reason?.message || '撤销失败，请重试。'
+          setRevertError(msg)
+          onFeedback?.({ kind: 'error', text: msg })
+        } finally {
+          setFileBusy('')
+        }
+      }
+
+      const selectedSnap = distinctBackups.find((item) => item.id === selectedSnapId) || null
+      const canConfirmRevert = !fileBusy && (distinctBackups.length === 0 || (Boolean(selectedSnap) && !selectedSnap.isCurrent))
+
+      return h('div', { className: 'sg-md-head-tools', 'data-testid': 'md-head-tools' },
+        h('span', {
+          className: 'sg-md-gauge-pill' + (overBudget ? ' is-over' : ''),
+          'data-testid': 'md-token-meter',
+          title: budgetTitle,
+          'aria-label': exactBudgetLabel,
+        },
+        h('span', { className: 'sg-md-gauge-bar', 'aria-hidden': 'true' },
+          h('span', { className: 'sg-md-gauge-fill', style: { width: fillPct + '%' } })),
+        h('span', null, formatCompactTokens(estimatedTokens) + ' / ' + formatCompactTokens(targetBudget))),
+        directoryMd?.hasBackup ? h('button', {
+          type: 'button',
+          className: 'sg-md-head-btn',
+          'data-testid': 'revert-directory-md-btn',
+          disabled: Boolean(fileBusy),
+          onClick: openRevertConfirm,
+        }, fileBusy === 'revert' ? '恢复中…' : '撤销上次修改') : null,
+        h('button', {
+          type: 'button',
+          className: 'sg-md-head-btn',
+          'data-testid': 'open-directory-md-btn',
+          disabled: Boolean(fileBusy),
+          onClick: handleOpenFile,
+          title: '在本地打开 directory.md',
+        },
+        h('svg', { width: 13, height: 13, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': 'true', focusable: 'false' },
+          h('path', { d: 'M4 2.5h5.2L12.5 5.8v7.7a1 1 0 0 1-1 1h-7.5a1 1 0 0 1-1-1v-10a1 1 0 0 1 1-1Z', stroke: 'currentColor', strokeWidth: 1.35, strokeLinejoin: 'round' }),
+          h('path', { d: 'M9 2.5v3.5h3.5', stroke: 'currentColor', strokeWidth: 1.35, strokeLinejoin: 'round' })),
+        fileBusy === 'open' ? '打开中…' : 'directory.md'),
+        revertOpen ? h('div', {
+          className: 'sg-md-modal-backdrop',
+          role: 'presentation',
+          onClick: (event) => { if (event.target === event.currentTarget && !fileBusy) setRevertOpen(false) },
+        },
+        h('section', {
+          className: 'sg-md-modal-card',
+          'data-testid': 'md-revert-dialog',
+          role: 'alertdialog',
+          'aria-modal': 'true',
+          'aria-labelledby': 'sg-md-revert-title',
+        },
+        h('div', { className: 'sg-md-modal-head' },
+          h('h3', { id: 'sg-md-revert-title', className: 'sg-md-modal-title' }, '确认恢复 directory.md 历史快照？'),
+          h('button', {
+            type: 'button',
+            className: 'sg-md-modal-close',
+            'aria-label': '关闭窗口',
+            disabled: Boolean(fileBusy),
+            onClick: () => setRevertOpen(false),
+          }, '×')),
+        h('p', { className: 'sg-md-modal-desc' },
+          '当前目录约 ' + formatCompactTokens(estimatedTokens) + ' tokens' + (currentChars > 0 ? ('（' + formatCompactTokens(currentChars) + ' 字）') : '') + '。请选择要恢复的历史版本，恢复前会自动备份当前内容，不会丢失数据。'),
+        distinctBackups.length > 0
+          ? h('div', { className: 'sg-md-snap-list', role: 'radiogroup', 'aria-label': '历史快照列表' },
+            distinctBackups.map((snap) => {
+              const isSelected = snap.id === selectedSnapId
+              return h('button', {
+                key: snap.id,
+                type: 'button',
+                role: 'radio',
+                'aria-checked': isSelected,
+                className: 'sg-md-snap-item' + (isSelected ? ' is-selected' : ''),
+                'data-testid': 'md-revert-snap-option',
+                'data-snapshot-id': snap.id,
+                disabled: snap.isCurrent || Boolean(fileBusy),
+                onClick: () => setSelectedSnapId(snap.id),
+              },
+              h('span', { className: 'sg-md-snap-radio', 'aria-hidden': 'true' }),
+              h('span', { className: 'sg-md-snap-body' },
+                h('span', { className: 'sg-md-snap-label' },
+                  formatBackupReason(snap.reason),
+                  snap.isCurrent ? h('span', { className: 'sg-md-snap-same' }, '与当前相同') : null),
+                h('span', { className: 'sg-md-snap-time' }, formatBackupTime(snap.createdAt))),
+              snap.size > 0 ? h('span', { className: 'sg-md-snap-size' }, formatCompactTokens(snap.size) + ' 字') : null)
+            }))
+          : h('p', { className: 'sg-md-modal-desc' }, '将恢复至上一份可用快照。'),
+        revertError ? h('p', { className: 'sg-md-modal-err', role: 'alert' }, revertError) : null,
+        h('div', { className: 'sg-md-modal-acts' },
+          h('button', {
+            type: 'button',
+            className: 'sg-md-modal-cancel',
+            'data-testid': 'md-revert-cancel-btn',
+            disabled: Boolean(fileBusy),
+            onClick: () => setRevertOpen(false),
+          }, '取消'),
+          h('button', {
+            type: 'button',
+            className: 'sg-md-modal-confirm',
+            'data-testid': 'md-revert-confirm-btn',
+            disabled: !canConfirmRevert,
+            onClick: handleConfirmRevert,
+          }, fileBusy === 'revert' ? '正在恢复…' : '确认恢复快照')))) : null)
+    }
+
+    function renderMdCitedInline(displayText, citations, activeCitationId, onSelectCitation) {
+      const byId = new Map((citations || []).map((item) => [item.eventId, item]))
+      const source = String(displayText || '')
+      const parts = []
+      const regex = /\[\[cite:(\d+):([^\]]+)\]\]/g
+      let lastIndex = 0
+      let match
+      let key = 0
+      while ((match = regex.exec(source)) !== null) {
+        if (match.index > lastIndex) {
+          parts.push(...renderTopicInline(source.slice(lastIndex, match.index)).map((node, idx) =>
+            typeof node === 'string' ? node : React.cloneElement(node, { key: 't-' + key++ + '-' + idx })))
+        }
+        const citeIndex = match[1]
+        const eventId = match[2]
+        const citation = byId.get(eventId)
+        const isOpen = activeCitationId === eventId
+        parts.push(h('button', {
+          key: 'cite-' + key++,
+          type: 'button',
+          className: 'sg-md-cite-badge' + (isOpen ? ' is-open' : ''),
+          'data-testid': 'md-cite-badge',
+          'data-event-id': eventId,
+          'aria-expanded': isOpen,
+          title: citation ? ('[' + citeIndex + '] ' + citation.title) : ('查看事件 ' + eventId),
+          onClick: () => onSelectCitation(citation || { index: Number(citeIndex), eventId, title: '记忆事件', summary: '', createdAt: '' }),
+        }, citeIndex))
+        lastIndex = regex.lastIndex
+      }
+      if (lastIndex < source.length) {
+        parts.push(...renderTopicInline(source.slice(lastIndex)).map((node, idx) =>
+          typeof node === 'string' ? node : React.cloneElement(node, { key: 'e-' + key++ + '-' + idx })))
+      }
+      return parts
+    }
+
+    function MdCitationBubble({ citation, openEvent, onClose }) {
+      if (!citation) return null
+      const shortRef = citation.rawRef || (citation.eventId ? citation.eventId.slice(0, 12) : '')
+      const day = citation.createdAt ? String(citation.createdAt).slice(0, 10) : ''
+      return h('aside', { className: 'sg-md-cite-bubble', 'data-testid': 'md-citation-popover', 'aria-label': '引用原事件详情' },
+        h('div', { className: 'sg-md-cite-card-head' },
+          h('span', { className: 'sg-md-cite-card-tag' }, '[' + citation.index + ']'),
+          shortRef ? h('span', { className: 'sg-md-cite-card-id' }, shortRef) : null,
+          day ? h('span', { className: 'sg-md-cite-card-date' }, day) : null,
+          h('button', { type: 'button', className: 'sg-md-cite-card-close', 'aria-label': '关闭引用详情', onClick: onClose }, '×')),
+        h('h4', { className: 'sg-md-cite-card-title' }, citation.title || '记忆事件'),
+        citation.summary ? h('p', { className: 'sg-md-cite-card-sum' }, citation.summary) : null,
+        h('div', { className: 'sg-md-cite-card-foot' },
+          h('button', {
+            type: 'button',
+            className: 'sg-md-cite-open-btn',
+            onClick: (event) => openEvent?.({ id: citation.eventId, title: citation.title }, event.currentTarget),
+          }, '查看完整事件与原始对话 ↗')))
+    }
+
+    function renderMdSectionBlocks(blocks, citations, activeCitation, onSelectCitation, openEvent, onCloseCitation) {
+      const nodes = []
+      let listItems = []
+      const flushList = () => {
+        if (!listItems.length) return
+        nodes.push(h('ul', { key: 'ul-' + nodes.length }, listItems))
+        listItems = []
+      }
+      ;(blocks || []).forEach((block, index) => {
+        const blockKey = 'blk-' + index
+        const isActiveBlock = activeCitation && activeCitation.blockKey === blockKey
+        const activeIdForBlock = isActiveBlock ? activeCitation.citation.eventId : ''
+        const inline = renderMdCitedInline(
+          block.displayText || block.rawText,
+          citations,
+          activeIdForBlock,
+          (citation) => onSelectCitation(blockKey, citation),
+        )
+        const bubble = isActiveBlock
+          ? h(MdCitationBubble, { key: 'pop-' + index, citation: activeCitation.citation, openEvent, onClose: onCloseCitation })
+          : null
+        if (block.kind === 'list-item') {
+          listItems.push(h('li', { key: 'li-' + index }, inline, bubble))
+          return
+        }
+        flushList()
+        if (block.kind === 'heading') {
+          nodes.push(h('div', { key: 'hw-' + index, className: 'sg-md-block-wrap' }, h('h4', null, inline), bubble))
+        } else if (block.kind === 'quote') {
+          nodes.push(h('div', { key: 'qw-' + index, className: 'sg-md-block-wrap' }, h('blockquote', null, inline), bubble))
+        } else {
+          nodes.push(h('div', { key: 'pw-' + index, className: 'sg-md-block-wrap' }, h('p', null, inline), bubble))
+        }
+      })
+      flushList()
+      return nodes
+    }
+
+    const CRATE_SLIP_RULES = ['var(--sg-book-moss)', 'var(--sg-sand)', 'var(--sg-water)']
+
+    function IllustratedPipeline({ warehouse, namespace, revision, initialRun, initialSchedule, active, openEvent, onDirectoryChanged, onOpenDreamingSession }) {
+      const [crateExpanded, setCrateExpanded] = React.useState(false)
+      const [tipPinned, setTipPinned] = React.useState(false)
+      const [run, setRun] = React.useState(initialRun || null)
+      const [schedule, setSchedule] = React.useState(initialSchedule || null)
+      const [busy, setBusy] = React.useState('')
+      const [error, setError] = React.useState('')
+      const [nowTick, setNowTick] = React.useState(() => Date.now())
+      const [fetchedAt, setFetchedAt] = React.useState(() => Date.now())
+
+      React.useEffect(() => {
+        if (initialRun !== undefined) setRun(initialRun || null)
+      }, [initialRun])
+      React.useEffect(() => {
+        if (initialSchedule !== undefined) {
+          setSchedule(initialSchedule || null)
+          setFetchedAt(Date.now())
+        }
+      }, [initialSchedule])
+      const running = run?.status === 'running'
+      const pausing = run?.status === 'pausing'
+      const paused = run?.status === 'paused'
+      const outstanding = running || pausing || paused
+
+      const hasCountdown = Boolean(
+        !outstanding
+        && schedule
+        && schedule.autoEnabled
+        && schedule.workspaceAutoEnabled
+        && !schedule.budgetExceeded
+        && (Number(schedule.cooldownRemainingMs || 0) > 0
+          || (!schedule.hasActiveSession && Number(schedule.idleRemainingMs || 0) > 0)),
+      )
+      React.useEffect(() => {
+        if (!active || !hasCountdown || typeof window === 'undefined' || typeof window.setInterval !== 'function') return undefined
+        const timer = window.setInterval(() => setNowTick(Date.now()), 30_000)
+        return () => window.clearInterval?.(timer)
+      }, [active, hasCountdown])
+
+      React.useEffect(() => {
+        if (!active || !namespace || busy) return undefined
+        // Idle state reuses MemoryPage's 30s dashboard poll instead of issuing a
+        // duplicate background request. Only poll directly while Dreaming is active
+        // (2.5s progress updates) or once if standalone caller omitted initialSchedule.
+        const needFastPoll = running || pausing
+        const needInitialFetch = !initialSchedule && !schedule
+        if (!needFastPoll && !needInitialFetch) return undefined
+        const controller = new AbortController()
+        let timer
+        const poll = () => api('dreaming', { namespace }, { signal: controller.signal }).then((value) => {
+          if (controller.signal.aborted) return
+          const prevStatus = run?.status
+          const nextRun = value?.run || null
+          setRun(nextRun)
+          if (value?.schedule) {
+            setSchedule(value.schedule)
+            setFetchedAt(Date.now())
+          }
+          if (prevStatus && nextRun?.status && prevStatus !== nextRun.status && ['completed', 'paused', 'terminated'].includes(nextRun.status)) {
+            void onDirectoryChanged?.()
+          }
+          setError('')
+        }).catch(() => {}).finally(() => {
+          if (!controller.signal.aborted && needFastPoll) timer = window.setTimeout(poll, 2500)
+        })
+        timer = window.setTimeout(poll, needFastPoll ? 2500 : 0)
+        return () => { controller.abort(); window.clearTimeout(timer) }
+      }, [active, namespace, busy, running, pausing, run?.status, initialSchedule, schedule, onDirectoryChanged])
+
+      const control = async (action) => {
+        if (busy) return
+        setBusy(action); setError('')
+        try {
+          const params = { namespace, action }
+          if (action !== 'start' && run?.id) params.id = run.id
+          const updated = await api('dreaming', params, { method: 'POST' })
+          setRun(updated?.run || null)
+          if (updated?.schedule) {
+            setSchedule(updated.schedule)
+            setFetchedAt(Date.now())
+          }
+          if (action === 'terminate') void onDirectoryChanged?.()
+        } catch (reason) {
+          setError(reason?.message || '操作失败，请重试。')
+        } finally {
+          setBusy('')
+        }
+      }
+
+      const openSession = async () => {
+        if (busy || !run?.id) return
+        setBusy('open'); setError('')
+        try {
+          const response = await api('dreaming', { namespace, action: 'open-session', id: run.id }, { method: 'POST' })
+          if (response.available === false) { setError(response.reason || '当前无法打开会话。'); return }
+          if (response.sessionId && onOpenDreamingSession) await onOpenDreamingSession(response.sessionId, Boolean(response.archived))
+        } catch (reason) {
+          setError(reason?.message || '无法打开 Dreaming 会话。')
+        } finally {
+          setBusy('')
+        }
+      }
+
+      const total = Number(warehouse?.total || 0)
+      const preview = Array.isArray(warehouse?.preview) ? warehouse.preview.slice(0, 3) : []
+      const hasFlowItems = total > 0 || running
+      const elapsed = Math.max(0, nowTick - fetchedAt)
+      const cooldownTotal = Math.max(1, Number(schedule?.cooldownMs || 86_400_000))
+      const cooldownRem = schedule ? Math.max(0, Number(schedule.cooldownRemainingMs || 0) - elapsed) : 0
+      const idleTotal = Math.max(1, Number(schedule?.idleThresholdMs || 1_800_000))
+      const idleRem = schedule
+        ? (schedule.hasActiveSession ? idleTotal : Math.max(0, Number(schedule.idleRemainingMs || 0) - elapsed))
+        : 0
+      const warehouseCount = Number(schedule?.warehouseCount ?? total)
+
+      const cooldownText = !schedule ? '读取中…'
+        : !schedule.autoEnabled ? '全局自动已关闭'
+        : !schedule.workspaceAutoEnabled ? '本工作区已关闭'
+        : schedule.budgetExceeded ? '今日额度已满'
+        : cooldownRem > 0 ? formatCountdownMs(cooldownRem) : '已过冷却期'
+      const idleText = !schedule ? '读取中…'
+        : schedule.hasActiveSession ? '等待当前对话空闲'
+        : idleRem > 0 ? formatCountdownMs(idleRem) : '已满足空闲'
+      const tooltipSummary = schedule?.statusText || '满 24h 冷却 + 无活跃会话且空闲满 30 分钟 + 有新事件后自动醒来'
+
+      const autoBlocked = Boolean(schedule && (!schedule.autoEnabled || !schedule.workspaceAutoEnabled || schedule.budgetExceeded))
+      const chipText = running ? '整理中'
+        : pausing ? '暂停中'
+        : paused ? '已暂停'
+        : !schedule ? '待机'
+        : !schedule.autoEnabled || !schedule.workspaceAutoEnabled ? '自动关'
+        : schedule.budgetExceeded ? '额度满'
+        : cooldownRem > 0 ? formatCompactCountdownMs(cooldownRem)
+        : schedule.hasActiveSession ? '待空闲'
+        : idleRem > 0 ? formatCompactCountdownMs(idleRem)
+        : warehouseCount > 0 || schedule.hasChanges ? '已就绪'
+        : '已整理'
+
+      // Horology bezel progress ring (r = 37 => circumference = 232.5)
+      const ringCircumference = 233
+      const ringRatio = running ? 1
+        : autoBlocked ? 0.12
+        : !schedule ? 0.25
+        : cooldownRem > 0 ? Math.max(0.12, Math.min(0.95, 1 - cooldownRem / cooldownTotal))
+        : schedule.hasActiveSession ? 0.72
+        : idleRem > 0 ? Math.max(0.2, Math.min(0.96, 1 - idleRem / idleTotal))
+        : (warehouseCount > 0 || schedule.hasChanges ? 0.96 : 1)
+      const ringDash = Math.round(ringCircumference * ringRatio) + ' ' + ringCircumference
+      const ringStroke = running ? 'var(--sg-water)' : paused ? 'var(--sg-sand)' : (chipText === '已就绪' || chipText === '已整理') ? 'var(--sg-book-moss)' : 'color-mix(in srgb,var(--sg-book-moss) 68%,var(--sg-water))'
+
+      return h('div', {
+        className: 'sg-pipe-wrap' + (running ? ' is-running' : paused ? ' is-paused' : ''),
+        'data-testid': 'stratagate-illustrated-pipeline',
+      },
+      h('div', { className: 'sg-pipe-stage' },
+        // Station 1: Braun / Muji Recessed Archival Slip Tray
+        h('section', {
+          className: 'sg-crate-wrap',
+          'data-testid': 'stratagate-warehouse-card',
+          'aria-label': '未整理仓库',
+        },
+        h('div', { className: 'sg-crate-box' },
+          h('button', {
+            type: 'button',
+            className: 'sg-crate-tag' + (total > 0 ? ' is-clickable' : ''),
+            'aria-expanded': total > 0 ? crateExpanded : undefined,
+            'aria-label': total > 0 ? ('档案托盘：' + total + ' 条待整理，点击展开全部') : '档案托盘：已全部整理',
+            title: total > 0 ? ('共 ' + total + ' 条待整理事件，点击展开/收起全部列表') : '档案托盘已清空，所有事件都已巡检',
+            onClick: () => { if (total > 0) setCrateExpanded((v) => !v) },
+          },
+          h('span', null, '档案托盘'),
+          h('span', { className: 'sg-crate-tag-sep', 'aria-hidden': 'true' }, '·'),
+          h('span', {
+            className: 'sg-crate-pin' + (total === 0 ? ' is-empty' : ''),
+            'data-testid': 'warehouse-count-pin',
+          }, total > 0 ? String(total) : '✓'),
+          h('span', { className: 'sg-crate-pin' + (total === 0 ? ' is-empty' : '') }, total > 0 ? '待整理' : '已清')),
+          total > 0 ? h('button', {
+            type: 'button',
+            className: 'sg-crate-more-btn',
+            'aria-expanded': crateExpanded,
+            onClick: () => setCrateExpanded((v) => !v),
+          }, crateExpanded ? '收起列表' : ('展开全部 ' + total + ' 条 ›')) : null,
+          total > 0 && preview.length > 0
+            ? h('div', { className: 'sg-crate-cards' + (preview.length < 3 ? ' is-few' : '') },
+              preview.map((item, idx) => h('button', {
+                key: item.id,
+                type: 'button',
+                className: 'sg-crate-note nc' + (idx + 1),
+                'data-testid': 'warehouse-slip',
+                title: item.title || '未命名事件',
+                onClick: (click) => openEvent?.(item, click.currentTarget),
+              },
+              h('div', { className: 'sg-crate-note-meta' },
+                h('span', null, formatSlipDate(item.createdAt) || eventDayKey(item.createdAt) || '近期'),
+                h('span', { className: 'sg-crate-note-rule', style: { background: CRATE_SLIP_RULES[idx % CRATE_SLIP_RULES.length] }, 'aria-hidden': 'true' })),
+              h('div', { className: 'sg-crate-note-txt' }, item.title || '未命名事件'))))
+            : total > 0
+              ? h('button', {
+                type: 'button',
+                className: 'sg-crate-empty-seal',
+                style: { cursor: 'pointer' },
+                onClick: () => setCrateExpanded((v) => !v),
+              },
+              h('div', { className: 'sg-crate-empty-copy' },
+                h('strong', null, total + ' 条待整理事件'),
+                h('span', null, '点击展开完整列表')))
+              : h('div', { className: 'sg-crate-empty-seal', 'data-testid': 'warehouse-empty-seal' },
+                h('div', { className: 'sg-crate-wax-seal', 'aria-hidden': 'true' },
+                  h('svg', { width: 15, height: 15, viewBox: '0 0 16 16', fill: 'none', focusable: 'false' },
+                    h('path', { d: 'M3.6 8.3L6.5 11.2L12.4 5.2', stroke: 'currentColor', strokeWidth: 1.9, strokeLinecap: 'round', strokeLinejoin: 'round' }))),
+                h('div', { className: 'sg-crate-empty-copy' },
+                  h('strong', null, '全部长期记忆已整理入册'),
+                  h('span', null, '静待新事件落入档案托盘'))))),
+
+        // Station 2: Precision Architectural Flow Conduit
+        h('div', { className: 'sg-pipe-belt', 'aria-hidden': 'true' },
+          h('svg', { viewBox: '0 0 96 56', fill: 'none', focusable: 'false' },
+            h('defs', null,
+              h('linearGradient', { id: 'sg-desk-conduit-grad', x1: 10, y1: 28, x2: 82, y2: 28, gradientUnits: 'userSpaceOnUse' },
+                h('stop', { stopColor: 'var(--sg-sand)', stopOpacity: 0.2 }),
+                h('stop', { offset: 1, stopColor: 'var(--sg-book-moss-deep)' }))),
+            h('line', { x1: 0, y1: 28, x2: 86, y2: 28, stroke: 'color-mix(in srgb,var(--sg-text) 16%,var(--sg-page))', strokeWidth: 1.5 }),
+            hasFlowItems
+              ? h(React.Fragment, null,
+                h('line', { x1: 10, y1: 28, x2: 82, y2: 28, stroke: 'url(#sg-desk-conduit-grad)', strokeWidth: 2.2, strokeLinecap: 'round' }),
+                h('circle', { cx: 62, cy: 28, r: 3.5, fill: 'var(--sg-book-moss-deep)', className: 'sg-conduit-bead' }),
+                h('path', { d: 'M82 24L88 28L82 32', stroke: 'var(--sg-book-moss-deep)', strokeWidth: 1.7, strokeLinecap: 'round', strokeLinejoin: 'round' }))
+              : h(React.Fragment, null,
+                h('circle', { cx: 8, cy: 28, r: 2.4, fill: 'color-mix(in srgb,var(--sg-text) 24%,var(--sg-page))' }),
+                h('line', { x1: 24, y1: 24, x2: 24, y2: 32, stroke: 'color-mix(in srgb,var(--sg-text) 16%,var(--sg-page))', strokeWidth: 1 }),
+                h('line', { x1: 48, y1: 24, x2: 48, y2: 32, stroke: 'color-mix(in srgb,var(--sg-text) 16%,var(--sg-page))', strokeWidth: 1 }),
+                h('line', { x1: 72, y1: 24, x2: 72, y2: 32, stroke: 'color-mix(in srgb,var(--sg-text) 16%,var(--sg-page))', strokeWidth: 1 }),
+                h('path', { d: 'M82 24L88 28L82 32', stroke: 'color-mix(in srgb,var(--sg-text) 42%,var(--sg-page))', strokeWidth: 1.6, strokeLinecap: 'round', strokeLinejoin: 'round' })))),
+
+        // Station 3: Mechanical Sapphire Moon-Phase Watch Dial + Sleek Dark Hover Tooltip
+        h('section', {
+          className: 'sg-orb-wrap' + (tipPinned ? ' is-tip-pinned' : ''),
+          'data-testid': 'stratagate-dreaming-deck',
+          'aria-label': 'Dreaming 整理器',
+        },
+        h('div', {
+          className: 'sg-orb-tooltip',
+          'data-testid': 'dreaming-schedule-tooltip',
+          role: 'tooltip',
+        },
+        h('div', { className: 'sg-orb-tip-head' },
+          h('span', null, 'Dreaming 自动整理'),
+          h('span', { className: 'sg-orb-tip-pill' + ((chipText === '已就绪' || running) ? ' is-ready' : '') },
+            running ? '整理中' : pausing ? '暂停中' : paused ? '已暂停' : chipText === '已就绪' ? '已就绪' : '打盹中')),
+        h('div', { className: 'sg-orb-tip-row' },
+          h('span', { className: 'sg-orb-tip-label' }, '24h 自动冷却'),
+          h('span', { className: 'sg-orb-tip-val' + (cooldownText === '已过冷却期' ? ' is-ready' : '') }, cooldownText)),
+        h('div', { className: 'sg-orb-tip-row' },
+          h('span', { className: 'sg-orb-tip-label' }, '空闲满 30 分钟'),
+          h('span', { className: 'sg-orb-tip-val' + (idleText === '已满足空闲' ? ' is-ready' : '') }, idleText)),
+        h('div', { className: 'sg-orb-tip-row' },
+          h('span', { className: 'sg-orb-tip-label' }, '仓库待整理'),
+          h('span', { className: 'sg-orb-tip-val' }, warehouseCount > 0 ? (warehouseCount + ' 条新事件') : '暂无新事件')),
+        h('div', { className: 'sg-orb-tip-foot' }, outstanding && run?.activity ? run.activity : tooltipSummary)),
+        h('button', {
+          type: 'button',
+          className: 'sg-orb-ring-box',
+          'aria-label': '查看 Dreaming 自动整理条件',
+          'aria-expanded': tipPinned,
+          onClick: () => setTipPinned((v) => !v),
+        },
+        h('svg', { className: 'sg-orb-ring-svg', viewBox: '0 0 84 84', 'aria-hidden': 'true', focusable: 'false' },
+          h('circle', { cx: 42, cy: 42, r: 37, fill: 'none', stroke: 'color-mix(in srgb,var(--sg-text) 10%,var(--sg-page))', strokeWidth: 2.5 }),
+          h('circle', { cx: 42, cy: 42, r: 37, fill: 'none', stroke: ringStroke, strokeWidth: 2.5, strokeLinecap: 'round', strokeDasharray: ringDash, transform: 'rotate(-90 42 42)' }),
+          h('g', { stroke: 'color-mix(in srgb,var(--sg-text) 24%,var(--sg-page))', strokeWidth: 1, strokeLinecap: 'round' },
+            h('line', { x1: 42, y1: 2, x2: 42, y2: 5 }),
+            h('line', { x1: 42, y1: 79, x2: 42, y2: 82 }),
+            h('line', { x1: 2, y1: 42, x2: 5, y2: 42 }),
+            h('line', { x1: 79, y1: 42, x2: 82, y2: 42 }))),
+        h('div', { className: 'sg-orb-core', 'aria-hidden': 'true' },
+          h('svg', { width: 32, height: 32, viewBox: '0 0 32 32', fill: 'none', focusable: 'false' },
+            h('defs', null,
+              h('linearGradient', { id: 'sg-desk-moon-grad', x1: 8, y1: 6, x2: 24, y2: 24, gradientUnits: 'userSpaceOnUse' },
+                h('stop', { stopColor: '#fff4d2' }),
+                h('stop', { offset: 1, stopColor: '#d7b97a' }))),
+            h('path', { d: 'M18.8 6.4a10 10 0 1 0 7.8 16.3A8.2 8.2 0 0 1 18.8 6.4Z', fill: 'url(#sg-desk-moon-grad)' }),
+            running
+              ? h(React.Fragment, null,
+                h('path', { d: 'M24 7.5l.9 2.1L27 10.5l-2.1.9-.9 2.1-.9-2.1-2.1-.9 2.1-.9.9-2.1Z', fill: '#ffffff' }),
+                h('circle', { cx: 26, cy: 16.5, r: 1.1, fill: '#9ae6b4' }),
+                h('circle', { cx: 10, cy: 10, r: 1, fill: '#dbe6ff', opacity: 0.9 }))
+              : h(React.Fragment, null,
+                h('circle', { cx: 23.5, cy: 10.5, r: 1.3, fill: chipText === '已就绪' ? '#9ae6b4' : '#dce8ff' }),
+                h('circle', { cx: 25.5, cy: 15.5, r: 0.9, fill: '#ffe6ab' }),
+                h('circle', { cx: 19, cy: 13.5, r: 0.8, fill: '#ffffff', opacity: 0.75 }))))),
+        h('div', { className: 'sg-orb-controls' },
+          !outstanding
+            ? h('div', { className: 'sg-dial-capsule', title: tooltipSummary },
+              h('span', { className: 'sg-dial-readout' + ((chipText === '已就绪' || chipText === '已整理') ? ' is-ready' : '') }, chipText),
+              h('button', {
+                type: 'button',
+                className: 'sg-orb-wake-btn',
+                'data-testid': 'dreaming-wake-btn',
+                'aria-label': '立刻叫醒整理',
+                title: busy === 'start' ? '正在唤醒…' : '立刻叫醒整理',
+                disabled: Boolean(busy),
+                onClick: () => control('start'),
+              },
+              h('svg', { width: 9, height: 9, viewBox: '0 0 12 12', fill: 'currentColor', 'aria-hidden': 'true' },
+                h('path', { d: 'M3 2v8l7-4-7-4Z' }))))
+            : h(React.Fragment, null,
+              h('span', { className: 'sg-dial-readout', style: { padding: '0 4px' } }, chipText),
+              run?.sessionId && onOpenDreamingSession ? h('button', { type: 'button', className: 'sg-orb-ctrl-btn', disabled: Boolean(busy), onClick: openSession }, '会话 ↗') : null,
+              running || pausing ? h('button', { type: 'button', className: 'sg-orb-ctrl-btn', disabled: Boolean(busy) || pausing, onClick: () => control('pause') }, pausing ? '暂停中' : '暂停') : null,
+              paused && !run?.replanRequired ? h('button', { type: 'button', className: 'sg-orb-ctrl-btn', disabled: Boolean(busy), onClick: () => control('resume') }, '继续') : null,
+              h('button', { type: 'button', className: 'sg-orb-ctrl-btn is-danger', disabled: Boolean(busy), onClick: () => control('terminate') }, '终止')))),
+
+        // Station 4: Fine Curved Olive Optical Fiber Rising Into Open Book
+        h('div', { className: 'sg-pipe-chute', 'aria-hidden': 'true' },
+          h('svg', { className: 'sg-pipe-chute-svg', viewBox: '0 0 130 136', fill: 'none', focusable: 'false' },
+            h('path', { d: 'M 4 78 L 54 78 C 84 78, 92 66, 92 44 L 92 8', stroke: 'var(--sg-book-moss)', strokeWidth: hasFlowItems ? 2.1 : 1.7, strokeLinecap: 'round', opacity: hasFlowItems ? 0.92 : 0.7 }),
+            h('path', { d: 'M 86 15 L 92 6 L 98 15', stroke: 'var(--sg-book-moss)', strokeWidth: 1.9, strokeLinecap: 'round', strokeLinejoin: 'round' }),
+            hasFlowItems
+              ? h('g', { transform: 'translate(76, 32)' },
+                h('rect', { width: 32, height: 36, rx: 5, fill: 'var(--sg-page)', stroke: 'var(--sg-book-moss-deep)', strokeWidth: 1.5 }),
+                h('rect', { width: 5, height: 36, rx: 2, fill: 'var(--sg-book-moss-deep)' }),
+                h('line', { x1: 10, y1: 11, x2: 26, y2: 11, stroke: 'var(--sg-book-moss)', strokeWidth: 1.8, strokeLinecap: 'round' }),
+                h('line', { x1: 10, y1: 18, x2: 23, y2: 18, stroke: 'color-mix(in srgb,var(--sg-book-moss) 45%,var(--sg-page))', strokeWidth: 1.8, strokeLinecap: 'round' }),
+                h('line', { x1: 10, y1: 25, x2: 20, y2: 25, stroke: 'color-mix(in srgb,var(--sg-book-moss) 25%,var(--sg-page))', strokeWidth: 1.8, strokeLinecap: 'round' }))
+              : h(React.Fragment, null,
+                h('circle', { cx: 92, cy: 44, r: 4.2, fill: 'var(--sg-page)', stroke: 'var(--sg-book-moss)', strokeWidth: 1.6 }),
+                h('circle', { cx: 92, cy: 44, r: 1.7, fill: 'var(--sg-book-moss)' }))))),
+      error ? h('p', { className: 'sg-md-action-note error', role: 'alert', style: { marginTop: '10px', marginBottom: 0 } }, error) : null,
+      outstanding && (run?.activity || (run?.scope === 'memory' && run?.phase))
+        ? h('div', { className: 'sg-orb-live-bar' },
+          run?.activity ? h('div', null, run.activity) : null,
+          run?.scope === 'memory' && run?.phase ? h(DreamingPhaseBar, { phase: run.phase }) : null)
+        : null,
+      crateExpanded && total > 0
+        ? h('div', { className: 'sg-crate-drawer', 'data-testid': 'warehouse-expanded-drawer' },
+          h('div', { className: 'sg-crate-drawer-hdr' },
+            h('span', null, '未整理仓库 · 共 ' + total + ' 条待整理事件'),
+            h('button', { type: 'button', className: 'sg-crate-drawer-close', onClick: () => setCrateExpanded(false) }, '收起列表')),
+          h(TopicEventList, {
+            namespace,
+            revision,
+            topicId: 'pending',
+            total,
+            active: active && crateExpanded,
+            openEvent,
+            onDirectoryChanged,
+            expandLabel: '查看全部待整理',
+            collapseLabel: '收起仓库事件',
+          }))
+        : null)
+    }
+
+    function MdBookshelf({ directory, namespace, active, openEvent, onDirectoryChanged, onSearchInTimeline, onOpenDreamingSession, headerControlsInPageHead = false, externalFeedback = null }) {
+      const directoryMd = directory.directoryMd || {}
+      const chapters = Array.isArray(directoryMd.chapters) ? directoryMd.chapters : []
+      const warehouse = directory.warehouse || { total: Number(directory?.pending?.total || 0), preview: [] }
+
+      const allEntries = React.useMemo(() => chapters.flatMap((chapter, chIdx) =>
+        (chapter.sections || []).map((section, secIdx) => ({
+          key: chapter.id + ':' + section.key,
+          chapter,
+          section,
+          chIdx,
+          secIdx,
+        }))), [chapters])
+      const spreadSplit = React.useMemo(() => splitChaptersForSpread(chapters), [chapters])
+
+      // phase: 'toc' (resting Level 1) | 'opening' | 'open' (resting Level 2) | 'closing'
+      const [openedKey, setOpenedKey] = React.useState('')
+      const [lastOpenedKey, setLastOpenedKey] = React.useState('')
+      const [phase, setPhase] = React.useState('toc')
+      const [bodySlide, setBodySlide] = React.useState({ dir: 0, tick: 0 })
+      const [activeCitation, setActiveCitation] = React.useState(null)
+      const [localFeedback, setLocalFeedback] = React.useState({ kind: '', text: '' })
+
+      const stageRef = React.useRef(null)
+      const tocLayerRef = React.useRef(null)
+      const scrimRef = React.useRef(null)
+      const shadowHostRef = React.useRef(null)
+      const readerLayerRef = React.useRef(null)
+      const readerBodyRef = React.useRef(null)
+      const pillTrackRef = React.useRef(null)
+      const pillSliderRef = React.useRef(null)
+
+      const springRef = React.useRef(null)
+      if (!springRef.current) {
+        springRef.current = {
+          open: createSpringValue(0, 260, 30),
+          pillX: createSpringValue(0, 340, 34),
+          pillW: createSpringValue(110, 340, 34),
+          anchor: { top: 96, right: 320, bottom: 260, left: 26 },
+          lockedHeight: 0,
+          rafId: 0,
+          lastTs: 0,
+          pillReady: false,
+        }
+      }
+
+      const currentIdx = openedKey ? allEntries.findIndex((entry) => entry.key === openedKey) : -1
+      const currentEntry = currentIdx >= 0 ? allEntries[currentIdx] : null
+      const prevEntry = currentIdx > 0 ? allEntries[currentIdx - 1] : null
+      const nextEntry = currentIdx >= 0 && currentIdx + 1 < allEntries.length ? allEntries[currentIdx + 1] : null
+      const totalSectionCount = allEntries.length
+      const feedback = externalFeedback?.text ? externalFeedback : localFeedback
+
+      React.useEffect(() => {
+        setActiveCitation(null)
+      }, [openedKey, directory?.revision])
+
+      React.useEffect(() => {
+        if (!localFeedback.text || typeof window === 'undefined' || typeof window.setTimeout !== 'function') return undefined
+        const timer = window.setTimeout(() => setLocalFeedback({ kind: '', text: '' }), 4000)
+        return () => window.clearTimeout?.(timer)
+      }, [localFeedback.text])
+
+      const paintSpringVisuals = React.useCallback(() => {
+        const st = springRef.current
+        if (!st) return
+        const p = Math.max(0, Math.min(1.02, st.open.x))
+        const clamped = Math.max(0, Math.min(1, p))
+        const inv = 1 - clamped
+
+        const tocEl = tocLayerRef.current
+        if (tocEl) {
+          tocEl.style.transform = clamped > 0.002 ? ('scale(' + (1 - 0.028 * clamped).toFixed(4) + ')') : ''
+          tocEl.style.opacity = clamped > 0.002 ? (1 - 0.56 * clamped).toFixed(3) : ''
+        }
+        const scrimEl = scrimRef.current
+        if (scrimEl) {
+          scrimEl.style.opacity = (0.085 * Math.sin(clamped * Math.PI)).toFixed(3)
+        }
+        const hostEl = shadowHostRef.current
+        if (hostEl) {
+          const showShadow = clamped > 0.02 && clamped < 0.985
+          hostEl.classList.toggle('has-shadow', showShadow)
+        }
+        const readerEl = readerLayerRef.current
+        if (readerEl) {
+          if (clamped < 0.996) {
+            const t = (st.anchor.top * inv).toFixed(1)
+            const r = (st.anchor.right * inv).toFixed(1)
+            const b = (st.anchor.bottom * inv).toFixed(1)
+            const l = (st.anchor.left * inv).toFixed(1)
+            const rad = (12 * inv + 5 * clamped).toFixed(1)
+            readerEl.style.opacity = Math.min(1, clamped * 3.8).toFixed(3)
+            readerEl.style.clipPath = 'inset(' + t + 'px ' + r + 'px ' + b + 'px ' + l + 'px round ' + rad + 'px)'
+          } else {
+            readerEl.style.opacity = '1'
+            readerEl.style.clipPath = ''
+          }
+        }
+        const bodyEl = readerBodyRef.current
+        if (bodyEl) {
+          if (clamped < 0.995) {
+            bodyEl.style.transform = 'translateY(' + (14 * inv).toFixed(2) + 'px)'
+            bodyEl.style.opacity = Math.min(1, Math.max(0, (clamped - 0.14) / 0.68)).toFixed(3)
+          } else {
+            bodyEl.style.transform = ''
+            bodyEl.style.opacity = ''
+          }
+        }
+        const sliderEl = pillSliderRef.current
+        if (sliderEl && st.pillReady) {
+          sliderEl.style.transform = 'translateX(' + st.pillX.x.toFixed(2) + 'px)'
+          sliderEl.style.width = st.pillW.x.toFixed(2) + 'px'
+          sliderEl.style.opacity = '1'
+        }
+      }, [])
+
+      const startSpringLoop = React.useCallback(() => {
+        if (!canRunFluidSpring()) return
+        const st = springRef.current
+        if (!st || st.rafId) return
+        st.lastTs = 0
+        const tick = (ts) => {
+          if (!st.lastTs) st.lastTs = ts
+          const dt = Math.min(0.032, Math.max(0.004, (ts - st.lastTs) / 1000))
+          st.lastTs = ts
+          st.open.step(dt)
+          if (st.pillReady) {
+            st.pillX.step(dt)
+            st.pillW.step(dt)
+          }
+          paintSpringVisuals()
+          const openDone = st.open.settled()
+          const pillDone = !st.pillReady || (st.pillX.settled() && st.pillW.settled())
+          if (!openDone || !pillDone) {
+            st.rafId = window.requestAnimationFrame(tick)
+          } else {
+            st.open.x = st.open.target
+            st.open.v = 0
+            st.pillX.x = st.pillX.target
+            st.pillX.v = 0
+            st.pillW.x = st.pillW.target
+            st.pillW.v = 0
+            paintSpringVisuals()
+            st.rafId = 0
+            st.lastTs = 0
+            if (st.open.target === 1) {
+              st.lockedHeight = 0
+              setPhase('open')
+            } else {
+              st.lockedHeight = 0
+              setPhase('toc')
+              setOpenedKey('')
+            }
+          }
+        }
+        st.rafId = window.requestAnimationFrame(tick)
+      }, [paintSpringVisuals])
+
+      React.useEffect(() => () => {
+        const st = springRef.current
+        if (st?.rafId && typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
+          window.cancelAnimationFrame(st.rafId)
+          st.rafId = 0
+        }
+      }, [])
+
+      const captureAnchorFromElement = React.useCallback((originEl, sectionKey) => {
+        const stageEl = stageRef.current
+        if (!stageEl || typeof stageEl.getBoundingClientRect !== 'function') return
+        const sRect = stageEl.getBoundingClientRect()
+        if (!sRect || sRect.width <= 0 || sRect.height <= 0) return
+        let targetEl = originEl
+        if (!targetEl && tocLayerRef.current && sectionKey) {
+          const escaped = typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+            ? CSS.escape(sectionKey)
+            : String(sectionKey).replace(/["\\]/g, '\\$&')
+          targetEl = tocLayerRef.current.querySelector('[data-section-key="' + escaped + '"]')
+        }
+        if (!targetEl || typeof targetEl.getBoundingClientRect !== 'function') {
+          springRef.current.anchor = { top: sRect.height * 0.25, right: sRect.width * 0.45, bottom: sRect.height * 0.55, left: 26 }
+          return
+        }
+        const b = targetEl.getBoundingClientRect()
+        springRef.current.anchor = {
+          top: Math.max(0, b.top - sRect.top),
+          left: Math.max(0, b.left - sRect.left),
+          right: Math.max(0, sRect.right - b.right),
+          bottom: Math.max(0, sRect.bottom - b.bottom),
+        }
+      }, [])
+
+      // Sync Apple Segmented Control green capsule slider on active sibling section change
+      const syncPillSlider = React.useCallback((snap) => {
+        if (!canRunFluidSpring()) return
+        const track = pillTrackRef.current
+        const slider = pillSliderRef.current
+        if (!track || !slider) return
+        const activeBtn = track.querySelector('.sg-md-open-pill.is-active')
+        if (!activeBtn) return
+        const x = activeBtn.offsetLeft
+        const w = activeBtn.offsetWidth
+        const st = springRef.current
+        if (!st || w <= 0) return
+        st.pillReady = true
+        if (snap) {
+          st.pillX.x = st.pillX.target = x
+          st.pillX.v = 0
+          st.pillW.x = st.pillW.target = w
+          st.pillW.v = 0
+          slider.style.transform = 'translateX(' + x.toFixed(2) + 'px)'
+          slider.style.width = w.toFixed(2) + 'px'
+          slider.style.opacity = '1'
+        } else {
+          st.pillX.target = x
+          st.pillW.target = w
+          startSpringLoop()
+        }
+      }, [startSpringLoop])
+
+      const useClientLayoutEffect = (typeof window !== 'undefined' && React.useLayoutEffect) || React.useEffect
+      useClientLayoutEffect(() => {
+        if (!currentEntry || !canRunFluidSpring()) return
+        const snap = phase === 'opening' || !springRef.current.pillReady
+        syncPillSlider(snap)
+      }, [currentEntry?.key, phase, syncPillSlider])
+
+      useClientLayoutEffect(() => {
+        if (!canRunFluidSpring()) return
+        if (phase === 'opening' || phase === 'closing') {
+          if (phase === 'closing' && openedKey) captureAnchorFromElement(null, openedKey)
+          paintSpringVisuals()
+          startSpringLoop()
+        }
+      }, [phase, openedKey, captureAnchorFromElement, paintSpringVisuals, startSpringLoop])
+
+      const openSectionPage = (key, options = {}) => {
+        const { originEl = null, slideDir = 0 } = options
+        setActiveCitation(null)
+        setLastOpenedKey(key)
+        if (!canRunFluidSpring()) {
+          setOpenedKey(key)
+          setPhase('open')
+          if (slideDir) setBodySlide((prev) => ({ dir: slideDir, tick: prev.tick + 1 }))
+          return
+        }
+        const st = springRef.current
+        if (phase === 'open') {
+          // Already in Level 2: sibling/pager section glide + capsule spring
+          setOpenedKey(key)
+          if (slideDir) setBodySlide((prev) => ({ dir: slideDir, tick: prev.tick + 1 }))
+          return
+        }
+        // Opening from TOC (or interrupting a closing flight!)
+        if (stageRef.current && !st.lockedHeight) {
+          st.lockedHeight = Math.max(446, Math.round(stageRef.current.getBoundingClientRect().height || 446))
+        }
+        captureAnchorFromElement(originEl, key)
+        st.pillReady = false
+        st.open.target = 1
+        if (st.open.v < 1.2) st.open.v = 1.6
+        setOpenedKey(key)
+        setPhase('opening')
+      }
+
+      const backToToc = React.useCallback(() => {
+        setActiveCitation(null)
+        if (!canRunFluidSpring()) {
+          setOpenedKey('')
+          setPhase('toc')
+          return
+        }
+        const st = springRef.current
+        if (stageRef.current && !st.lockedHeight) {
+          st.lockedHeight = Math.max(446, Math.round(stageRef.current.getBoundingClientRect().height || 446))
+        }
+        if (phase === 'open') {
+          st.open.x = 1
+          st.open.v = 0
+        }
+        st.open.target = 0
+        if (st.open.v > -1.2) st.open.v = -1.6
+        setPhase('closing')
+      }, [phase])
+
+      React.useEffect(() => {
+        if (!active || !currentEntry || typeof window === 'undefined' || typeof window.addEventListener !== 'function') return undefined
+        const onKeyDown = (event) => {
+          if (event.key !== 'Escape') return
+          if (typeof document !== 'undefined' && document.querySelector('[role="dialog"], [role="alertdialog"]')) return
+          if (activeCitation) {
+            setActiveCitation(null)
+          } else {
+            backToToc()
+          }
+        }
+        window.addEventListener('keydown', onKeyDown)
+        return () => window.removeEventListener?.('keydown', onKeyDown)
+      }, [active, currentEntry, activeCitation, backToToc])
+
+      const toggleCitation = (blockKey, citation) => {
+        setActiveCitation((current) =>
+          current && current.blockKey === blockKey && current.citation.eventId === citation.eventId
+            ? null
+            : { blockKey, citation },
+        )
+      }
+
+      const isAnimating = phase === 'opening' || phase === 'closing'
+      const showToc = phase !== 'open'
+      const showReader = Boolean(currentEntry) && phase !== 'toc'
+      const showPipeline = phase === 'toc' || phase === 'closing'
+      const staticPillFallback = !canRunFluidSpring()
+
+      const renderChapterGroup = ({ chapter, chIdx }) => {
+        const sections = chapter.sections || []
+        const firstSecKey = sections[0] ? (chapter.id + ':' + sections[0].key) : ''
+        const chapterCiteCount = Number(chapter.citationCount ?? sections.reduce((sum, s) => sum + Number(s.citationCount ?? (s.citations || []).length), 0))
+        return h('div', { key: chapter.id, className: 'sg-md-ch-grp' },
+          h('button', {
+            type: 'button',
+            className: 'sg-md-ch-row',
+            'data-testid': 'md-toc-chapter-btn',
+            disabled: !firstSecKey,
+            onClick: (event) => firstSecKey && openSectionPage(firstSecKey, { originEl: event.currentTarget }),
+          },
+          h('span', { className: 'sg-md-ch-ord' }, '第' + chapterOrdinal(chIdx + 1) + '章'),
+          h('span', { className: 'sg-md-ch-name' }, chapter.title || '未命名主题'),
+          chapterCiteCount > 0 ? h('span', { className: 'sg-md-toc-badge', title: chapterCiteCount + ' 条事件' }, chapterCiteCount + ' 条') : null),
+          sections.map((section, secIdx) => {
+            const key = chapter.id + ':' + section.key
+            const citeCount = Number(section.citationCount ?? (section.citations || []).length)
+            return h('button', {
+              key: section.key,
+              type: 'button',
+              className: 'sg-md-sec-btn' + (lastOpenedKey === key ? ' is-last' : ''),
+              'data-testid': 'md-toc-section-btn',
+              'data-section-key': key,
+              onClick: (event) => openSectionPage(key, { originEl: event.currentTarget }),
+            },
+            h('span', { className: 'sg-md-sec-num' }, (chIdx + 1) + '.' + (secIdx + 1)),
+            h('span', { className: 'sg-md-sec-title' }, section.title || '概览'),
+            citeCount > 0 ? h('span', { className: 'sg-md-toc-badge', title: citeCount + ' 条事件' }, citeCount + ' 条') : null,
+            h('span', { className: 'sg-md-sec-arrow', 'aria-hidden': 'true' }, '→'))
+          }))
+      }
+
+      const stageStyle = isAnimating && springRef.current?.lockedHeight
+        ? { height: springRef.current.lockedHeight + 'px' }
+        : undefined
+
+      return h('div', { className: 'sg-md-shell' },
+        h('style', null, MD_BOOKSHELF_STYLES),
+        !headerControlsInPageHead ? h('div', { className: 'sg-md-inline-tools' },
+          h(MdHeaderTools, { directoryMd, namespace, onDirectoryChanged, onFeedback: setLocalFeedback })) : null,
+        feedback?.text ? h('p', {
+          className: 'sg-md-action-note' + (feedback.kind === 'error' ? ' error' : ''),
+          role: feedback.kind === 'error' ? 'alert' : 'status',
+        }, feedback.text) : null,
+        directoryMd.needsReview ? h('div', { className: 'sg-md-review-note', role: 'status' },
+          '已自动隐藏 ' + Number(directoryMd.hiddenBlockCount || 1) + ' 处指向已遗忘或隐藏事件的旧引用，下次 Dreaming 会顺手清理原文残留。') : null,
+        h('div', {
+          className: 'sg-md-hardcover',
+          'data-testid': 'stratagate-md-bookshelf',
+          'data-level': showReader && phase !== 'closing' ? 'chapter' : 'toc',
+        },
+        h('div', {
+          ref: stageRef,
+          className: 'sg-md-paper-stage' + (isAnimating ? ' is-animating' : ''),
+          style: stageStyle,
+        },
+        h('span', { className: 'sg-md-ribbon', 'aria-hidden': 'true' },
+          h('svg', { viewBox: '0 0 18 36', width: 17, height: 34, focusable: 'false' },
+            h('path', { d: 'M0 0h18v35l-9-7-9 7z', fill: 'currentColor' }))),
+
+        // Level 1: Open Book TOC Layer
+        showToc ? h('div', {
+          ref: tocLayerRef,
+          className: 'sg-md-view-layer' + (isAnimating ? ' is-overlay' : '') + (phase === 'opening' ? ' is-inactive' : ''),
+          'data-testid': 'md-toc-page',
+          'aria-label': '长期记忆总目录',
+          'aria-hidden': phase === 'opening' ? 'true' : undefined,
+        },
+        chapters.length
+          ? h('div', { className: 'sg-md-spread' },
+            h('div', { className: 'sg-md-leaf is-left', 'data-testid': 'md-toc-left-leaf' },
+              h('div', { className: 'sg-md-leaf-hdr' },
+                h('h3', null, '目 录')),
+              spreadSplit.left.map(renderChapterGroup),
+              h('div', { className: 'sg-md-leaf-foot' },
+                h('span', null, '1'))),
+            h('div', { className: 'sg-md-leaf is-right', 'data-testid': 'md-toc-right-leaf' },
+              h('div', { className: 'sg-md-leaf-hdr is-spacer', 'aria-hidden': 'true' },
+                h('h3', null, '目 录')),
+              spreadSplit.right.map(renderChapterGroup),
+              h('div', { className: 'sg-md-leaf-foot' },
+                h('span', null, '2'),
+                h('style', null, DIRECTORY_PREVIEW_STYLES),
+                h(DirectoryContextPreview, { context: directory?.context, active }))))
+          : h('div', { className: 'sg-md-empty-spread' },
+            h('h4', null, warehouse.total > 0 ? '长期记忆目录尚未建立' : '还没有长期记忆'),
+            h('p', null, warehouse.total > 0
+              ? ('下方档案托盘已有 ' + warehouse.total + ' 条新事件，可点击月亮仪唤醒键立刻整理，或打开 directory.md 自行起草。')
+              : '产生长期事件后，它们会先落入下方档案托盘，再由 Dreaming 在空闲时整理入书。'),
+            h('div', { style: { marginTop: '8px' } },
+              h('style', null, DIRECTORY_PREVIEW_STYLES),
+              h(DirectoryContextPreview, { context: directory?.context, active })))) : null,
+
+        // Whisper-light depth scrim during spring morph
+        isAnimating ? h('div', { ref: scrimRef, className: 'sg-md-scrim', 'aria-hidden': 'true' }) : null,
+
+        // Level 2: Pure Single-Column Reader Layer wrapped in drop-shadow host
+        showReader ? h('div', {
+          ref: shadowHostRef,
+          className: 'sg-md-reader-shadow-host' + (isAnimating ? ' is-overlay' : ''),
+        },
+        h('article', {
+          ref: readerLayerRef,
+          className: 'sg-md-view-layer sg-md-reader-wrap' + (isAnimating ? ' is-overlay' : '') + (phase === 'closing' ? ' is-inactive' : ''),
+          'data-testid': 'md-chapter-reader',
+          'aria-label': '章节正文书页',
+        },
+        h('div', { className: 'sg-md-open-hdr' },
+          h('div', { className: 'sg-md-open-hdr-l' },
+            h('button', {
+              type: 'button',
+              className: 'sg-md-back-btn',
+              'data-testid': 'md-back-to-toc-btn',
+              onClick: backToToc,
+            }, '← 目录'),
+            h('span', { className: 'sg-md-open-crumb' },
+              '第' + chapterOrdinal(currentEntry.chIdx + 1) + '章 · ' + (currentEntry.chapter.title || '未命名主题'))),
+          onSearchInTimeline ? h('button', {
+            type: 'button',
+            className: 'sg-md-head-btn',
+            'data-testid': 'md-search-timeline-btn',
+            onClick: () => onSearchInTimeline(currentEntry.section.title || currentEntry.chapter.title || ''),
+          }, '时间线 →') : null),
+
+        (currentEntry.chapter.sections || []).length > 1 ? h('div', { className: 'sg-md-pill-track-wrap' },
+          h('nav', { ref: pillTrackRef, className: 'sg-md-pill-track', 'aria-label': '本章小节目录' },
+            !staticPillFallback ? h('div', { ref: pillSliderRef, className: 'sg-md-pill-slider', style: { opacity: 0 }, 'aria-hidden': 'true' }) : null,
+            (currentEntry.chapter.sections || []).map((section, secIdx) => {
+              const key = currentEntry.chapter.id + ':' + section.key
+              const isActive = key === currentEntry.key
+              return h('button', {
+                key: section.key,
+                type: 'button',
+                className: 'sg-md-open-pill' + (isActive ? (staticPillFallback ? ' is-active is-static-active' : ' is-active') : ''),
+                'aria-current': isActive ? 'true' : undefined,
+                onClick: () => {
+                  if (isActive) return
+                  openSectionPage(key, { slideDir: secIdx > currentEntry.secIdx ? 1 : -1 })
+                },
+              },
+              h('span', null, (currentEntry.chIdx + 1) + '.' + (secIdx + 1)),
+              h('span', null, section.title || '概览'))
+            }))) : null,
+
+        h('div', {
+          key: 'body-' + currentEntry.key + '-' + bodySlide.tick,
+          ref: readerBodyRef,
+          className: 'sg-md-open-body' + (bodySlide.dir > 0 ? ' is-slide-next' : bodySlide.dir < 0 ? ' is-slide-prev' : ''),
+        },
+        h('div', { className: 'sg-md-reader-eyebrow' },
+          (currentEntry.chIdx + 1) + '.' + (currentEntry.secIdx + 1) + ' · 第' + chapterOrdinal(currentEntry.chIdx + 1) + '章'),
+        h('h3', { className: 'sg-md-reader-title' }, currentEntry.section.title || '概览'),
+        currentEntry.secIdx === 0 && currentEntry.chapter.description
+          ? h('p', { className: 'sg-md-reader-desc' }, currentEntry.chapter.description)
+          : null,
+        h('div', { className: 'sg-md-prose' },
+          renderMdSectionBlocks(
+            currentEntry.section.blocks,
+            currentEntry.section.citations,
+            activeCitation,
+            toggleCitation,
+            openEvent,
+            () => setActiveCitation(null),
+          )),
+        h('footer', { className: 'sg-md-pager' },
+          prevEntry
+            ? h('button', {
+              type: 'button',
+              className: 'sg-md-pager-btn',
+              'data-testid': 'md-prev-section-btn',
+              onClick: () => openSectionPage(prevEntry.key, { slideDir: -1 }),
+            }, '← ', h('span', null, (prevEntry.chIdx + 1) + '.' + (prevEntry.secIdx + 1) + ' ' + prevEntry.section.title))
+            : h('button', {
+              type: 'button',
+              className: 'sg-md-pager-btn',
+              onClick: backToToc,
+            }, '← ', h('span', null, '返回目录')),
+          h('span', { className: 'sg-md-folio', 'aria-hidden': 'true' },
+            '— 第' + chapterOrdinal(currentEntry.chIdx + 1) + '章 · ' + (currentEntry.chIdx + 1) + '.' + (currentEntry.secIdx + 1) + ' —'),
+          nextEntry
+            ? h('button', {
+              type: 'button',
+              className: 'sg-md-pager-btn',
+              'data-testid': 'md-next-section-btn',
+              onClick: () => openSectionPage(nextEntry.key, { slideDir: 1 }),
+            }, h('span', null, (nextEntry.chIdx + 1) + '.' + (nextEntry.secIdx + 1) + ' ' + nextEntry.section.title), ' →')
+            : h('button', {
+              type: 'button',
+              className: 'sg-md-pager-btn',
+              onClick: backToToc,
+            }, h('span', null, '读完返回目录'), ' ↩'))))) : null)),
+
+        // Option A Illustrated Physical Pipeline docked below Level 1 TOC
+        showPipeline ? h(IllustratedPipeline, {
+          warehouse,
+          namespace,
+          revision: directory?.revision || '',
+          initialRun: directory?.dreaming,
+          initialSchedule: directory?.dreamingSchedule,
+          active,
+          openEvent,
+          onDirectoryChanged,
+          onOpenDreamingSession,
+        }) : null)
+    }
+
+    function TopicDirectory({ directory, namespace, active = true, openEvent, onDirectoryChanged, onSearchInTimeline, onOpenDreamingSession, headerControlsInPageHead = false, externalFeedback = null }) {
       const [pendingOpen, setPendingOpen] = React.useState(false)
       const [invalidatedRevision, setInvalidatedRevision] = React.useState(null)
       const [expandRequest, setExpandRequest] = React.useState(0)
@@ -986,9 +2520,22 @@
           window.removeEventListener('resize', schedule)
         }
       }, [selectedSection, topics.length, pendingOpen, blocked])
+      const hasMdModel = hasDirectoryMdModel(directory)
       return h('section', { className: 'sg-topic-directory', 'data-testid': 'stratagate-topic-directory', 'aria-label': '主题目录' },
         blocked ? h('p', { className: 'sg-topic-read-error', role: 'status' }, '目录已有更新，正在重新读取。', h('button', { type: 'button', onClick: onDirectoryChanged }, '重新读取目录')) : null,
-        h('div', { hidden: blocked }, h(TopicBootstrapNotice, { directory }),
+        hasMdModel
+          ? h('div', { hidden: blocked }, h(MdBookshelf, {
+            directory,
+            namespace,
+            active: active && !blocked,
+            openEvent,
+            onDirectoryChanged: invalidate,
+            onSearchInTimeline,
+            onOpenDreamingSession,
+            headerControlsInPageHead,
+            externalFeedback,
+          }))
+          : h('div', { hidden: blocked }, h(TopicBootstrapNotice, { directory }),
           !directory ? h('p', { className: 'sg-topic-empty', role: 'status' }, '暂时无法读取主题目录，请稍后重新打开。') : !topics.length && !pendingTotal ? h('div', { className: 'sg-topic-empty' }, h('h3', null, '还没有长期记忆'), h('p', null, '产生长期事件后，主题会在这里逐步归类成目录。')) : null,
           topics.length || pendingTotal ? h('div', { className: 'sg-how' }, h('i', { className: 'sg-sw moss', 'aria-hidden': 'true' }), '目录一直带着', h('span', { 'aria-hidden': 'true' }, '→'), h('i', { className: 'sg-sw lib', 'aria-hidden': 'true' }), '需要时翻到具体事件') : null,
           h('div', { className: 'sg-book' },
@@ -1026,7 +2573,7 @@
               h('style', null, DIRECTORY_PREVIEW_STYLES), h(DirectoryContextPreview, { context: blocked ? '' : directory?.context, active }))))))
     }
 
-    function LongTermPage({ events, eventPage, graph, graphSettings = {}, project, query, setQuery, openEvent, namespace, focusNodeId, onFocusHandled, topicDirectory, onDirectoryChanged, extractionGap = false, active = true, refresh }) {
+    function LongTermPage({ events, eventPage, graph, graphSettings = {}, project, query, setQuery, openEvent, namespace, focusNodeId, onFocusHandled, topicDirectory, onDirectoryChanged, extractionGap = false, active = true, refresh, onOpenDreamingSession }) {
       const graphVisible = graphSettings.enabled === true || graphSettings.noticeSeen !== true
       const [mode, setMode] = React.useState('topics')
       const [selectedNodeId, setSelectedNodeId] = React.useState('')
@@ -1122,13 +2669,40 @@
       const tabButton = ([id, label]) => h('button', { key: id, type: 'button', className: mode === id ? 'active' : '', 'aria-current': mode === id ? 'page' : undefined, 'aria-pressed': mode === id, 'aria-label': id === 'graph-add' ? '重新打开知识图谱' : label, onClick: () => { setMode(id === 'graph-add' ? 'graph' : id); setGraphMenuOpen(id === 'graph-add' || (id === 'graph' && graphSettings.enabled !== true && graphSettings.noticeSeen !== true)); if (id === 'topics') { setFullScreen(false); setFiltersOpen(false) } } }, label)
       const graphMenu = h('div', { ref: graphMenuRef, className: 'sg-graph-menu' }, h('button', { type: 'button', className: 'sg-graph-menu-trigger', 'aria-label': '知识图谱设置', 'aria-expanded': graphMenuOpen, onClick: () => setGraphMenuOpen((value) => !value) }, h('svg', { width: 16, height: 16, viewBox: '0 0 24 24', 'aria-hidden': 'true', focusable: 'false' }, h('path', { d: 'M12 5v14M5 12h14', fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round' }))), graphMenuOpen ? h('div', { className: 'sg-graph-menu-popover' }, h(GraphControlPanel, { state: graphSettings, refresh, page: true, onOpenGraph: () => { setGraphMenuOpen(false); setMode('graph') }, onGraphHidden: () => { setGraphMenuOpen(false); setMode('topics') } })) : null)
       const tabChildren = [...longTabs.map(tabButton), graphMenu]
+      const mdChapterCount = topicDirectory?.directoryMd?.chapters?.length || 0
+      const headerChapterCount = mdChapterCount || topicDirectory?.topics?.length || 0
+      const headerWarehouseCount = Number(topicDirectory?.warehouse?.total ?? topicDirectory?.pending?.total ?? 0)
+      const hasMdModel = hasDirectoryMdModel(topicDirectory)
+      const [mdHeaderFeedback, setMdHeaderFeedback] = React.useState({ kind: '', text: '' })
+      React.useEffect(() => {
+        if (!mdHeaderFeedback.text || typeof window === 'undefined' || typeof window.setTimeout !== 'function') return undefined
+        const timer = window.setTimeout(() => setMdHeaderFeedback({ kind: '', text: '' }), 4000)
+        return () => window.clearTimeout?.(timer)
+      }, [mdHeaderFeedback.text])
+      const searchInTimeline = (term) => {
+        if (typeof term === 'string') setQuery?.(term)
+        setMode('timeline')
+      }
       return h('section', { className: 'sg-long-explorer ' + (fullScreen ? 'fullscreen' : ''), 'aria-label': fullScreen ? '长期记忆全屏探索' : '长期记忆浏览' },
         h('div', { className: 'sg-pg-head' },
           h('div', { className: 'sg-pg-title' },
             h('h2', null, '长期记忆'),
-            mode === 'topics' && (topicDirectory?.topics?.length || 0) > 0 ? h('span', { className: 'sg-pg-tag' }, topicDirectory.topics.length + ' 个主题' + (Number(topicDirectory?.pending?.total || 0) > 0 ? ' · ' + Number(topicDirectory.pending.total) + ' 条待归类' : '')) : null),
-          h('span', { className: 'sg-pg-end' }, h('nav', { className: 'sg-long-tabs sg-seg', 'aria-label': '长期记忆视角' }, tabChildren))),
-        h('div', { hidden: mode !== 'topics' }, h(TopicDirectory, { directory: topicDirectory, namespace, active: active && mode === 'topics', openEvent, onDirectoryChanged })),
+            mode === 'topics' && !hasMdModel && (headerChapterCount > 0 || headerWarehouseCount > 0)
+              ? h('span', { className: 'sg-pg-tag' },
+                (headerChapterCount > 0 ? headerChapterCount + ' 个主题' : '尚无章节')
+                + (headerWarehouseCount > 0 ? (' · ' + headerWarehouseCount + ' 条待归类') : ''))
+              : null),
+          h('span', { className: 'sg-pg-end' },
+            mode === 'topics' && hasMdModel
+              ? h(MdHeaderTools, {
+                directoryMd: topicDirectory?.directoryMd,
+                namespace,
+                onDirectoryChanged,
+                onFeedback: setMdHeaderFeedback,
+              })
+              : null,
+            h('nav', { className: 'sg-long-tabs sg-seg', 'aria-label': '长期记忆视角' }, tabChildren))),
+        h('div', { hidden: mode !== 'topics' }, h(TopicDirectory, { directory: topicDirectory, namespace, active: active && mode === 'topics', openEvent, onDirectoryChanged, onSearchInTimeline: searchInTimeline, onOpenDreamingSession, headerControlsInPageHead: true, externalFeedback: mdHeaderFeedback })),
         mode === 'topics' ? null : h(React.Fragment, null,
         mode === 'graph' && migrationNotice ? h('p', { className: 'sg-muted' }, migrationNotice) : null,
         mode === 'timeline' && extractionGap ? h('p', { className: 'sg-muted' }, '部分对话尚未形成长期记忆，暂不能通过长期记忆检索。') : null,

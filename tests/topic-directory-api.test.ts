@@ -150,72 +150,6 @@ describe('read-only Topic Directory admin data', () => {
     expect(JSON.stringify(snapshot)).toBe(before);
   });
 
-  it('shows exhausted membership-backfill failures even when prose projection was already completed', async () => {
-    const snapshot = emptySnapshot(); snapshot.events = ['known', 'unassigned'].map(event);
-    const state = freeze(snapshot.events), chapter = topic('personal', snapshot.events);
-    chapter.overview = [{ kind: 'history', title: '研究方向', text: '资料', sourceEventIds: ['known'] }];
-    state.topics = [chapter]; state.projectedVersions = versions(snapshot.events);
-    delete state.sectionMembershipVersion;
-    const directory = new MemoryTopicDirectory(); directory.restore(state);
-    directory.initializeBootstrap(snapshot.events, now);
-    let clock = Date.parse(now), lastJob = '';
-    for (let i = 0; i < 3; i++) {
-      const context = directory.claim(snapshot.events, new Date(clock).toISOString(), 'bootstrap')!;
-      lastJob = context.jobId; directory.fail(lastJob, new Error('invalid sections'), new Date(clock).toISOString());
-      clock += 120_000;
-    }
-    snapshot.memoryTopicState = directory.snapshot();
-    const response = await request(fakeRuntime(snapshot));
-    expect(response.body.bootstrap).toMatchObject({ total: 2, completed: 1, failedEvents: 1,
-      failures: [{ jobId: lastJob, eventCount: 1, attempts: 3 }] });
-    expect(JSON.stringify(response.body)).not.toContain('sourceEventIds');
-  });
-
-  it('counts A and B backfill relations separately through failure, B success, restart and manual A retry', async () => {
-    const snapshot = emptySnapshot(); snapshot.events = [event('shared')];
-    const state = freeze(snapshot.events), chapterA = topic('chapter-a', snapshot.events), chapterB = topic('chapter-b', snapshot.events);
-    chapterA.overview = []; chapterB.overview = [];
-    state.topics = [chapterA, chapterB]; state.projectedVersions = versions(snapshot.events);
-    delete state.sectionMembershipVersion;
-    let directory = new MemoryTopicDirectory(); directory.restore(state); directory.initializeBootstrap(snapshot.events, now);
-    let clock = Date.parse(now), failedJob = '';
-    for (let i = 0; i < 3; i++) {
-      const context = directory.claim(snapshot.events, new Date(clock).toISOString(), 'bootstrap')!;
-      expect(context.sectionBackfillTopicId).toBe('chapter-a');
-      failedJob = context.jobId; directory.fail(failedJob, new Error('invalid sections'), new Date(clock).toISOString());
-      clock += 120_000;
-    }
-    snapshot.memoryTopicState = directory.snapshot();
-    const pendingB = (await request(fakeRuntime(snapshot))).body.bootstrap;
-    expect(pendingB).toMatchObject({ status: 'running', total: 1, completed: 0, failedEvents: 1,
-      sectionBackfill: { pendingRelations: 2, failedRelations: 1 }, failures: [{ jobId: failedJob, eventCount: 1 }] });
-    expect((await request(fakeRuntime(snapshot), 'dashboard')).body.processing).toBe(true);
-    const repair = (context: NonNullable<ReturnType<MemoryTopicDirectory['claim']>>) => ({ topics: [{
-      topicId: context.sectionBackfillTopicId!, title: '学术资料', description: '资料', sourceEventIds: ['shared'],
-      overview: [], sections: [{ title: '研究方向', sourceEventIds: ['shared'] }],
-    }] });
-    const contextB = directory.claim(snapshot.events, new Date(clock).toISOString(), 'bootstrap')!;
-    expect(contextB.sectionBackfillTopicId).toBe('chapter-b');
-    directory.complete(contextB.jobId, repair(contextB), snapshot.events, new Date(clock).toISOString());
-    snapshot.memoryTopicState = directory.snapshot();
-    const failedA = (await request(fakeRuntime(snapshot))).body.bootstrap;
-    expect(failedA).toMatchObject({ status: 'failed', total: 1, completed: 0, failedEvents: 1,
-      sectionBackfill: { pendingRelations: 1, failedRelations: 1 } });
-    expect((await request(fakeRuntime(snapshot), 'dashboard')).body.processing).toBe(false);
-    directory = new MemoryTopicDirectory(); directory.restore(snapshot.memoryTopicState);
-    directory.initializeBootstrap(snapshot.events, new Date(clock).toISOString()); snapshot.memoryTopicState = directory.snapshot();
-    expect((await request(fakeRuntime(snapshot))).body.bootstrap).toEqual(failedA);
-    directory.retry(failedJob, snapshot.events, new Date(clock).toISOString()); snapshot.memoryTopicState = directory.snapshot();
-    expect((await request(fakeRuntime(snapshot))).body.bootstrap).toMatchObject({ status: 'running', failedEvents: 0,
-      sectionBackfill: { pendingRelations: 1, failedRelations: 0 } });
-    expect(directory.claim(snapshot.events, new Date(clock).toISOString(), 'bootstrap')).toBeNull();
-    const contextA = directory.claim(snapshot.events, new Date(clock).toISOString(), 'incremental')!;
-    directory.complete(contextA.jobId, repair(contextA), snapshot.events, new Date(clock).toISOString());
-    snapshot.memoryTopicState = directory.snapshot();
-    expect((await request(fakeRuntime(snapshot))).body.bootstrap).toMatchObject({ status: 'completed', total: 1, completed: 1, failedEvents: 0,
-      sectionBackfill: { pendingRelations: 0, failedRelations: 0 } });
-  });
-
   it('does not recreate an orphan overview section in the directory or paging after reclassification', async () => {
     const snapshot = emptySnapshot(); snapshot.events = [event('moved')];
     const directory = new MemoryTopicDirectory(); directory.initializeBootstrap([], now);
@@ -292,25 +226,6 @@ describe('read-only Topic Directory admin data', () => {
     expect(JSON.stringify(snapshot)).toBe(original);
   });
 
-  it('exposes exhausted rebuild failures for manual retry after an originally completed Bootstrap', async () => {
-    const snapshot = emptySnapshot(); snapshot.events = [event('old')];
-    snapshot.memoryTopicState = freeze([]);
-    snapshot.memoryTopicState.rebuildVersions = versions(snapshot.events);
-    snapshot.memoryTopicState.jobs = [failedJob('rebuild-failure', snapshot.events)];
-    snapshot.memoryTopicState.topics = [topic('partially-rebuilt', snapshot.events)];
-    const runtime = fakeRuntime(snapshot);
-    const retry = vi.fn(async () => ({ jobId: 'new-rebuild', status: 'pending' as const }));
-    runtime.adminRetryTopicProjection = retry;
-    const directory = (await request(runtime)).body;
-    expect(directory.bootstrap).toMatchObject({ total: 1, completed: 0, failedEvents: 1, status: 'failed' });
-    expect(directory.bootstrap.failures[0]).toMatchObject({ jobId: 'rebuild-failure', eventCount: 1 });
-    expect(directory.pending.total).toBe(0);
-    const page = await request(runtime, `topic-events&topicId=pending&sectionKey=failure:rebuild-failure&expectedRevision=${directory.revision}`);
-    expect(page.body.items.map(({ id }: { id: string }) => id)).toEqual(['old']);
-    expect((await request(runtime, `topics/retry&jobId=rebuild-failure&expectedRevision=${directory.revision}`, 'POST')).status).toBe(200);
-    expect(retry).toHaveBeenCalledExactlyOnceWith(namespace, 'rebuild-failure');
-  });
-
   it('invalidates a prerelease paragraph-view ETag without changing the package or database version', async () => {
     const runtime = fakeRuntime(emptySnapshot())
     const current = await request(runtime, 'dashboard')
@@ -364,94 +279,18 @@ describe('read-only Topic Directory admin data', () => {
     expect((await request(runtime, 'jobs/retry&kind=topic-projection&jobId=unknown', 'POST')).status).toBe(404);
   });
 
-  it('surfaces early terminal model failures (attempts < 3, nextRetryAt = null) in Topic Directory and accepts manual retry', async () => {
-    const snapshot = emptySnapshot();
-    snapshot.events = [event('history')];
-    snapshot.memoryTopicState = freeze(snapshot.events);
-    snapshot.memoryTopicState.jobs = [failedJob('early-terminal', snapshot.events, { attempts: 1, nextRetryAt: null })];
-    const runtime = fakeRuntime(snapshot);
-    const retry = vi.fn(async () => ({ jobId: 'retried-early', status: 'pending' as const }));
-    runtime.adminRetryTopicProjection = retry;
-    const directory = await request(runtime);
-    expect(directory.status).toBe(200);
-    expect(directory.body.bootstrap).toMatchObject({ status: 'failed', failedEvents: 1 });
-    expect(directory.body.bootstrap.failures).toHaveLength(1);
-    expect(directory.body.bootstrap.failures[0]).toMatchObject({ jobId: 'early-terminal', attempts: 1 });
-    const retried = await request(runtime, 'topics/retry&jobId=early-terminal&expectedRevision=' + directory.body.revision, 'POST');
-    expect(retried.status).toBe(200);
-    expect(retried.body).toMatchObject({ namespace, jobId: 'retried-early', status: 'pending' });
-    expect(retry).toHaveBeenCalledExactlyOnceWith(namespace, 'early-terminal');
-  });
-  it('exposes safe Topic diagnostics in directory and general task APIs, including incremental failures', async () => {
+  it('retires legacy topic-projection failure banners from directory and overview APIs', async () => {
     const snapshot = emptySnapshot(); snapshot.events = [event('history')]; snapshot.memoryTopicState = freeze(snapshot.events);
-    const diagnostics = new TopicProjectionError('validation-failed', 'every supplied batch Event must be assigned to a topic',
-      { eventCount: 1, candidateTopicCount: 2, requestedOutputTokens: 32768, maxOutputTokens: 32768,
-        estimatedInputTokens: 200, attempt: 3, finishReason: 'stop', reasoningOff: 'unavailable' }).diagnostics;
-    snapshot.memoryTopicState.jobs = [failedJob('failure', snapshot.events, { diagnostics,
-      lastError: 'PRIVATE RAW ERROR', context: { jobId: 'failure', events: snapshot.events, existingTopics: [] } })];
-    const runtime = fakeRuntime(snapshot); const directory = (await request(runtime)).body;
-    expect(directory.bootstrap.failures[0]).toMatchObject({ diagnostics, lastError: 'validation-failed: every supplied batch Event must be assigned to a topic' });
-    snapshot.memoryTopicState.bootstrap!.sourceVersions = {};
+    snapshot.memoryTopicState.jobs = [failedJob('failure', snapshot.events, {
+      lastError: 'PRIVATE RAW ERROR', context: { jobId: 'failure', events: snapshot.events, existingTopics: [] },
+    })];
+    const runtime = fakeRuntime(snapshot);
+    const directory = (await request(runtime)).body;
+    expect(directory.bootstrap).toBeNull();
+    expect(JSON.stringify(directory)).not.toContain('PRIVATE');
     const overview = (await request(runtime, 'overview')).body.namespaces[0];
-    expect(overview.taskStatus.topicProjection.terminalFailed).toBe(1);
-    expect(overview.failedJobDetails[0]).toMatchObject({ kind: 'topic-projection', diagnostics });
-    expect(JSON.stringify(overview.failedJobDetails)).not.toContain('PRIVATE');
-    expect(overview.failedJobDetails[0]).not.toHaveProperty('context');
-  });
-  it('agrees on 86/86 and zero current failures while retaining the original historical records', async () => {
-    const snapshot = emptySnapshot(); snapshot.events = Array.from({ length: 86 }, (_, i) => event(`solved-${i}`));
-    snapshot.memoryTopicState = freeze(snapshot.events);
-    snapshot.memoryTopicState.projectedVersions = versions(snapshot.events);
-    const completedChapter = topic('completed', snapshot.events); completedChapter.overview = [];
-    completedChapter.sections = [{ title: '历史', sourceEventIds: snapshot.events.map(({ id }) => id) }];
-    snapshot.memoryTopicState.topics = [completedChapter];
-    snapshot.memoryTopicState.jobs = [failedJob('solved-failure', snapshot.events.slice(74)),
-      failedJob('solved-retryable', snapshot.events.slice(74), { attempts: 1, nextRetryAt: now })];
-    const original = structuredClone(snapshot);
-    const runtime = fakeRuntime(snapshot);
-    const dashboard = (await request(runtime, 'dashboard')).body;
-    expect(dashboard.data.topicDirectory.bootstrap).toMatchObject({ status: 'completed', total: 86, completed: 86, failedEvents: 0, failures: [] });
-    const row = dashboard.overview.namespaces[0];
-    expect(row).toMatchObject({ failedJobs: 0, processingJobs: 0, failedJobDetails: [], processingJobDetails: [] });
-    expect(row.taskStatus.topicProjection).toMatchObject({ terminalFailed: 0, retryable: 0, processing: 0 });
-    expect(dashboard.processing).toBe(false);
-    expect((await request(runtime, 'overview')).body.namespaces[0].failedJobs).toBe(0);
-    expect(snapshot).toEqual(original); // every read is a clone; history is retained
-    const directory = new MemoryTopicDirectory(); directory.restore(snapshot.memoryTopicState); directory.synchronize(snapshot.events, now);
-    snapshot.memoryTopicState = directory.snapshot();
-    expect(snapshot.memoryTopicState.jobs.every((job) => job.status === 'failed' && job.superseded)).toBe(true);
-    expect((await request(runtime, 'dashboard')).body.overview.namespaces[0].failedJobs).toBe(0);
-  });
-
-  it('counts only remaining ordinary/Backfill work and excludes stale, hidden and solved Topic failures in every task view', async () => {
-    const snapshot = emptySnapshot(); snapshot.events = [event('done'), event('remaining'), event('stale'), event('backfill')];
-    snapshot.agentEvents = [event('hidden')]; snapshot.memoryTopicState = freeze(snapshot.events);
-    snapshot.memoryTopicState.projectedVersions = versions([snapshot.events[0]!, snapshot.events[3]!]);
-    const chapter = topic('chapter', [snapshot.events[3]!]); chapter.overview = []; chapter.sections = [];
-    snapshot.memoryTopicState.topics = [chapter];
-    snapshot.memoryTopicState.sectionBackfill = { chapter: versions([snapshot.events[3]!]) };
-    snapshot.memoryTopicState.jobs = [failedJob('partial', snapshot.events.slice(0, 2)),
-      failedJob('stale', [snapshot.events[2]!]), failedJob('solved', [snapshot.events[0]!]),
-      failedJob('backfill', [snapshot.events[3]!], { sectionBackfillTopicId: 'chapter' }),
-      failedJob('hidden', snapshot.agentEvents)];
-    snapshot.events[2]!.summary = 'new version';
-    const dashboard = (await request(fakeRuntime(snapshot, () => 0), 'dashboard')).body;
-    const row = dashboard.overview.namespaces[0];
-    expect(row.failedJobs).toBe(2);
-    expect(row.taskStatus.topicProjection.terminalFailed).toBe(2);
-    expect(row.failedJobDetails.map(({ id, eventCount }: any) => [id, eventCount])).toEqual([['partial', 1], ['backfill', 1]]);
-    expect(dashboard.data.topicDirectory.bootstrap.failedEvents).toBe(2);
-    expect(dashboard.data.topicDirectory.bootstrap.failures.map(({ jobId, eventCount }: any) => [jobId, eventCount])).toEqual([['partial', 1], ['backfill', 1]]);
-  });
-
-  it('drops forged diagnostic fields, arbitrary reason strings and raw model data at the API boundary', async () => {
-    const snapshot = emptySnapshot(); snapshot.events = [event('history')]; snapshot.memoryTopicState = freeze(snapshot.events);
-    snapshot.memoryTopicState.jobs = [failedJob('failure', snapshot.events, { diagnostics: {
-      category: 'schema-invalid', reason: 'PRIVATE REASON', rawResponse: 'PRIVATE RESPONSE', reasoning: 'PRIVATE REASONING',
-      finishReason: 'PRIVATE FINISH', eventCount: 1, maxOutputTokens: 32768 } as any })];
-    const result = (await request(fakeRuntime(snapshot))).body;
-    expect(JSON.stringify(result)).not.toContain('PRIVATE');
-    expect(result.bootstrap.failures[0].diagnostics).toEqual({ category: 'schema-invalid', reason: 'topic worker failed', eventCount: 1, maxOutputTokens: 32768 });
+    expect(overview.taskStatus.topicProjection.terminalFailed).toBe(0);
+    expect(overview.failedJobDetails).toEqual([]);
   });
 
   it('converts a source race after the directory check into a refresh conflict', async () => {
@@ -489,7 +328,7 @@ describe('read-only Topic Directory admin data', () => {
     expect(directory).not.toHaveProperty('events')
     expect(directory.pending).toEqual({ total: 10 })
     expect(directory.revision).toMatch(/^[a-f0-9]{64}$/)
-    expect(directory.context).toContain('StrataGate 记忆目录')
+    expect(directory.context).toContain('StrataGate 长期记忆地图')
     expect(directory).not.toHaveProperty('batchId')
     expect(directory).not.toHaveProperty('evidenceRefs')
     expect(JSON.stringify(snapshot)).toBe(before)
@@ -503,7 +342,7 @@ describe('read-only Topic Directory admin data', () => {
     expect(page.body.items[0]).toMatchObject({ id: 'event-030', title: '标题 event-030' })
     expect(page.body.items[0]).not.toHaveProperty('summary')
     const pending = await request(fakeRuntime(snapshot), 'topic-events&topicId=pending&offset=9')
-    expect(pending.body).toMatchObject({ total: 10, nextOffset: null, items: [{ id: 'event-059', title: '标题 event-059' }] })
+    expect(pending.body).toMatchObject({ total: 10, nextOffset: null, items: [{ id: 'event-050', title: '标题 event-050' }] })
   })
 
   it.each([2_000, 10_000])('does not duplicate %i Event titles or summaries into the collapsed directory', async (count) => {
@@ -520,11 +359,10 @@ describe('read-only Topic Directory admin data', () => {
     expect(directory).not.toHaveProperty('events')
     expect(directory.topics).toEqual([])
     expect(directory.pending).toEqual({ total: count })
-    // Existing timeline remains a bounded page. Topic navigation may only
-    // expose a bounded directory-context sample, never the full Event payload.
+    expect(directory.warehouse.preview).toHaveLength(5)
     expect(result.body.data.events).toHaveLength(40)
     expect(JSON.stringify(directory)).not.toContain('private-event-summary-')
-    expect(JSON.stringify(result.body)).not.toContain(`private-event-title-${count - 1}`)
+    expect(JSON.stringify(result.body)).not.toContain('private-event-title-500')
     expect(JSON.stringify(result.body)).not.toContain(`private-event-summary-${count - 1}`)
     expect(JSON.stringify(directory).length).toBeLessThan(4_000)
     const page = await request(runtime, 'topic-events&topicId=pending&limit=10000000000000000000000000000000')
@@ -552,7 +390,7 @@ describe('read-only Topic Directory admin data', () => {
     const serialized = JSON.stringify(directory)
     expect(serialized).not.toContain('"sourceEventIds"')
     expect(serialized).not.toContain('"eventIds"')
-    expect(serialized).not.toContain('member-00000')
+    expect(serialized).not.toContain('member-00500')
     expect(serialized).not.toContain(`member-${String(count - 1).padStart(5, '0')}`)
     expect(serialized.length).toBeLessThan(4_000)
     expect((await request(runtime)).body).toEqual({ namespace, ...directory })
@@ -580,7 +418,7 @@ describe('read-only Topic Directory admin data', () => {
     snapshot.memoryTopicState.jobs = [failedJob('large-failure', snapshot.events)]
     const runtime = fakeRuntime(snapshot)
     const failureDirectory = (await request(runtime)).body
-    expect(failureDirectory.bootstrap.failures[0].eventCount).toBe(2_000)
+    expect(failureDirectory.bootstrap).toBeNull()
     expect(JSON.stringify(failureDirectory)).not.toContain('"eventIds"')
     expect(JSON.stringify(failureDirectory).length).toBeLessThan(4_000)
     const page = await request(runtime, `topic-events&topicId=pending&sectionKey=failure:large-failure&expectedRevision=${failureDirectory.revision}`)
@@ -701,42 +539,14 @@ describe('read-only Topic Directory admin data', () => {
     }
   })
 
-  it('keeps pending ordering predictable by creation time and ID', async () => {
+  it('keeps warehouse pending ordering predictable newest-first by creation time and ID', async () => {
     const snapshot = emptySnapshot()
     snapshot.events = [
       { ...event('event-late'), createdAt: '2026-10-04T00:00:00.000Z' },
       event('event-b'), event('event-a'),
     ]
     const result = await request(fakeRuntime(snapshot), 'topic-events&topicId=pending')
-    expect(result.body.items.map((item: { id: string }) => item.id)).toEqual(['event-a', 'event-b', 'event-late'])
-  })
-
-  it('changes the directory revision when a Bootstrap failure scope disappears without changing Events', async () => {
-    const snapshot = emptySnapshot()
-    snapshot.events = [event('pending')]
-    snapshot.memoryTopicState = freeze(snapshot.events)
-    snapshot.memoryTopicState.jobs = [failedJob('failed-job', snapshot.events)]
-    const runtime = fakeRuntime(snapshot)
-    const first = await request(runtime)
-    expect(first.body.bootstrap.failures).toHaveLength(1)
-    const visibleBefore = JSON.stringify({ topics: first.body.topics, pending: first.body.pending, events: snapshot.events })
-    const page = await request(runtime, `topic-events&topicId=pending&sectionKey=failure:failed-job&expectedRevision=${first.body.revision}`)
-    expect(page.status).toBe(200)
-
-    snapshot.memoryTopicState.jobs = []
-    const second = await request(runtime, 'dashboard')
-    const current = second.body.data.topicDirectory
-    expect(current.bootstrap.failures).toEqual([])
-    expect(JSON.stringify({ topics: current.topics, pending: current.pending, events: snapshot.events })).toBe(visibleBefore)
-    expect(current.revision).not.toBe(first.body.revision)
-    const stalePage = await request(runtime, `topic-events&topicId=pending&sectionKey=failure:failed-job&expectedRevision=${first.body.revision}`)
-    expect(stalePage.status).toBe(409)
-    expect(stalePage.body).toMatchObject({ code: 'directory-changed', revision: current.revision })
-    expect(stalePage.body).not.toHaveProperty('items')
-    const currentScope = await request(runtime, `topic-events&topicId=pending&sectionKey=failure:failed-job&expectedRevision=${current.revision}`)
-    expect(currentScope.status).toBe(404)
-    const pendingPage = await request(runtime, `topic-events&topicId=pending&expectedRevision=${current.revision}`)
-    expect(pendingPage.body).toMatchObject({ revision: current.revision, total: 1, items: [{ id: 'pending' }] })
+    expect(result.body.items.map((item: { id: string }) => item.id)).toEqual(['event-late', 'event-b', 'event-a'])
   })
 
   it('pages only the visible fallback sources of an existing terminal Bootstrap failure', async () => {
@@ -869,95 +679,13 @@ describe('read-only Topic Directory admin data', () => {
     expect((await request(runtime, 'sources&eventId=agent-only')).status).toBe(404)
   })
 
-  it.each(['pending', 'running'] as const)('shows %s Bootstrap progress with only successful completions', async (status) => {
-    const snapshot = emptySnapshot()
-    snapshot.events = [event('complete'), event('pending')]
-    snapshot.memoryTopicState = freeze(snapshot.events)
-    snapshot.memoryTopicState.bootstrap!.status = status
-    snapshot.memoryTopicState.projectedVersions = versions([snapshot.events[0]!])
-    const result = await request(fakeRuntime(snapshot), 'dashboard')
-    expect(result.body.processing).toBe(true)
-    expect(result.body.data.topicDirectory.bootstrap).toMatchObject({ status, total: 2, completed: 1, failedEvents: 0, failures: [] })
-  })
-
-  it('keeps terminal failures visible without exposing model inputs or raw error text', async () => {
-    const snapshot = emptySnapshot()
-    snapshot.events = [event('complete'), event('failed')]
-    snapshot.memoryTopicState = freeze(snapshot.events)
-    snapshot.memoryTopicState.projectedVersions = versions([snapshot.events[0]!])
-    snapshot.memoryTopicState.jobs = [failedJob('failed-job', [snapshot.events[1]!], {
-      lastError: 'RAW SECRET MODEL RESPONSE',
-      context: { jobId: 'failed-job', events: snapshot.events, existingTopics: [] },
-    })]
-    const result = await request(fakeRuntime(snapshot))
-    expect(result.body.bootstrap).toMatchObject({
-      status: 'failed', total: 2, completed: 1, failedEvents: 1,
-      failures: [{ jobId: 'failed-job', eventCount: 1, attempts: 3, lastError: 'worker-failed' }],
-    })
-    expect(JSON.stringify(result.body)).not.toContain('RAW SECRET MODEL RESPONSE')
-    expect(result.body.bootstrap.failures[0]).not.toHaveProperty('context')
-  })
-
-  it('does not count changed, forgotten, superseded or retryable inputs as historical failures', async () => {
-    const snapshot = emptySnapshot()
-    snapshot.events = [event('complete'), event('changed'), event('forgotten'), event('retrying')]
-    snapshot.memoryTopicState = freeze(snapshot.events)
-    snapshot.memoryTopicState.projectedVersions = versions([snapshot.events[0]!])
-    snapshot.memoryTopicState.jobs = [
-      failedJob('changed-job', [snapshot.events[1]!]),
-      failedJob('forgotten-job', [snapshot.events[2]!]),
-      failedJob('retrying-job', [snapshot.events[3]!], { attempts: 1, nextRetryAt: '2026-10-04T00:00:00.000Z' }),
-      failedJob('superseded-job', [snapshot.events[3]!], { superseded: true }),
-    ]
-    snapshot.events[1]!.summary = '来源已更新'
-    snapshot.events[2]!.status = 'forgotten'
-    const result = await request(fakeRuntime(snapshot))
-    expect(result.body.bootstrap).toMatchObject({ status: 'pending', total: 2, completed: 1, failedEvents: 0, failures: [] })
-  })
-
-  it('reports 74/86 truthfully before recovery, while queued, after success and after exhaustion', async () => {
-    const snapshot = emptySnapshot(); snapshot.events = Array.from({ length: 86 }, (_, i) => event(`history-${i}`));
-    snapshot.memoryTopicState = freeze(snapshot.events);
-    snapshot.memoryTopicState.projectedVersions = versions(snapshot.events.slice(0, 74));
-    snapshot.memoryTopicState.jobs = [failedJob('old-failure', snapshot.events.slice(74), { lastError: 'invalid-output' })];
-    snapshot.memoryTopicState.bootstrap!.status = 'completed';
-    delete snapshot.memoryTopicState.recoveryVersion;
-    const original = structuredClone(snapshot.memoryTopicState);
-    expect((await request(fakeRuntime(snapshot))).body.bootstrap).toMatchObject({ status: 'failed', total: 86, completed: 74, failedEvents: 12 });
-    // Read-only API calls do not recover jobs or consume the recovery marker.
-    expect(snapshot.memoryTopicState).toEqual(original);
-    const directory = new MemoryTopicDirectory(); directory.restore(snapshot.memoryTopicState);
-    directory.initializeBootstrap(snapshot.events, now);
-    snapshot.memoryTopicState = directory.snapshot();
-    expect((await request(fakeRuntime(snapshot))).body.bootstrap).toMatchObject({ status: 'pending', total: 86, completed: 74, failedEvents: 0, failures: [] });
-    const queued = structuredClone(snapshot.memoryTopicState);
-    const claim = directory.claim(snapshot.events, now)!;
-    snapshot.memoryTopicState = directory.snapshot();
-    expect((await request(fakeRuntime(snapshot))).body.bootstrap).toMatchObject({ status: 'running', total: 86, completed: 74 });
-    directory.complete(claim.jobId, { topics: [{ title: '历史', description: '历史资料', sourceEventIds: claim.events.map(({ id }) => id), overview: [] }] }, snapshot.events, now);
-    snapshot.memoryTopicState = directory.snapshot();
-    expect((await request(fakeRuntime(snapshot))).body.bootstrap).toMatchObject({ status: 'completed', total: 86, completed: 86, failedEvents: 0, failures: [] });
-    directory.restore(queued);
-    let clock = Date.parse(now);
-    for (let i = 0; i < 3; i++) {
-      const claim = directory.claim(snapshot.events, new Date(clock).toISOString())!;
-      directory.fail(claim.jobId, new TopicProjectionError('validation-failed', 'overview.text is empty'), new Date(clock).toISOString());
-      clock += 120000;
-    }
-    snapshot.memoryTopicState = directory.snapshot();
-    const failed = (await request(fakeRuntime(snapshot))).body.bootstrap;
-    expect(failed).toMatchObject({ status: 'failed', total: 86, completed: 74, failedEvents: 12 });
-    expect(failed.failures).toHaveLength(1);
-    expect(failed.failures[0]).toMatchObject({ attempts: 3, eventCount: 12, lastError: 'validation-failed: overview.text is empty' });
-  });
-
-  it('returns a completed empty Bootstrap without an active-processing signal', async () => {
+  it('returns an empty directory with retired bootstrap null and no active-processing signal', async () => {
     const snapshot = emptySnapshot()
     snapshot.memoryTopicState = freeze([])
     const result = await request(fakeRuntime(snapshot), 'dashboard')
     expect(result.body.processing).toBe(false)
     expect(result.body.data.topicDirectory).toMatchObject({
-      context: '', topics: [], pending: { total: 0 }, bootstrap: { status: 'completed', total: 0, completed: 0, failedEvents: 0 },
+      context: '', topics: [], pending: { total: 0 }, bootstrap: null,
     })
   })
 

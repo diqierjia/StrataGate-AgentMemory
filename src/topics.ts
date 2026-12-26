@@ -60,7 +60,7 @@ export function memoryTopicSectionNavigation(topic: Pick<MemoryTopic, 'overview'
   }))
 }
 
-export const MEMORY_DIRECTORY_TOKEN_BUDGET = 400
+export const MEMORY_DIRECTORY_TOKEN_BUDGET = 2_000
 export const TOPIC_OVERVIEW_TOKEN_BUDGET = 2_400
 
 const CATEGORIES = [
@@ -148,6 +148,37 @@ export function topicPage(topics: readonly MemoryTopic[], events: readonly Event
 
 function lineText(value: string, maximum: number): string {
   return value.replace(/\s+/g, ' ').trim().slice(0, maximum)
+}
+
+export function renderDirectoryMdContext(
+  filteredMarkdown: string,
+  warehouseEvents: readonly EventCard[],
+  budget = MEMORY_DIRECTORY_TOKEN_BUDGET,
+): string {
+  const body = filteredMarkdown.replace(/\r\n/g, '\n').trim()
+  if (!body && warehouseEvents.length === 0) return ''
+  const header = '[StrataGate 长期记忆地图]\n仅供导航，不是事实证据。正文中 [evt_xxx] 为代表性事件引用，需要核实具体事实请用 memory_read(action="event", id="evt_xxx") 或 memory_search(kind="events") 查完整历史。'
+  const latestTitles = warehouseEvents
+    .slice(0, 3)
+    .map((event) => `「${previewMemoryTitle(event.title, 36)}」`)
+    .join('、')
+  const footer = warehouseEvents.length > 0
+    ? `[近期未整理仓库] 自上次 Dreaming 以来新增 ${warehouseEvents.length} 条事件（暂未归入上方地图，可通过每日笔记或 memory_search 检索）${latestTitles ? `；最新：${latestTitles}` : ''}。`
+    : ''
+  const assemble = (content: string) => [header, content, footer].filter(Boolean).join('\n\n').trim()
+  const complete = assemble(body)
+  if (!body || estimateTokens(complete) <= budget) return complete
+
+  const note = `…（当前地图超出 ${budget} tokens 软预算，后续 Dreaming 会自动精简；完整细节请直接用 memory_search 检索）`
+  const lines = body.split('\n')
+  const kept: string[] = []
+  for (const line of lines) {
+    const candidate = assemble([...kept, line, note].join('\n'))
+    if (estimateTokens(candidate) > budget) break
+    kept.push(line)
+  }
+  if (!kept.length) return assemble(note)
+  return assemble([...kept, note].join('\n'))
 }
 
 export function renderMemoryDirectory(topics: readonly MemoryTopic[], events: readonly EventCard[]): string {

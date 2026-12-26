@@ -203,13 +203,13 @@ describe('shared memory directory order', () => {
   })
 
   it('orders large-catalog representatives consistently while preserving the existing context budget', () => {
-    const topics = Array.from({ length: 60 }, (_, index) => topic(`topic_${index}`, new Date(Date.UTC(2026, 8, index + 1)).toISOString()))
+    const topics = Array.from({ length: 250 }, (_, index) => topic(`topic_${index}`, new Date(Date.UTC(2026, 8, index + 1)).toISOString()))
     const events = topics.map(({ id }, index) => source(id, index % 2 === 0 ? 'release' : 'decision'))
     const context = renderMemoryDirectory([...topics].reverse(), events)
     const ids = [...context.matchAll(/^- (topic_\d+)：/gm)].map((match) => match[1])
     expect(ids.length).toBeGreaterThan(0)
     expect(ids).toEqual(ids.slice().sort((a, b) => Number(a!.slice(6)) - Number(b!.slice(6))))
     expect(estimateTokens(context)).toBeLessThanOrEqual(MEMORY_DIRECTORY_TOKEN_BUDGET)
-    expect(context).toContain('共 60 项')
+    expect(context).toContain('共 250 项')
   })
 })

@@ -181,7 +181,7 @@ function checkFields(args: object, allowed: string[]): void {
 function registerRetrievalTools(ctx: Context, runtime: StrataGateRuntime): () => void {
   ctx.tools.register(defineTool({
     name: 'memory_topics',
-    description: 'This tool is provided by the StrataGate plugin. List topics (current workspace by default) or pass id to read an overview. Navigation only, no evidence batch. Verify via memory_search(kind=events, topic_id).',
+    description: 'This tool is provided by the StrataGate plugin. List topics or read an overview by id. Markdown chapter topic_id searches only cited anchor events; search by keyword without topic_id for a wider scope. Navigation only, no evidence batch.',
     parameters: {
       id: { type: 'string' },
       query: { type: 'string' },
@@ -202,7 +202,7 @@ function registerRetrievalTools(ctx: Context, runtime: StrataGateRuntime): () =>
     name: 'memory_search',
     description: (searchScope === 'current'
       ? 'This tool is provided by the StrataGate plugin. Search the current workspace by default; use scope=all or workspace to search other workspaces. events: facts and decisions, topic and time filters. unmatchedFilters identifies unmet conditions; participants are actual participants. temporalIntent orders by sourceTime (see sourceTimeBasis); rankScore is relevance only. experiences: proven methods, verify applicability. raw: archived messages, supports session and namespace, no offset. Evidence Gate applies to each batchId, even with no refs.'
-      : 'This tool is provided by the StrataGate plugin. Search across workspaces by default. events: facts and decisions, topic and time filters. unmatchedFilters identifies unmet conditions; participants are actual participants. temporalIntent orders by sourceTime (see sourceTimeBasis); rankScore is relevance only. experiences: proven methods, verify applicability. raw: archived messages, supports session and namespace, no offset. Evidence Gate applies to each batchId, even with no refs.') + SEARCH_RESULT_GUIDANCE,
+      : 'This tool is provided by the StrataGate plugin. Search across workspaces by default. events: facts and decisions, topic and time filters. unmatchedFilters identifies unmet conditions; participants are actual participants. temporalIntent orders by sourceTime (see sourceTimeBasis); rankScore is relevance only. experiences: proven methods, verify applicability. raw: archived messages, supports session and namespace, no offset. Evidence Gate applies to each batchId, even with no refs.') + ' Markdown chapter topic_id limits events to cited anchors; omit topic_id to search all events by keyword.' + SEARCH_RESULT_GUIDANCE,
     parameters: {
       kind: { type: 'string', enum: ['events', 'experiences', 'raw'] as const, required: true },
       query: { type: 'string', required: true, description: 'Use names, versions, decisions or outcomes. May be empty to browse topic_id.' },

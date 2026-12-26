@@ -1416,4 +1416,266 @@ describe('Topic Directory client interactions', () => {
     expect(source).toContain('--sg-moss-deep:')
     expect(source).toContain('--sg-moss-soft:')
   })
+
+  it('renders MD bookshelf with inline citation popover, timeline search jump, warehouse card, and Dreaming schedule tooltip', async () => {
+    const client = clientRenderer(true)
+    const openEvent = vi.fn()
+    const setQuery = vi.fn()
+    const directory = {
+      navigationOnly: true,
+      revision: 'a'.repeat(64),
+      context: '[StrataGate 长期记忆地图]\n\n# StrataGate 架构\n## 目录地图改造\n彻底停用旧版 topicProjector [evt_abc12345]。',
+      directoryMd: {
+        exists: true,
+        migratedFromLegacy: false,
+        raw: '# StrataGate 架构\n\n## 目录地图改造\n彻底停用旧版 topicProjector [evt_abc12345]。\n',
+        chapters: [{
+          id: 'md-ch:1',
+          title: 'StrataGate 架构',
+          description: '核心记忆架构演进',
+          citationCount: 1,
+          sections: [{
+            key: 'md-sec:1',
+            title: '目录地图改造',
+            citationCount: 1,
+            blocks: [{
+              kind: 'paragraph',
+              rawText: '彻底停用旧版 topicProjector [evt_abc12345]。',
+              displayText: '彻底停用旧版 topicProjector [[cite:1:evt_abc12345_full]]。',
+              citations: [{
+                index: 1,
+                rawRef: 'evt_abc12345',
+                eventId: 'evt_abc12345_full',
+                title: '停用旧版 topicProjector 转向 directory.md',
+                summary: '由 Dreaming 维护单一 Markdown 地图，主会话预算提升至 2,000 tokens。',
+                createdAt: '2026-12-22T10:00:00.000Z',
+                updatedAt: '2026-12-22T10:00:00.000Z',
+                status: 'active',
+              }],
+            }],
+            citations: [{
+              index: 1,
+              rawRef: 'evt_abc12345',
+              eventId: 'evt_abc12345_full',
+              title: '停用旧版 topicProjector 转向 directory.md',
+              summary: '由 Dreaming 维护单一 Markdown 地图，主会话预算提升至 2,000 tokens。',
+              createdAt: '2026-12-22T10:00:00.000Z',
+              updatedAt: '2026-12-22T10:00:00.000Z',
+              status: 'active',
+            }],
+          }],
+        }],
+        estimatedTokens: 420,
+        targetBudget: 2000,
+        overBudget: false,
+        needsReview: false,
+        hiddenBlockCount: 0,
+        staleRefs: [],
+        filePath: 'C:\\memory\\topics\\ns-abc\\directory.md',
+        updatedAt: '2026-12-22T12:00:00.000Z',
+        hasBackup: true,
+        backups: [{ id: 'bk_1', createdAt: '2026-12-22T11:00:00.000Z', reason: 'dreaming', size: 120, version: 'v1' }],
+        version: 'v2',
+      },
+      warehouse: {
+        total: 4,
+        preview: [
+          { id: 'evt_wh1', title: '新入库事件一', createdAt: '2026-12-22T14:00:00.000Z', updatedAt: '2026-12-22T14:00:00.000Z', status: 'active' },
+          { id: 'evt_wh2', title: '新入库事件二', createdAt: '2026-12-22T13:00:00.000Z', updatedAt: '2026-12-22T13:00:00.000Z', status: 'active' },
+        ],
+      },
+      dreamingSchedule: {
+        autoEnabled: true,
+        workspaceAutoEnabled: true,
+        budgetExceeded: false,
+        cooldownMs: 86_400_000,
+        cooldownRemainingMs: 6 * 3_600_000 + 18 * 60_000,
+        idleThresholdMs: 1_800_000,
+        idleRemainingMs: 1_200_000,
+        hasActiveSession: false,
+        lastAutoDreamingAt: '2026-12-21T18:00:00.000Z',
+        lastDreamingUpdatedAt: '2026-12-21T18:00:00.000Z',
+        nextAutoAt: '2026-12-22T18:00:00.000Z',
+        warehouseCount: 4,
+        hasChanges: true,
+        readyNow: false,
+        statusCode: 'cooldown',
+        statusText: '距离下一次 24h 自动周期还需冷却',
+      },
+      topics: [],
+      pending: { total: 4 },
+      bootstrap: null,
+      dreaming: null,
+    }
+
+    const props = {
+      events: [],
+      eventPage: { total: 0, offset: 0, limit: 40 },
+      graph: { nodes: [], edges: [], clusters: [] },
+      graphSettings: { enabled: false, noticeSeen: true },
+      project: 'StrataGate',
+      query: '',
+      setQuery,
+      openEvent,
+      namespace: 'dsh:project:test',
+      topicDirectory: directory,
+      onDirectoryChanged: vi.fn(),
+      active: true,
+    }
+    let tree = client.render(client.LongTermPage, props)
+    // Level 1: Hardcover White Open Book TOC + Illustrated Physical Pipeline (3D Crate + Moon Orb)
+    expect(find(tree, (n) => n.props['data-testid'] === 'stratagate-md-bookshelf')).toHaveLength(1)
+    expect(find(tree, (n) => n.props['data-testid'] === 'md-toc-page')).toHaveLength(1)
+    const meter = find(tree, (n) => n.props['data-testid'] === 'md-token-meter')[0]!
+    expect(meter.text).toContain('420 / 2k')
+    expect(String(meter.props['aria-label'] || '')).toContain('420 / 2,000 tokens')
+    const warehouseCard = find(tree, (n) => n.props['data-testid'] === 'stratagate-warehouse-card')[0]!
+    expect(find(warehouseCard, (n) => n.props['data-testid'] === 'warehouse-count-pin')[0]!.text).toBe('4')
+    const slips = find(warehouseCard, (n) => n.props['data-testid'] === 'warehouse-slip')
+    expect(slips).toHaveLength(2)
+    expect(slips[0]!.text).toContain('新入库事件一')
+    expect(slips[1]!.text).toContain('新入库事件二')
+    const tooltip = find(tree, (n) => n.props['data-testid'] === 'dreaming-schedule-tooltip')[0]!
+    expect(tooltip.text).toContain('24h 自动冷却')
+    expect(tooltip.text).toContain('还剩 6 小时 18 分')
+    expect(tooltip.text).toContain('空闲满 30 分钟')
+    const wakeBtn = find(tree, (n) => n.props['data-testid'] === 'dreaming-wake-btn')[0]!
+    expect(wakeBtn.props['aria-label']).toBe('立刻叫醒整理')
+
+    // Verify TOC header omits confusing "1 · 1" count string and title rows use original inline "N 条" pill badges instead of dotted page numbers
+    const leftLeaf = find(tree, (n) => n.props['data-testid'] === 'md-toc-left-leaf')[0]!
+    expect(leftLeaf.text).not.toContain('1 · 1')
+    expect(find(leftLeaf, (n) => String(n.props.className || '').includes('sg-md-sec-dots'))).toHaveLength(0)
+    expect(find(leftLeaf, (n) => String(n.props.className || '').includes('sg-md-sec-cnt'))).toHaveLength(0)
+    const badges = find(leftLeaf, (n) => String(n.props.className || '').includes('sg-md-toc-badge'))
+    expect(badges.length).toBeGreaterThan(0)
+    expect(badges[0]!.text).toContain('条')
+    expect(find(leftLeaf, (n) => String(n.props.className || '').includes('sg-md-sec-arrow')).length).toBeGreaterThan(0)
+
+    // Verify "撤销上次修改" requires confirmation dialog & sends explicit snapshotId
+    const revertBtn = find(tree, (n) => n.props['data-testid'] === 'revert-directory-md-btn')[0]!
+    client.fetch.mockClear()
+    revertBtn.props.onClick()
+    tree = client.render(client.LongTermPage, props)
+    expect(client.fetch).not.toHaveBeenCalled()
+    const dialog = find(tree, (n) => n.props['data-testid'] === 'md-revert-dialog')[0]!
+    expect(dialog.text).toContain('确认恢复 directory.md 历史快照？')
+    const snapOptions = find(dialog, (n) => n.props['data-testid'] === 'md-revert-snap-option')
+    expect(snapOptions).toHaveLength(1)
+    expect(snapOptions[0]!.props['data-snapshot-id']).toBe('bk_1')
+
+    const confirmBtn = find(dialog, (n) => n.props['data-testid'] === 'md-revert-confirm-btn')[0]!
+    await confirmBtn.props.onClick()
+    expect(client.fetch).toHaveBeenCalledTimes(1)
+    const [url, init] = client.fetch.mock.calls[0]!
+    expect(String(url)).toContain('/api/stratagate/topics/revert-md')
+    expect(init?.method).toBe('POST')
+    expect(JSON.parse(String(init?.body || '{}'))).toEqual({ snapshotId: 'bk_1' })
+    tree = client.render(client.LongTermPage, props)
+
+    // Click TOC section -> opens Level 2 single-column chapter reader
+    const tocSectionBtn = find(tree, (n) => n.props['data-testid'] === 'md-toc-section-btn')[0]!
+    tocSectionBtn.props.onClick({ currentTarget: null })
+    tree = client.render(client.LongTermPage, props)
+    expect(find(tree, (n) => n.props['data-testid'] === 'md-chapter-reader')).toHaveLength(1)
+    expect(find(tree, (n) => n.props['data-testid'] === 'md-back-to-toc-btn')[0]!.text).toContain('← 目录')
+
+    // Click inline [1] citation badge -> opens sharp-pointer citation bubble right below the paragraph
+    const badge = find(tree, (n) => n.props['data-testid'] === 'md-cite-badge')[0]!
+    badge.props.onClick()
+    tree = client.render(client.LongTermPage, props)
+    const popover = find(tree, (n) => n.props['data-testid'] === 'md-citation-popover')[0]!
+    expect(popover.text).toContain('停用旧版 topicProjector 转向 directory.md')
+
+    // Click "时间线 →" -> switches to timeline & prefills section title query
+    const jumpBtn = find(tree, (n) => n.props['data-testid'] === 'md-search-timeline-btn')[0]!
+    jumpBtn.props.onClick()
+    expect(setQuery).toHaveBeenCalledWith('目录地图改造')
+
+    // Navigate back to TOC
+    tree = client.render(client.LongTermPage, props)
+    const backBtn = find(tree, (n) => n.props['data-testid'] === 'md-back-to-toc-btn')[0]
+    if (backBtn) {
+      backBtn.props.onClick()
+      tree = client.render(client.LongTermPage, props)
+      expect(find(tree, (n) => n.props['data-testid'] === 'md-toc-page')).toHaveLength(1)
+    }
+  })
+
+  it('balances multi-chapter MD TOC across left and right pages and renders empty crate seal when warehouse is clear', () => {
+    const client = clientRenderer(true)
+    const makeChapter = (idx: number, sectionCount: number) => ({
+      id: `md-ch:${idx}`,
+      title: `第 ${idx} 章主题`,
+      description: '',
+      citationCount: sectionCount,
+      sections: Array.from({ length: sectionCount }, (_, s) => ({
+        key: `md-sec:${idx}-${s + 1}`,
+        title: `小节 ${idx}.${s + 1}`,
+        citationCount: 1,
+        blocks: [],
+        citations: [],
+      })),
+    })
+    const directory = {
+      navigationOnly: true,
+      revision: 'b'.repeat(64),
+      context: '[StrataGate 长期记忆地图]',
+      directoryMd: {
+        exists: true,
+        migratedFromLegacy: false,
+        raw: '# 多章目录',
+        chapters: [
+          makeChapter(1, 7),
+          makeChapter(2, 3),
+          makeChapter(3, 2),
+          makeChapter(4, 2),
+          makeChapter(5, 3),
+          makeChapter(6, 2),
+        ],
+        estimatedTokens: 10600,
+        targetBudget: 2000,
+        overBudget: true,
+        needsReview: false,
+        hiddenBlockCount: 0,
+        staleRefs: [],
+        filePath: null,
+        updatedAt: '2026-12-22T12:00:00.000Z',
+        hasBackup: false,
+        backups: [],
+        version: 'v3',
+      },
+      warehouse: { total: 0, preview: [] },
+      dreamingSchedule: null,
+      topics: [],
+      pending: { total: 0 },
+      bootstrap: null,
+      dreaming: null,
+    }
+    const tree = client.render(client.LongTermPage, {
+      events: [],
+      eventPage: { total: 0, offset: 0, limit: 40 },
+      graph: { nodes: [], edges: [], clusters: [] },
+      graphSettings: { enabled: false, noticeSeen: true },
+      project: 'StrataGate',
+      query: '',
+      setQuery: vi.fn(),
+      openEvent: vi.fn(),
+      namespace: 'dsh:project:balanced',
+      topicDirectory: directory,
+      onDirectoryChanged: vi.fn(),
+      active: true,
+    })
+    const leftLeaf = find(tree, (n) => n.props['data-testid'] === 'md-toc-left-leaf')[0]!
+    const rightLeaf = find(tree, (n) => n.props['data-testid'] === 'md-toc-right-leaf')[0]!
+    const leftChapters = find(leftLeaf, (n) => n.props['data-testid'] === 'md-toc-chapter-btn')
+    const rightChapters = find(rightLeaf, (n) => n.props['data-testid'] === 'md-toc-chapter-btn')
+    // Chapters 1-2 weigh (1.5+7)+(1.5+3)=13 vs Chapters 3-6 weigh (3.5+3.5+4.5+3.5)=15 -> balanced 2 vs 4!
+    expect(leftChapters).toHaveLength(2)
+    expect(rightChapters).toHaveLength(4)
+    expect(find(tree, (n) => n.props['data-testid'] === 'md-token-meter')[0]!.text).toContain('10.6k / 2k')
+    expect(find(tree, (n) => n.props['data-testid'] === 'warehouse-count-pin')[0]!.text).toBe('✓')
+    expect(find(tree, (n) => n.props['data-testid'] === 'warehouse-empty-seal')).toHaveLength(1)
+    expect(find(tree, (n) => n.props['data-testid'] === 'warehouse-slip')).toHaveLength(0)
+  })
 })

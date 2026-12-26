@@ -44,25 +44,27 @@ interface Observation {
   counters: Counters; category?: string; detail?: string; taskId?: string
 }
 
-/** Shared minimal credential detector, also used before daily-note persistence. */
-export function containsCredentials(value: string): boolean {
-  if (/-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----/.test(value)) return true
+const DOCUMENT_WORDS = new Set('budget limit count usage cost window estimate overhead soft hard cap target max min total size per of for in is to and or auth authentication concept info setup mode check rule rules profile settings guide overview structure'.split(' '))
+
+export function redactCredentials(value: string): string {
   return value
     .replace(/\b(?:sk[-_]|gh[opasu]_|github_pat_)[A-Za-z0-9_-]{8,}\b/g, '[credential]')
     .replace(/(["']?\b(?:api[_-]?key|token|password|passwd|secret|authorization|access[_-]?token|refresh[_-]?token)["']?\s*[:=]\s*)(["'])([\s\S]*?)\2/gi, '$1[credential]')
-    .replace(/\b(?:Bearer|Basic|Token)\s+[^\s,;}]+/gi, '[credential]')
+    .replace(/\bauthorization\s*[:=]\s*(?:bearer|basic|token)\s+[^\s,;}"']+/gi, '[credential]')
+    .replace(/\bbearer\s+[^\s,;}"']+/gi, '[credential]')
+    .replace(/\b(?:basic|token)\s+([^\s,;}"']+)/gi, (match, token: string) => /^[\x21-\x7e]+$/.test(token) && !DOCUMENT_WORDS.has(token.replace(/[.:)\]]+$/, '').toLowerCase()) ? '[credential]' : match)
     .replace(/\b(?:api[_-]?key|token|password|passwd|secret|authorization)\s*[:=]\s*[^\s,;}]+/gi, '[credential]')
-    !== value
+}
+
+/** Shared minimal credential detector, also used before daily-note persistence. */
+export function containsCredentials(value: string): boolean {
+  return /-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----/i.test(value) || redactCredentials(value) !== value
 }
 
 /** Redact before persistence as well as before rendering. Reports default to categories. */
 export function diagnosticText(value: unknown, limit = 1500): string {
-  return String(value instanceof Error ? value.message : value ?? '').slice(0, 8000)
-    .split(/\nRaw response(?: preview| \(full\))/i)[0]!
-    .replace(/\b(?:sk[-_]|gh[opasu]_|github_pat_)[A-Za-z0-9_-]{8,}\b/g, '[credential]')
-    .replace(/(["']?\b(?:api[_-]?key|token|password|passwd|secret|authorization|access[_-]?token|refresh[_-]?token)["']?\s*[:=]\s*)(["'])([\s\S]*?)\2/gi, '$1[credential]')
-    .replace(/\b(?:Bearer|Basic|Token)\s+[^\s,;}]+/gi, '[credential]')
-    .replace(/\b(?:api[_-]?key|token|password|passwd|secret|authorization)\s*[:=]\s*[^\s,;}]+/gi, '[credential]')
+  return redactCredentials(String(value instanceof Error ? value.message : value ?? '').slice(0, 8000)
+    .split(/\nRaw response(?: preview| \(full\))/i)[0]!)
     .replace(/https?:\/\/[^\s<>"']+/gi, '[url]')
     .replace(/[A-Z]:[\\/][^\s"'<>]+/gi, '[path]')
     .replace(/[\w.+-]+@[\w.-]+\.[a-z]{2,}/gi, '[email]')
@@ -249,6 +251,20 @@ export class DiagnosticsRecorder {
       meanOperationMs: counts.operations ? (counts.operationMs ?? 0) / counts.operations : null,
       meanModelMs: counts.modelCalls ? (counts.modelMs ?? 0) / counts.modelCalls : null,
     }]))
+    const toolUsage: Record<string, { calls: number; failures: number }> = {}
+    for (const [key, value] of Object.entries(stages.tools ?? {})) {
+      if (key.startsWith('toolCall:')) {
+        const name = key.slice('toolCall:'.length)
+        if (!name) continue
+        const entry = (toolUsage[name] ??= { calls: 0, failures: 0 })
+        entry.calls += value
+      } else if (key.startsWith('toolFailure:')) {
+        const name = key.slice('toolFailure:'.length)
+        if (!name) continue
+        const entry = (toolUsage[name] ??= { calls: 0, failures: 0 })
+        entry.failures += value
+      }
+    }
     const chatTokens = stages.chat?.totalTokens ?? 0
     const backgroundTokens = (totals.totalTokens ?? 0) - chatTokens
     const totalsComplete = available && !corruptRollups && !this.dropped && totals.modelCalls && totals.totalTokenCalls === totals.modelCalls && !this.pending.length && rows.length <= 2000
@@ -257,7 +273,7 @@ export class DiagnosticsRecorder {
         rollupTruncated: rows.length > 2000, historicalBackfill: false, rawRetentionDays: 7, rollupRetentionDays: 90,
         totalChatCostRatio: null, netSavings: null,
         note: '统计从采集启用后开始；Token 为适配器报告值，缺失另计；memoryInputEstimate 仅估算常驻规则、工具定义、画像和自动上下文，尚未完整归因历史工具结果及分层对话。净收益与费用占比待测。主聊天覆盖已观测请求，无法证明账单完整。' },
-      totals, stages, rates,
+      totals, stages, rates, toolUsage,
       observedBackgroundTokenShare: totalsComplete && totals.totalTokens ? backgroundTokens / totals.totalTokens : null,
       definitions: 'operations=一次记忆模型操作（含内部重试）；modelCalls=流式请求尝试；pipeline=现存持久任务状态。后台Token占比仅针对当前空间已观测请求，常驻输入估算单列，费用与净收益未测。',
       routes: [...routes.values()].slice(0, 40), omittedRoutes: Math.max(0, routes.size - 40),
