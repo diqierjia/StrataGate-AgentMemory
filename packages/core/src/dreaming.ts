@@ -36,7 +36,7 @@ export interface DreamingEventRollbackRecord {
 export interface DreamingUnit { topicId: string; eventIds: string[]; blockIds?: string[]; messageIds?: string[]; noteDates?: string[]; experienceIds?: string[]; recentActivity?: boolean }
 export interface DreamingTrace { tool: string; args: Record<string, unknown>; result: unknown }
 export interface DreamingChangeItem {
-  kind: 'event-edit' | 'event-delete' | 'experience' | 'daily-note';
+  kind: 'event-edit' | 'event-delete' | 'experience' | 'daily-note' | 'directory-md';
   id: string;
   label: string;
   detail?: string;

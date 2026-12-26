@@ -1,5 +1,5 @@
 import { dreamingTopicVersion, pruneSettledDreamingRun, type DreamingChangeItem, type DreamingCommand, type DreamingPhase, type DreamingRun, type DreamingUnit } from './dreaming.js';
-import { legacyMemoryTopicEventFingerprints, memoryTopicEventFingerprint, type MemoryTopicState } from './topics.js';
+import { isEventWatermarkSatisfied, memoryTopicEventFingerprint, type MemoryTopicState } from './topics.js';
 import type { EventCard, EventTemporal, MemoryBlock, MemoryScope, RawMessage } from './types.js';
 
 export interface DreamingEventEdit {
@@ -71,7 +71,7 @@ export interface DreamingDiscovery {
 
 /** Pointer decay, retrieval and maintenance timestamps are not new user content. */
 export function discoverDreaming(blocks: readonly MemoryBlock[], tail: readonly RawMessage[], events: readonly EventCard[],
-  previous: Record<string, string> = {}, notes: Record<string, string> = {}, reviewIds: string[] = []): DreamingDiscovery {
+  previous: Record<string, string> = {}, notes: Record<string, string> = {}, reviewIds: string[] = [], legacyProjected: Record<string, string> = {}): DreamingDiscovery {
   const versions: Record<string, string> = {};
   const noteDates: string[] = [];
   const unit: DreamingUnit = { topicId: '', eventIds: [], blockIds: [], messageIds: [], noteDates, experienceIds: reviewIds };
@@ -90,9 +90,7 @@ export function discoverDreaming(blocks: readonly MemoryBlock[], tail: readonly 
     const key = `event:${event.id}`;
     // No weight/lastRetrievedAt fields: reading must not schedule another round.
     versions[key] = dreamingEventVersion(event);
-    const prev = previous[key];
-    const unchanged = prev === versions[key] || (prev !== undefined && legacyMemoryTopicEventFingerprints(event).includes(prev));
-    if (!unchanged) unit.eventIds.push(event.id);
+    if (!isEventWatermarkSatisfied(event, previous, legacyProjected)) unit.eventIds.push(event.id);
   }
   for (const [date, version] of Object.entries(notes)) {
     versions[`note:${date}`] = version;
@@ -124,7 +122,7 @@ export function updateDreamingMemory(state: MemoryTopicState, run: DreamingRun, 
     run.activity = dreamingPhaseActivity(run.phase);
   } else if (command.kind === 'checkpoint') {
     const trace = command.trace;
-    const result = trace.result as { error?: string; content?: string; contentVersion?: string; offset?: number; nextOffset?: number | null; sourceRefs?: Record<string, string>; date?: string; version?: string };
+    const result = trace.result as { error?: string; content?: string; contentVersion?: string; offset?: number; nextOffset?: number | null; sourceRefs?: Record<string, string>; date?: string; version?: string; saved?: boolean; note?: string };
     run.idleModelSteps = 0;
     const writeTarget = trace.tool === 'dreaming_write' ? String(trace.args.target ?? '') : '';
     if (!result?.error) {
@@ -142,6 +140,17 @@ export function updateDreamingMemory(state: MemoryTopicState, run: DreamingRun, 
       (run.discoveryVersions ??= {})[`note:${result.date}`] = result.version;
       run.changedBatches++;
       recordDreamingChange(run, { items: [{ kind: 'daily-note', id: result.date, label: `${result.date} 每日笔记`, date: result.date }] });
+    }
+    if (writeTarget === 'directory' && !result?.error && result?.saved && (trace.args.kind === 'edit' || trace.args.kind === 'write')) {
+      run.changedBatches++;
+      recordDreamingChange(run, {
+        items: [{
+          kind: 'directory-md',
+          id: 'directory.md',
+          label: '长期记忆地图（directory.md）',
+          ...(typeof result.note === 'string' && result.note ? { detail: result.note.slice(0, 240) } : {}),
+        }],
+      });
     }
     if (trace.tool === 'dreaming_read' && typeof result?.content === 'string' && result.contentVersion && result.offset !== undefined) {
       const key = JSON.stringify([trace.args.kind, trace.args.id, trace.args.level ?? null]);

@@ -181,7 +181,7 @@ describe('P0/P1 fault isolation and decoupling', () => {
     }
   })
 
-  it('#5 sleeping per-thread derivation backoff timer does not starve Topic Directory projection in the same namespace', async () => {
+  it('#5 sleeping per-thread derivation backoff timer does not starve other namespace derivation work while keeping legacy topicProjector retired', async () => {
     const dir = await tempDir('sg-p1-backoff-starve-')
     const database = join(dir, 'memory.db')
     const session = { id: 'thread-backoff', header: { cwd: dir }, snapshotEvents: () => [], deriveMessages: () => [] } as unknown as Session
@@ -196,8 +196,8 @@ describe('P0/P1 fault isolation and decoupling', () => {
     worker.backgroundWorkerTimer = undefined
     try {
       const mem = await StrataGate.open({ database, namespace, blockTurnSize: 1, summarizer: dummyModels.summarizer })
-      await mem.recordAgentEvent({ content: '独立事件用于验证主题目录后台投影不被退避定时器饿死', category: 'fact' })
-      expect(mem.hasPendingTopicWork()).toBe(true)
+      await mem.appendTurn({ user: '独立线程对话用于验证退避定时器不会饿死同空间后台整理', assistant: '已记录', threadId: 'other-thread' }, { deferDerivation: true })
+      await mem.recordAgentEvent({ content: '新事件进入未整理仓库等待 Dreaming', category: 'fact' })
       await mem.close()
 
       // Simulate Thread A sleeping in a 60s retry backoff timer
@@ -212,7 +212,9 @@ describe('P0/P1 fault isolation and decoupling', () => {
 
       const verify = await StrataGate.open({ database, namespace })
       try {
-        expect(verify.listMemoryTopics().some((t) => !t.isFallback && t.title === '自动归档主题')).toBe(true)
+        expect(verify.listBlocks().every((b) => b.processingStatus === 'ready')).toBe(true)
+        // Legacy topicProjector stays retired and is never auto-invoked
+        expect(verify.listMemoryTopics().some((t) => !t.isFallback)).toBe(false)
       } finally {
         await verify.close()
       }

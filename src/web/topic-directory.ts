@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import {
+  estimateTokens,
   MEMORY_TOPIC_PROJECTOR_VERSION,
   MemoryTopicDirectory,
   memoryTopicEventFingerprint,
@@ -10,18 +11,42 @@ import {
   type EventCard,
 } from '@diqier/stratagate'
 import { dreamingStatus } from '../dreaming.js'
-import type { StrataGateRuntime } from '../runtime.js'
-import { memoryTopicSections, memoryTopicSectionNavigation, renderMemoryDirectory, sortMemoryTopics } from '../topics.js'
-import { AdminHttpError, requiredSnapshot } from './http.js'
+import type { DreamingScheduleInfo, StrataGateRuntime } from '../runtime.js'
+import {
+  TOPIC_DIRECTORY_MD_TOKEN_BUDGET,
+  computeWarehouseEvents,
+  createEventRefIndex,
+  directoryMdVersion,
+  exportLegacyTopicsToDirectoryMd,
+  filterDirectoryMdForVisibleEvents,
+  parseTopicDirectoryMd,
+  type TopicDirectoryMdSnapshot,
+} from '../topic-directory-md.js'
+import {
+  memoryTopicSections,
+  memoryTopicSectionNavigation,
+  renderDirectoryMdContext,
+  sortMemoryTopics,
+} from '../topics.js'
+import { AdminHttpError, readJsonBody, requiredSnapshot, type WebRequest } from './http.js'
 
-// Invalidate cached paragraph-based views even for prerelease builds that share
+// Invalidate cached views even for prerelease builds that share
 // a package version and unchanged database revision.
-export const TOPIC_DIRECTORY_VIEW_VERSION = 7
+export const TOPIC_DIRECTORY_VIEW_VERSION = 9
 
 const TOPIC_EVENT_PAGE_LIMIT = 9
 
+export interface TopicDirectoryProjectionOptions {
+  directoryMdSnapshot?: TopicDirectoryMdSnapshot | null
+  dreamingSchedule?: DreamingScheduleInfo | null
+}
+
 /** Rebuild the display on a clone, without opening a writer or claiming work. */
-export function topicDirectoryProjection(snapshot: AdminReadModel, agentMemoryWeight: number) {
+export function topicDirectoryProjection(
+  snapshot: AdminReadModel,
+  agentMemoryWeight: number,
+  options: TopicDirectoryProjectionOptions = {},
+) {
   const visibleEvents = [...snapshot.events, ...(agentMemoryWeight > 0 ? snapshot.agentEvents : [])]
     .filter((event) => event.status === 'active' || event.status === 'superseded')
   const directory = new MemoryTopicDirectory()
@@ -38,39 +63,78 @@ export function topicDirectoryProjection(snapshot: AdminReadModel, agentMemoryWe
   }
   topics = sortMemoryTopics(topics)
   const chapters = topics.filter((topic) => !topic.isFallback)
-  const pendingIds = new Set(topics.filter((topic) => topic.isFallback).flatMap((topic) => topic.sourceEventIds))
-  const pending = visibleEvents.filter(({ id }) => pendingIds.has(id))
-    .sort((left, right) => left.createdAt.localeCompare(right.createdAt) || left.id.localeCompare(right.id))
+  const warehouse = computeWarehouseEvents(visibleEvents, state)
+  const pending = warehouse
   const versions = new Map(visibleEvents.map((event) => [event.id, memoryTopicEventFingerprint(event)]))
+
+  const mdSnap = options.directoryMdSnapshot ?? null
+  const rawMdContent = mdSnap
+    ? mdSnap.content
+    : exportLegacyTopicsToDirectoryMd(chapters, visibleEvents)
+  const refIndex = createEventRefIndex(visibleEvents)
+  const filteredMd = filterDirectoryMdForVisibleEvents(rawMdContent, visibleEvents, refIndex)
+  const parsedMd = parseTopicDirectoryMd(filteredMd.markdown, visibleEvents, refIndex)
+  const mdEstimatedTokens = estimateTokens(filteredMd.markdown)
+  const mdTargetBudget = mdSnap?.targetBudget ?? TOPIC_DIRECTORY_MD_TOKEN_BUDGET
+  const mdVersion = mdSnap?.version ?? (filteredMd.markdown ? directoryMdVersion(filteredMd.markdown) : null)
+
+  const publicDirectoryMd = {
+    exists: Boolean(mdSnap?.exists || parsedMd.chapters.length > 0),
+    migratedFromLegacy: Boolean(mdSnap?.migratedFromLegacy || (!mdSnap && parsedMd.chapters.length > 0)),
+    charCount: filteredMd.markdown.length,
+    chapters: parsedMd.chapters.map((chapter) => ({
+      id: chapter.id,
+      title: chapter.title,
+      description: chapter.description,
+      citationCount: chapter.sourceEventIds.length,
+      sections: chapter.sections.map((section) => ({
+        key: section.key,
+        title: section.title,
+        citationCount: section.citations.length,
+        blocks: section.blocks.map(({ rawText: _rawText, citations: _citations, ...block }) => block),
+        citations: section.citations,
+      })),
+    })),
+    estimatedTokens: mdEstimatedTokens,
+    targetBudget: mdTargetBudget,
+    overBudget: mdEstimatedTokens > mdTargetBudget,
+    needsReview: filteredMd.needsReview,
+    hiddenBlockCount: filteredMd.hiddenBlockCount,
+    staleRefs: filteredMd.staleRefs,
+    filePath: mdSnap?.filePath ?? null,
+    updatedAt: mdSnap?.updatedAt ?? null,
+    hasBackup: Boolean(mdSnap?.hasBackup),
+    backups: mdSnap?.backups ?? [],
+    version: mdVersion,
+  }
+  const directoryMd = {
+    ...publicDirectoryMd,
+    chapters: parsedMd.chapters,
+  }
+
+  // Retain failure list only for backward-compatible retry lookup if an explicit
+  // jobId is queried; legacy topicProjector bootstrap banner is retired (null).
   const frozen = state.bootstrap?.projectorVersion === MEMORY_TOPIC_PROJECTOR_VERSION ? state.bootstrap : null
-  // Changed, forgotten, archived or disabled-lane sources no longer belong to
-  // this frozen history. Failures are never counted as successful completions.
   const relationKey = (topicId: string | undefined, id: string, version: string) => JSON.stringify([topicId ?? null, id, version])
-  const backfillRelations = Object.entries(state.sectionBackfill ?? {}).flatMap(([topicId, pending]) =>
-    Object.entries(pending).filter(([id, version]) => versions.get(id) === version)
+  const backfillRelations = Object.entries(state.sectionBackfill ?? {}).flatMap(([topicId, pendingItems]) =>
+    Object.entries(pendingItems).filter(([id, version]) => versions.get(id) === version)
       .map(([id, version]) => ({ topicId, id, version })))
   const budgetedVersions = { ...(frozen?.sourceVersions ?? {}), ...state.rebuildVersions }
   const history = frozen ? Object.entries(budgetedVersions)
     .filter(([id, version]) => versions.get(id) === version) : []
   const ordinaryOutstanding = history.filter(([id, version]) => state.projectedVersions[id] !== version)
-  const outstanding = new Set([...ordinaryOutstanding.map(([id]) => id), ...backfillRelations.map(({ id }) => id)])
   const outstandingWork = new Set([...ordinaryOutstanding.map(([id, version]) => relationKey(undefined, id, version)),
     ...backfillRelations.map(({ topicId, id, version }) => relationKey(topicId, id, version))])
-  const failedWork = new Set<string>()
   const failures = state.jobs.flatMap((job) => {
     if (job.superseded || job.projectorVersion !== MEMORY_TOPIC_PROJECTOR_VERSION
       || job.status !== 'failed' || (job.attempts < TOPIC_MAX_ATTEMPTS && job.nextRetryAt !== null)
       || !Object.entries({ ...job.sourceVersions, ...job.dependencyVersions })
         .every(([id, version]) => versions.get(id) === version)) return []
     const diagnostics = safeTopicDiagnostics(job.diagnostics)
-    const ids = memoryTopicUnfinishedJobEventIds(job, state, versions).filter((id) => {
-      const key = relationKey(job.sectionBackfillTopicId, id, job.sourceVersions[id]!)
-      if (!outstandingWork.has(key)) return false
-      failedWork.add(key); return true
-    })
+    const ids = memoryTopicUnfinishedJobEventIds(job, state, versions).filter((id) =>
+      outstandingWork.has(relationKey(job.sectionBackfillTopicId, id, job.sourceVersions[id]!)))
     return ids.length > 0 ? [{
       jobId: job.id, eventIds: ids, attempts: job.attempts,
-      // Topic failures store reason codes, never raw model output.
       diagnostics,
       lastError: diagnostics
         ? `${diagnostics.category}: ${diagnostics.reason}`
@@ -79,38 +143,40 @@ export function topicDirectoryProjection(snapshot: AdminReadModel, agentMemoryWe
       updatedAt: job.updatedAt,
     }] : []
   })
-  const total = new Set([...history.map(([id]) => id), ...backfillRelations.map(({ id }) => id)]).size
-  const failedRelations = backfillRelations.filter(({ topicId, id, version }) => failedWork.has(relationKey(topicId, id, version))).length
-  const bootstrap = frozen ? {
-    status: outstandingWork.size === 0 ? 'completed'
-      : outstandingWork.size === failedWork.size ? 'failed'
-      : frozen.status === 'pending' ? 'pending' : 'running',
-    total,
-    completed: total - outstanding.size,
-    failedEvents: new Set(failures.flatMap(({ eventIds }) => eventIds)).size,
-    sectionBackfill: { pendingRelations: backfillRelations.length, failedRelations },
-    failures,
-  } : null
-  // Failure pages are directory scopes too: a job-only change must invalidate
-  // their cached token even when every Event and chapter remains unchanged.
+
   const revision = createHash('sha256').update(JSON.stringify({
     viewVersion: TOPIC_DIRECTORY_VIEW_VERSION,
+    mdVersion,
     topics: chapters,
-    pending: pending.map(({ id }) => id),
+    warehouse: warehouse.map(({ id }) => id),
     versions: [...versions].sort(([left], [right]) => left.localeCompare(right)),
-    bootstrap,
     agentMemoryWeight,
   })).digest('hex')
+
   return {
     visibleEvents,
     pending,
+    warehouse,
     chapters,
+    directoryMd,
     failures,
     data: {
       navigationOnly: true as const,
       dreaming: dreamingStatus(snapshot.memoryTopicState?.dreaming, snapshot.memoryTopicState?.dreamingSnapshots ?? []),
+      dreamingSchedule: options.dreamingSchedule ?? null,
       revision,
-      context: renderMemoryDirectory(topics, visibleEvents),
+      context: renderDirectoryMdContext(filteredMd.markdown, warehouse),
+      directoryMd: publicDirectoryMd,
+      warehouse: {
+        total: warehouse.length,
+        preview: warehouse.slice(0, 5).map((event) => ({
+          id: event.id,
+          title: event.title,
+          createdAt: event.createdAt,
+          updatedAt: event.updatedAt,
+          status: event.status,
+        })),
+      },
       topics: chapters.map((topic) => ({
         id: topic.id, title: topic.title, description: topic.description,
         createdAt: topic.createdAt, updatedAt: topic.updatedAt,
@@ -125,11 +191,8 @@ export function topicDirectoryProjection(snapshot: AdminReadModel, agentMemoryWe
           sourceEventCount: new Set(part.sourceEventIds).size,
         })),
       })),
-      pending: { total: pending.length },
-      bootstrap: bootstrap ? {
-        ...bootstrap,
-        failures: failures.map(({ eventIds, ...failure }) => ({ ...failure, eventCount: eventIds.length })),
-      } : null,
+      pending: { total: warehouse.length },
+      bootstrap: null,
     },
   }
 }
@@ -138,7 +201,15 @@ export async function topicDirectory(runtime: StrataGateRuntime, url: URL): Prom
   const namespace = url.searchParams.get('namespace')?.trim() ?? ''
   if (!namespace) throw new AdminHttpError(400, 'namespace is required')
   const snapshot = await requiredSnapshot(runtime, namespace)
-  return { namespace, ...topicDirectoryProjection(snapshot, runtime.adminAgentMemoryRetrievalWeight?.() ?? 1).data }
+  const directoryMdSnapshot = await runtime.adminReadTopicDirectoryMd?.(namespace, snapshot)
+  const dreamingSchedule = runtime.getDreamingSchedule?.(namespace, snapshot) ?? null
+  return {
+    namespace,
+    ...topicDirectoryProjection(snapshot, runtime.adminAgentMemoryRetrievalWeight?.() ?? 1, {
+      directoryMdSnapshot,
+      dreamingSchedule,
+    }).data,
+  }
 }
 
 function topicEventPageNumber(url: URL, name: 'offset' | 'limit', fallback: number): number {
@@ -175,7 +246,8 @@ export async function topicEvents(runtime: StrataGateRuntime, url: URL): Promise
   const offset = topicEventPageNumber(url, 'offset', 0)
   const limit = topicEventPageNumber(url, 'limit', TOPIC_EVENT_PAGE_LIMIT)
   const snapshot = await requiredSnapshot(runtime, namespace)
-  const projection = topicDirectoryProjection(snapshot, runtime.adminAgentMemoryRetrievalWeight?.() ?? 1)
+  const directoryMdSnapshot = await runtime.adminReadTopicDirectoryMd?.(namespace, snapshot)
+  const projection = topicDirectoryProjection(snapshot, runtime.adminAgentMemoryRetrievalWeight?.() ?? 1, { directoryMdSnapshot })
   const { data } = projection
   if (expectedRevision !== null && expectedRevision !== data.revision) {
     throw new AdminHttpError(409, 'Memory directory changed; reload the directory before reading more Events', {
@@ -184,14 +256,21 @@ export async function topicEvents(runtime: StrataGateRuntime, url: URL): Promise
   }
   let ids: string[]
   if (topicId === 'pending') {
-    if (sectionKey === null) ids = projection.pending.map(({ id }) => id)
+    if (sectionKey === null) ids = projection.warehouse.map(({ id }) => id)
     else if (sectionKey.startsWith('failure:')) {
       const failure = projection.failures.find(({ jobId }) => jobId === sectionKey.slice('failure:'.length))
       if (!failure) throw new AdminHttpError(404, 'Unknown or unavailable Topic failure')
-      // A partially rebuilt chapter already indexes its unchanged members.
-      // Current failed inputs remain inspectable even outside fallback rows.
       ids = failure.eventIds
     } else throw new AdminHttpError(404, 'Unknown or unavailable pending Topic section')
+  } else if (topicId.startsWith('md-ch:')) {
+    const chapter = projection.directoryMd.chapters.find(({ id }) => id === topicId)
+    if (!chapter) throw new AdminHttpError(404, 'Unknown or unavailable memory topic')
+    if (sectionKey === null) ids = chapter.sourceEventIds
+    else {
+      const section = chapter.sections.find((candidate) => candidate.key === sectionKey)
+      if (!section) throw new AdminHttpError(404, 'Unknown or unavailable memory topic section')
+      ids = section.sourceEventIds
+    }
   } else {
     const topic = projection.chapters.find(({ id }) => id === topicId)
     if (!topic) throw new AdminHttpError(404, 'Unknown or unavailable memory topic')
@@ -283,9 +362,9 @@ export async function retryTopicProjection(runtime: StrataGateRuntime, url: URL)
   const expectedRevision = url.searchParams.get('expectedRevision')?.trim() ?? ''
   if (!namespace || !jobId || !expectedRevision) throw new AdminHttpError(400, 'namespace, jobId and expectedRevision are required')
   const snapshot = await requiredSnapshot(runtime, namespace)
-  const projection = topicDirectoryProjection(snapshot, runtime.adminAgentMemoryRetrievalWeight())
+  const directoryMdSnapshot = await runtime.adminReadTopicDirectoryMd?.(namespace, snapshot)
+  const projection = topicDirectoryProjection(snapshot, runtime.adminAgentMemoryRetrievalWeight(), { directoryMdSnapshot })
   if (projection.data.revision !== expectedRevision) throw new AdminHttpError(409, '目录已更新，请重新读取后重试', { code: 'directory-changed' })
-  // Only failures visible in the selected lane and frozen history may be retried.
   if (!projection.failures.some((failure) => failure.jobId === jobId)) throw new AdminHttpError(409, '该失败批次已变化或不再需要重试', { code: 'directory-changed' })
   try {
     return { namespace, ...(await runtime.adminRetryTopicProjection(namespace, jobId)) }
@@ -294,5 +373,49 @@ export async function retryTopicProjection(runtime: StrataGateRuntime, url: URL)
       throw new AdminHttpError(409, '来源或任务已更新，请重新读取目录', { code: 'directory-changed' })
     }
     throw error
+  }
+}
+
+export async function openTopicDirectoryFile(runtime: StrataGateRuntime, url: URL): Promise<unknown> {
+  const namespace = url.searchParams.get('namespace')?.trim() ?? ''
+  if (!namespace) throw new AdminHttpError(400, 'namespace is required')
+  await requiredSnapshot(runtime, namespace)
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), 15_000)
+  timer.unref?.()
+  try {
+    return await runtime.adminOpenTopicDirectoryFile(namespace, controller.signal)
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+export async function revertTopicDirectoryMd(runtime: StrataGateRuntime, url: URL, req: WebRequest): Promise<unknown> {
+  const namespace = url.searchParams.get('namespace')?.trim() ?? ''
+  if (!namespace) throw new AdminHttpError(400, 'namespace is required')
+  await requiredSnapshot(runtime, namespace)
+  let snapshotId = url.searchParams.get('snapshotId')?.trim() || undefined
+  if (!snapshotId) {
+    try {
+      const body = await readJsonBody(req, {
+        limit: 4096,
+        tooLargeMessage: 'Request body too large',
+        invalidJsonMessage: 'Invalid JSON',
+        invalidObjectMessage: 'Invalid request body',
+      })
+      if (typeof body.snapshotId === 'string' && body.snapshotId.trim()) snapshotId = body.snapshotId.trim()
+    } catch { /* Empty body reverts latest snapshot. */ }
+  }
+  const reverted = await runtime.adminRevertTopicDirectoryMd(namespace, snapshotId)
+  const snapshot = await requiredSnapshot(runtime, namespace)
+  const directoryMdSnapshot = await runtime.adminReadTopicDirectoryMd?.(namespace, snapshot)
+  const dreamingSchedule = runtime.getDreamingSchedule?.(namespace, snapshot) ?? null
+  return {
+    namespace,
+    reverted,
+    topicDirectory: topicDirectoryProjection(snapshot, runtime.adminAgentMemoryRetrievalWeight?.() ?? 1, {
+      directoryMdSnapshot,
+      dreamingSchedule,
+    }).data,
   }
 }

@@ -362,8 +362,16 @@ export async function apply(ctx: Context, config: StrataGateConfig): Promise<() 
   ctx.on('tools/result', (exec, result) => {
     if (!exec.agent || !(exec.name === 'feedback_prepare' || exec.name === 'stratagate_diagnostics' || exec.name.startsWith('memory_'))) return
     const namespace = runtime.namespaceFor(exec.agent.session)
-    runtime.diagnostics.record({ namespace, stage: 'tools' }, { toolCalls: 1, toolFailures: result.isError ? 1 : 0 },
-      result.isError ? { error: result.error.message } : {})
+    const toolKey = exec.name.replace(/[^a-zA-Z0-9_.-]/g, '')
+    runtime.diagnostics.record(
+      { namespace, stage: 'tools' },
+      {
+        toolCalls: 1,
+        toolFailures: result.isError ? 1 : 0,
+        ...(toolKey ? { [`toolCall:${toolKey}`]: 1, ...(result.isError ? { [`toolFailure:${toolKey}`]: 1 } : {}) } : {}),
+      },
+      result.isError ? { error: result.error.message } : {},
+    )
   })
   const disposeAdminRoutes = registerAdminRoutes(ctx, runtime)
   ctx.on('session/created', (session) => runtime.onSessionCreated(session))

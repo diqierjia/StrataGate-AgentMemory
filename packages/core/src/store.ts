@@ -119,7 +119,7 @@ import type {
 import { DEFAULT_EVENT_DECAY_LAMBDA, criticalityFloor, memoryWeightAt } from './weights.js';
 import { toUtc8Iso } from './time.js';
 import { staleFailedJobs, type FailedJobRef } from './failed-jobs.js';
-import { MEMORY_TOPIC_PROJECTOR_VERSION, TOPIC_LEASE_MS, MemoryTopicDirectory, type MemoryTopic, type TopicBootstrapState, type TopicProjectionContext, type TopicProjectionJob, type TopicProjectionMode, type TopicProjectionResult } from './topics.js';
+import { MEMORY_TOPIC_PROJECTOR_VERSION, TOPIC_LEASE_MS, MemoryTopicDirectory, type MemoryTopic, type MemoryTopicState, type TopicBootstrapState, type TopicProjectionContext, type TopicProjectionJob, type TopicProjectionMode, type TopicProjectionResult } from './topics.js';
 
 export interface StrataGateOptions {
   blockTurnSize?: number;
@@ -1275,7 +1275,7 @@ export class StrataGate {
     const blocks = this.blocks.filter(block => block.l5Raw.some(message => messages.has(message.id)));
     const events = (includeAgentEvents ? this.listAllEvents() : this.events).filter(event => event.status !== 'forgotten' && event.status !== 'archived');
     const reviewIds = this.listExperiences(true).filter(item => item.status === 'needs-review').map(item => item.id);
-    const discovery = discoverDreaming(blocks, this.openTail.filter(message => messages.has(message.id)), events, current.dreamingWatermark, notes, reviewIds);
+    const discovery = discoverDreaming(blocks, this.openTail.filter(message => messages.has(message.id)), events, current.dreamingWatermark, notes, reviewIds, current.projectedVersions);
     if (trigger === 'automatic' && !discovery.units.length) return null;
     return this.dreaming({ kind: 'start', owner, trigger, discovery, ...(includeAgentEvents ? {} : { allowedEventIds: events.map(event => event.id) }) });
   }
@@ -1288,12 +1288,33 @@ export class StrataGate {
     const blocks = this.blocks.filter(block => block.l5Raw.some(message => messages.has(message.id)));
     const events = (includeAgentEvents ? this.listAllEvents() : this.events).filter(event => event.status !== 'forgotten' && event.status !== 'archived');
     const reviewIds = this.listExperiences(true).filter(item => item.status === 'needs-review').map(item => item.id);
-    return discoverDreaming(blocks, this.openTail.filter(message => messages.has(message.id)), events, current.dreamingWatermark, notes, reviewIds).units.length > 0;
+    return discoverDreaming(blocks, this.openTail.filter(message => messages.has(message.id)), events, current.dreamingWatermark, notes, reviewIds, current.projectedVersions).units.length > 0;
   }
 
   getDreamingTopicVersion(id: string): string | undefined {
     const topic = this.topicDirectory.peekState().topics.find(item => item.id === id && !item.invalidated);
     return topic && dreamingTopicVersion(topic);
+  }
+
+  getMemoryTopicState(): Readonly<MemoryTopicState> {
+    return this.topicDirectory.peekState();
+  }
+
+  async seedDreamingWatermarkFromProjectedVersions(): Promise<number> {
+    const state = this.topicDirectory.peekState();
+    if (!Object.keys(state.projectedVersions).some(id => state.dreamingWatermark?.[`event:${id}`] === undefined)) return 0;
+    return this.commitMutation(() => this.topicDirectory.seedDreamingWatermarkFromProjectedVersions());
+  }
+
+  async advanceDreamingWatermark(claim: DreamingClaim, eventIds: readonly string[]): Promise<{ advanced: number }> {
+    return this.commitMutation(() => {
+      const now = toUtc8Iso(this.now());
+      const events = this.listAllEvents();
+      const run = this.topicDirectory.dreaming({ kind: 'memory-write', ...claim }, events, now);
+      if (run.scope !== 'memory' || run.status !== 'running') throw new Error('Dreaming is not running');
+      const advanced = this.topicDirectory.advanceDreamingWatermark(run, events, eventIds);
+      return { advanced };
+    });
   }
 
   async dreaming(command: import('./dreaming.js').DreamingCommand): Promise<import('./dreaming.js').DreamingRun> {
