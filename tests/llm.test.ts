@@ -386,7 +386,7 @@ describe('Dreaming model actions', () => {
 })
 
 // they are not measurements of a live model's semantic extraction accuracy.
-describe('Event Extractor v2 contracts', () => {
+describe('Event Extractor v3 contracts', () => {
   function target(content: string, role: 'user' | 'assistant' = 'user'): MemoryBlock {
     return {
       id: 'blk_v2', sequence: 1, startTurn: 1, endTurn: 1,
@@ -474,15 +474,12 @@ describe('Event Extractor v2 contracts', () => {
       events: [{ title: content, summary: content, sourceMessageIds: ['msg_v2'], scope, criticality }] } }])
     const result = await bridge.run(session, () => bridge.extractor({ previous: null, target: target(content, role), next: null, timeline: [] }))
     expect(result.events).toHaveLength(1)
-    expect(result.events[0]).toMatchObject({ summary: content, scope, criticality, extractorVersion: 2, sourceMessageIds: ['msg_v2'] })
+    expect(result.events[0]).toMatchObject({ summary: content, scope, criticality, extractorVersion: 3, sourceMessageIds: ['msg_v2'] })
     expect(result.events[0]).not.toHaveProperty('catalogHints')
     const prompt = calls.mock.calls[0]![0].system
-    for (const rule of ['low admission threshold', 'higher threshold for assistant/tool process', 'small independently answerable details',
-      'criticality remains a separate persistence class', 'not a permanent user writing preference', 'not evidence that the user dislikes blue generally',
-      'confirmed root causes, platform limits', 'Within this Block extract equivalent repeated guidance once',
-      'sameEventId for continuation', 'supersedesEventIds for explicit replacement/correction', 'conflictsWithEventIds',
-      'keyword similarity', 'Omit uncertain links', 'Only target.messages', 'never supply new facts or broaden scope',
-      'Reduce meaningless process, not independently useful detail']) expect(prompt).toContain(rule)
+    for (const rule of ['future usefulness', 'disposable execution noise', 'confirmed root causes, platform limits',
+      'one cohesive matter per Event', 'sameEventId for continuation', 'supersedesEventIds for explicit replacement/correction',
+      'conflictsWithEventIds', 'keyword similarity', 'omit uncertain links', 'Only target.messages']) expect(prompt).toContain(rule)
   })
 
   it('keeps a process-only rejection empty and retains an anchored final outcome with causes in summary', async () => {
@@ -499,8 +496,8 @@ describe('Event Extractor v2 contracts', () => {
       .toMatchObject({ shouldExtract: false, events: [] })
     const result = await bridge.run(session, () => bridge.extractor({ previous: null, target: target(content, 'assistant'), next: null, timeline: [] }))
     expect(result.events).toHaveLength(1)
-    expect(result.events[0]).toMatchObject({ ...outcome, catalogHints: ['缺陷修复', 'EventTemporal'], extractorVersion: 2 })
-    expect(calls.mock.calls[1]![0].system).toContain('A supported final outcome normally absorbs those disposable steps')
+    expect(result.events[0]).toMatchObject({ ...outcome, catalogHints: ['缺陷修复', 'EventTemporal'], extractorVersion: 3 })
+    expect(calls.mock.calls[1]![0].system).toContain('disposable execution noise')
   })
 
   it('coalesces only exact same-Block duplicates while preserving distinct facts and scopes', async () => {
@@ -866,7 +863,7 @@ describe('DeepSeek Harness model JSON retries', () => {
     expect(Object.keys(schema.properties)).toEqual(['shouldExtract', 'reason', 'events'])
     expect(schema.properties.shouldExtract.description).toContain('final judgment')
     expect(schema.properties.reason.description).toContain('Briefly explain')
-    expect(schema.properties.events.description).toContain('atomic')
+    expect(schema.properties.events.description).toContain('one matter into one concise Event')
     const eventFields = schema.properties.events.items.properties as Record<string, { description: string }>
     expect(Object.keys(eventFields)).toEqual([
       'title', 'summary', 'tags', 'quotes', 'sourceMessageIds', 'temporal', 'scope', 'criticality', 'catalogHints',
@@ -874,10 +871,13 @@ describe('DeepSeek Harness model JSON retries', () => {
     expect(Object.values(eventFields).every((field) => field.description.length > 80)).toBe(true)
     expect(eventFields).not.toHaveProperty('narrative')
     expect(eventFields).not.toHaveProperty('confidence')
+    expect(tool.description).toContain('cohesive')
+    expect(eventFields.summary!.description).toContain('compact anchors')
     for (const phrase of [
-      'one atomic fact', 'independently be retrieved', 'self-contained', 'distinct source-supported search entry points',
-      'Never invent keywords', 'assistant proposal or hypothesis', 'completed result', 'Only target.messages',
-      'allowedSourceMessageIds', 'neighbors.previous', 'timeline', 'shouldExtract=false and events=[]',
+      'Scan all of target.messages', 'one cohesive matter per Event', 'full transcripts remain in the source Block',
+      'do not repeat the same matter across multiple cards', 'do not miss independent matters appearing later',
+      'Never invent keywords', 'Only target.messages', 'allowedSourceMessageIds', 'neighbors.previous',
+      'timeline', 'shouldExtract=false and events=[]',
     ]) expect(request.system).toContain(phrase)
   })
 

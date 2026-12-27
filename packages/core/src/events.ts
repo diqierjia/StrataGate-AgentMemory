@@ -1,7 +1,7 @@
 import { normalizeSearchText } from './search.js';
 import type { EventCardInput, EventTemporal, StandardEventType } from './types.js';
 
-export const EVENT_EXTRACTOR_VERSION = 2;
+export const EVENT_EXTRACTOR_VERSION = 3;
 
 const titleWords = new Intl.Segmenter(undefined, { granularity: 'word' });
 

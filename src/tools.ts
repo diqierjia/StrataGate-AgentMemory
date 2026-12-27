@@ -376,7 +376,7 @@ function registerDailyTool(ctx: Context, runtime: StrataGateRuntime, scope: Dail
 function registerEventTool(ctx: Context, runtime: StrataGateRuntime, create: boolean) {
   return ctx.tools.register(defineTool({
     name: 'memory_event',
-    description: `This tool is provided by the StrataGate plugin. ${create ? 'create: save one durable fact in content. ' : ''}update: change title, summary or supersede Events. forget: exclude from recall. Update and forget require id. Both and all replacements require explicit consent and user_authorized=true. Original messages are preserved.`,
+    description: `This tool is provided by the StrataGate plugin. ${create ? 'create: save one cohesive durable event in content. ' : ''}update: change title, summary or supersede Events. forget: exclude from recall. Update and forget require id. Both and all replacements require explicit consent and user_authorized=true. Original messages are preserved.`,
     parameters: {
       action: { type: 'string', enum: create ? ['create', 'update', 'forget'] as const : ['update', 'forget'] as const, required: true },
       id: { type: 'string' },
