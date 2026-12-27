@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.48
+
+- 重构 Dreaming 效率机制并将每日来信升级为零成本整理简报，保留模型全局自主权与现有每日预算体系（PR #293）：
+  - **开局全视野与批量落盘**：`currentMemoryTask` 首轮直接内联 `directory.md` 全文与版本号、已有经验目录 `existingExperiences`、最多 25 条仓库事件摘要预览，存在 `directory.md` 时不再重复注入旧版 `directoryOverview`；`dreaming_write` 新增 `target: "batch"` 批量提交（单次 1–30 项，单条失败隔离且逐项保留回滚快照与中途暂停早停），显著减少多轮来回与历史重传消耗；
+  - **低频攒够再自动唤醒**：新增 `DREAMING_AUTO_MIN_EVENTS = 5` 自动触发门槛（攒满 5 条新事件，或存在待复核经验 / 终端失败任务 / 地图失效引用时自动唤醒，手动启动与外部导入始终随时可用），`getDreamingSchedule` 与长期记忆 Dreaming 表盘同步呈现攒事件状态；不增加硬步数/单轮硬 token 截断，完整保留 500 万每日预算与 0.1 缓存折算；
+  - **每日来信零成本简报化**：移除独立后台写信队列、租约、退避重试、24h 熔断与 `writeDailyLetter` 模型调用，停止新库建表/写 `dreaming_letter_jobs`（绝不自动 DROP 旧表）；`dreaming_finish({ summary })` 直接落盘 `dreaming_reports` 零成本组装「记忆整理简报」，旧库历史来信保持只读兼容；前端设置页移除冗余「每日自动来信」开关，来信弹窗新增「整理简报 / 历史来信」微标及地图/每日笔记变更分组并完整保留一键恢复。
+
 ## 0.4.47
 
 - 从第一性原理重构后台 Event 提取粒度（v3），避免同一事项被切碎成多张冗余小卡并降低后续合并、投影与自动召回负担（PR #291）：

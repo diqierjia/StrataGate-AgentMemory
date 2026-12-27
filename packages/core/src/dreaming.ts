@@ -49,6 +49,7 @@ export interface DreamingChangeItem {
   revertedAt?: string | null;
 }
 export interface DreamingChangeCounts {
+  summary?: string;
   editedEvents: number;
   deletedEvents: number;
   experiences: number;
@@ -83,6 +84,7 @@ export interface DreamingRun {
   interrupted?: boolean;
   appliedOperations?: Record<string, { id?: string; saved: boolean; experiencesToReview?: string[]; unreadSourceMessageIds?: string[]; warning?: string }>;
   trigger?: 'manual' | 'automatic';
+  summary?: string;
   changes?: DreamingChangeCounts;
   letter?: DreamingDiaryLetter;
   letterJob?: { date: string; timeZone: string; finishedAt: number };
@@ -121,7 +123,7 @@ export type DreamingCommand =
   | { kind: 'pause'; id: string; reason?: string; pauseReason?: DreamingPauseReason }
   | { kind: 'terminate'; id: string }
   | { kind: 'heartbeat' | 'prepare'; id: string; owner: string; epoch: number }
-  | { kind: 'finish-unit'; id: string; owner: string; epoch: number; letterTimeZone?: string }
+  | { kind: 'finish-unit'; id: string; owner: string; epoch: number; letterTimeZone?: string; summary?: string }
   | { kind: 'checkpoint'; id: string; owner: string; epoch: number; trace: DreamingTrace; evidenceIds?: string[]; estimatedTokens: number }
   | { kind: 'bind-session'; id: string; owner: string; epoch: number; sessionId: string }
   | { kind: 'model-step'; id: string; owner: string; epoch: number; estimatedTokens: number }

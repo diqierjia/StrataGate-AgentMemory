@@ -838,6 +838,9 @@ window.__ModuleLoader__.load({
       .sg-daily-letter::backdrop{background:#29282038;backdrop-filter:blur(5px)}
       .sg-daily-letter article{padding:24px clamp(19px,4.2vw,53px)}
       .sg-daily-letter header{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:10px}
+      .sg-daily-letter-meta-wrap{display:flex;align-items:center;gap:8px;min-width:0;flex-wrap:wrap}
+      .sg-daily-letter-badge{display:inline-flex;align-items:center;padding:1px 7px;border:1px solid color-mix(in srgb,var(--sg-moss) 28%,var(--sg-border));border-radius:999px;background:color-mix(in srgb,var(--sg-moss) 8%,transparent);color:var(--letter-link);font:500 11px/1.6 var(--sg-sans);letter-spacing:.01em}
+      .sg-daily-letter-badge.legacy{border-color:color-mix(in srgb,var(--sg-sand) 36%,var(--sg-border));background:color-mix(in srgb,var(--sg-sand) 11%,transparent);color:var(--sg-sand)}
       .sg-daily-letter time{color:var(--sg-muted);font:12px var(--sg-mono);font-variant-numeric:tabular-nums}
       .sg-daily-letter h2{margin:0 0 13px;font:400 clamp(27px,4vw,36px)/1.35 "STKaiti","KaiTi","Kaiti SC",serif;color:var(--ink);overflow-wrap:anywhere}
       .sg-daily-letter-lines{background:repeating-linear-gradient(to bottom,transparent 0 calc(var(--line) - 6px),var(--sg-hair) calc(var(--line) - 6px) calc(var(--line) - 5px),transparent calc(var(--line) - 5px) var(--line));font:400 clamp(18px,2.1vw,21px)/var(--line) "STKaiti","KaiTi","Kaiti SC",serif;overflow-wrap:anywhere;text-wrap:pretty}

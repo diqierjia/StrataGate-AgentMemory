@@ -402,20 +402,6 @@ describe('bounded Event extraction (mock provider, not live semantic accuracy)',
     const sentSummaryText = sumModel.calls[0].messages[0].content[0].text as string
     expect(sentSummaryText).not.toContain('…[omitted]…')
     expect(JSON.parse(sentSummaryText).messages).toHaveLength(6)
-
-    const letterMessages = Array.from({ length: 30 }, (_, index) => ({
-      role: index % 2 === 0 ? 'user' : 'assistant',
-      text: `LETTER_${index}_` + '每日来信同样按 256K 默认窗口处理，不在 18K 提前砍碎。'.repeat(35),
-    }))
-    expect(estimateTokens(JSON.stringify(letterMessages))).toBeGreaterThan(25_000)
-    const letterModel = fixture(() => ({
-      toolName: 'stratagate_write_daily_letter',
-      value: { title: '晚安信', paragraphs: ['完整回顾今天。'], signature: 'StrataGate' },
-    }))
-    await letterModel.bridge.run(letterModel.session, () => letterModel.bridge.writeDailyLetter({ date: '2026-12-25', messages: letterMessages }, ''))
-    const sentLetterText = letterModel.calls[0].messages[0].content[0].text as string
-    expect(sentLetterText).not.toContain('…[omitted]…')
-    expect(JSON.parse(sentLetterText).messages).toHaveLength(30)
   })
 
   it('fails without a provider call when even fixed instructions exceed the model window', async () => {

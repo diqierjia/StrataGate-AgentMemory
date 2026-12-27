@@ -70,8 +70,8 @@ const claim = (run: DreamingRun) => ({ id: run.id, owner: run.owner, epoch: run.
 
 describe('Dreaming trace regressions: completion and overview maintenance', () => {
   it('persists the pause reason and clears it on resume and termination', async () => {
-    const f = await fixture(1)
-    const started = await f.memory.startMemoryDreaming('owner', 'automatic', {})
+    const f = await fixture(5)
+    const started = await f.memory.startMemoryDreaming('owner', 'automatic', {}, true, { directoryNeedsInitOrReview: true })
     expect(started).toBeTruthy()
     const paused = await f.memory.dreaming({ kind: 'suspend', ...claim(started!), reason: '今日已达上限', pauseReason: 'budget' })
     expect(paused).toMatchObject({ status: 'paused', pauseReason: 'budget' })
@@ -503,7 +503,7 @@ describe('Dreaming V2 across real DSH sessions and tools', () => {
       const run = (await memory.startMemoryDreaming('owner', 'manual', {}))!
       const payload = dreamingPayload(memory, run) as any
       expect(run.units[0]!.messageIds).toHaveLength(24)
-      expect(payload.openMessages).toHaveLength(16)
+      expect(payload.openMessages).toHaveLength(24)
       expect(payload.changeCounts.openMessages).toBe(24)
       const first = (await dreamingTool(memory, run, { tool: 'dreaming_search', args: { kind: 'changes', changeKind: 'openMessages', query: '', limit: 20 } })).result as any
       const second = (await dreamingTool(memory, run, { tool: 'dreaming_search', args: { kind: 'changes', changeKind: 'openMessages', query: '', limit: 20, offset: first.nextOffset } })).result as any
@@ -962,13 +962,13 @@ describe('Dreaming V2 across real DSH sessions and tools', () => {
   }, 60_000)
 
   it('starts manually without Events and only starts automatically after idle time and with new changes', async () => {
-    const f = await fixture(0)
+    const f = await fixture(5)
     const write = vi.fn(async () => ({ title: '来信', paragraphs: ['有新的进展。'], signature: '整理助手' }))
     const runtime = runtimeFor(f.database, async () => { throw new Error('Expected native Dreaming') }, false, write)
     const host = { run: vi.fn(async (namespace: string, run: DreamingRun) => {
       const store = new DailyLetters(f.database)
       try {
-        expect(store.due(Date.now())).toEqual([])
+        expect(store.dates(f.namespace)).toEqual([])
         await runtime.dreamingExecute(namespace, run.id, { tool: 'dreaming_finish', args: {} }, run.epoch, run.cursor)
       } finally { store.close() }
     }), open: async () => '', close: async () => {} }
@@ -981,8 +981,7 @@ describe('Dreaming V2 across real DSH sessions and tools', () => {
     await internal.checkAutomaticDreaming(start + DREAMING_IDLE_TIME)
     await vi.waitFor(async () => expect((await runtime.adminDreamingStatus(f.namespace) as any).run?.status).toBe('completed'))
     expect(host.run.mock.calls[0]?.[1].trigger).toBe('automatic')
-    await (runtime as any).checkDreamingLetters()
-    expect(write).toHaveBeenCalledTimes(1)
+    expect(write).not.toHaveBeenCalled()
     await f.memory.reloadFromStorage()
     await f.memory.appendTurn({ user: '新的输入', assistant: '记录。' })
     await internal.checkAutomaticDreaming(start + DREAMING_IDLE_TIME + 60_001)
@@ -991,8 +990,7 @@ describe('Dreaming V2 across real DSH sessions and tools', () => {
     await vi.waitFor(() => expect(host.run).toHaveBeenCalledTimes(2))
     expect(host.run.mock.calls[1]?.[1].trigger).toBe('manual')
     await vi.waitFor(async () => expect((await runtime.adminDreamingStatus(f.namespace) as any).run?.status).toBe('completed'))
-    await (runtime as any).checkDreamingLetters()
-    expect(write).toHaveBeenCalledTimes(1)
+    expect(write).not.toHaveBeenCalled()
   })
 })
 async function historyController(ctx: Context) {
@@ -1356,7 +1354,7 @@ describe('directory Dreaming persistence and source-only tools', () => {
       if (seen.length === 4) yield { type: 'finish', reason: { kind: 'stop' } }
     })
     await runtime.adminDreamingControl(f.namespace, 'start')
-    await vi.waitFor(async () => expect(await runtime.adminDreamingStatus(f.namespace)).toMatchObject({ run: { status: 'paused', completed: 0 } }))
+    await vi.waitFor(async () => expect(await runtime.adminDreamingStatus(f.namespace)).toMatchObject({ run: { status: 'paused', completed: 0 } }), { timeout: 15000 })
     const first = (await runtime.adminDreamingStatus(f.namespace) as any).run
     const persisted = (await f.reopen()).exportSnapshot().memoryTopicState!.dreaming!
     const progress = (dreamingPayload(await f.reopen(), persisted) as any).directoryReadProgress.overview
@@ -2208,7 +2206,7 @@ describe('directory Dreaming persistence and source-only tools', () => {
   })
 })
 
-function runtimeFor(database: string, step: (payload: any) => Promise<any>, abortable = false, writeDailyLetter?: DshModelBridge['writeDailyLetter']) {
+function runtimeFor(database: string, step: (payload: any) => Promise<any>, abortable = false, writeDailyLetter?: (...args: any[]) => Promise<any>) {
   const models = { isReady: () => false, onAdaptersUpdated: () => () => {}, dreamingStep: step,
     writeDailyLetter,
     runDetached: (_id: string, operation: () => Promise<unknown>, signal?: AbortSignal) => abortable
@@ -2220,6 +2218,15 @@ function runtimeFor(database: string, step: (payload: any) => Promise<any>, abor
 }
 
 describe('Dreaming Agent orchestration and admin API', () => {
+  it('keeps a new directory below threshold until five Events exist', async () => {
+    const f = await fixture(0)
+    for (let i = 0; i < 4; i++) await f.memory.addEvent({ title: `阈值事件 ${i}`, summary: `记录 ${i}`, sourceBlockId: f.block.id, sourceMessageIds: [f.block.l5Raw[0]!.id] })
+    const runtime = runtimeFor(f.database, async () => ({}))
+    const status = await runtime.adminDreamingStatus(f.namespace) as any
+    expect(status.schedule).toMatchObject({ warehouseCount: 4, meetsAutoThreshold: false, statusCode: 'below_threshold' })
+    expect(await f.memory.startMemoryDreaming('manual', 'manual', {})).toMatchObject({ trigger: 'manual' })
+  })
+
   it('orders in-memory namespaces by the latest message, block or event activity', async () => {
     const runtime = runtimeFor(':memory:', async () => ({}))
     const internal = runtime as any
@@ -2237,6 +2244,8 @@ describe('Dreaming Agent orchestration and admin API', () => {
     cleanups.push(() => recent.close())
     await new Promise(resolve => setTimeout(resolve, 20))
     await recent.appendTurn({ user: '新空间最近活跃', assistant: '已记录。' })
+    const source = recent.listBlocks()[0]!
+    for (let i = 0; i < 5; i++) await recent.addEvent({ title: `新事件 ${i}`, summary: `新增 ${i}`, sourceBlockId: source.id, sourceMessageIds: [source.l5Raw[0]!.id] })
     const runtime = runtimeFor(old.database, async () => ({}))
     const entered = vi.fn()
     await nativeHost(runtime, old.directory, async function* (options) {
@@ -2273,7 +2282,7 @@ describe('Dreaming Agent orchestration and admin API', () => {
     vi.spyOn(runtime, 'adminTopicStateMeta').mockResolvedValue({ revision: 0, dreaming: paused } as any)
     vi.spyOn(internal, 'automaticDreamingNamespaces').mockResolvedValue(['workspace'])
     const dreaming = vi.fn(async () => ({ ...paused, status: 'running' }))
-    vi.spyOn(internal, 'retryExternalImportWrite').mockImplementation(async (...args: unknown[]) => (args[1] as any)({ dreaming, canStartAutomaticMemoryDreaming: () => false }))
+    vi.spyOn(internal, 'retryExternalImportWrite').mockImplementation(async (...args: unknown[]) => (args[1] as any)({ dreaming, canStartAutomaticMemoryDreaming: () => false, listAllEvents: () => [], listFailedJobDeferrals: () => ({}), listSummaryJobs: () => [], listExtractionJobs: () => [], listGraphProjectionJobs: () => [] }))
     const start = vi.spyOn(internal, 'startDreaming').mockImplementation(() => {})
     const now = Date.now() + DREAMING_IDLE_TIME + 1000
     internal.lastMainActivity = now - DREAMING_IDLE_TIME
@@ -2283,8 +2292,8 @@ describe('Dreaming Agent orchestration and admin API', () => {
   })
 
   it('resumes a budget-paused automatic run after the daily limit is increased', async () => {
-    const f = await fixture(1)
-    let run = await f.memory.startMemoryDreaming('old', 'automatic', {})
+    const f = await fixture(5)
+    let run = await f.memory.startMemoryDreaming('old', 'automatic', {}, true, { directoryNeedsInitOrReview: true })
     if (!run) throw new Error('expected Dreaming run')
     run = await f.memory.dreaming({ kind: 'suspend', ...claim(run), reason: '今日已达上限', pauseReason: 'budget' })
     const runtime = runtimeFor(f.database, async () => ({}))
@@ -2323,6 +2332,7 @@ describe('Dreaming Agent orchestration and admin API', () => {
     const started = { id: 'new', status: 'running', trigger: 'automatic' }
     const startRun = vi.fn(async () => started)
     vi.spyOn(internal, 'retryExternalImportWrite').mockImplementation(async (...args: unknown[]) => (args[1] as any)({
+      listAllEvents: () => [], listFailedJobDeferrals: () => ({}), listSummaryJobs: () => [], listExtractionJobs: () => [], listGraphProjectionJobs: () => [],
       canStartAutomaticMemoryDreaming: () => true, startMemoryDreaming: startRun, recordDreamingFailedJobRecovery: () => {},
     }))
     vi.spyOn(internal, 'recoverFailedJobsForDreaming').mockResolvedValue({})
@@ -2335,8 +2345,8 @@ describe('Dreaming Agent orchestration and admin API', () => {
   })
 
   it('does not resume an archived or unavailable session', async () => {
-    const f = await fixture(1)
-    let run = await f.memory.startMemoryDreaming('old', 'automatic', {})
+    const f = await fixture(5)
+    let run = await f.memory.startMemoryDreaming('old', 'automatic', {}, true, { directoryNeedsInitOrReview: true })
     if (!run) throw new Error('expected Dreaming run')
     run = await f.memory.dreaming({ kind: 'bind-session', ...claim(run), sessionId: 'archived-session' })
     run = await f.memory.dreaming({ kind: 'suspend', ...claim(run), reason: '暂停', pauseReason: 'user' })
@@ -2431,8 +2441,8 @@ describe('Dreaming Agent orchestration and admin API', () => {
   })
 
   it('archives a terminated run after an outstanding task settles without blocking termination', async () => {
-    const f = await fixture(1)
-    let run = await f.memory.startMemoryDreaming('old', 'automatic', {})
+    const f = await fixture(5)
+    let run = await f.memory.startMemoryDreaming('old', 'automatic', {}, true, { directoryNeedsInitOrReview: true })
     if (!run) throw new Error('expected Dreaming run')
     run = await f.memory.dreaming({ kind: 'bind-session', ...claim(run), sessionId: 'session-to-archive' })
     const runtime = runtimeFor(f.database, async () => ({}))
@@ -2772,72 +2782,17 @@ describe('Dreaming Agent orchestration and admin API', () => {
     expect(f.memory.exportSnapshot().memoryTopicState?.dreaming).toBeUndefined()
   })
 
-  it('retries the first automatic completion after restart using its original workspace, date, cutoff and report', async () => {
-    const date = '2026-11-19'
-    let at = Date.parse('2026-11-18T16:30:00Z')
-    const f = await fixture(2, '决定重启前先保留待写队列。', 'dreaming-test', () => new Date(at))
-    const unit = { topicId: '', eventIds: f.events.map(event => event.id) }
-    const start = (trigger: 'manual' | 'automatic') => f.memory.dreaming({
-      kind: 'start', owner: 'owner', trigger, discovery: { versions: {}, units: [unit] },
-    })
-    const finish = (run: DreamingRun) => f.memory.dreaming({ kind: 'finish-unit', ...claim(run), letterTimeZone: 'Asia/Shanghai' })
-    const complete = async (trigger: 'manual' | 'automatic', index: number) => {
-      const run = await start(trigger)
-      const id = f.events[index]!.id
-      const { result, evidenceIds } = await dreamingTool(f.memory, run, { tool: 'dreaming_read', args: { kind: 'event', id } })
-      await f.memory.dreaming({ kind: 'checkpoint', ...claim(run), trace: { tool: 'dreaming_read', args: { kind: 'event', id }, result }, evidenceIds, estimatedTokens: 0 })
-      await f.memory.editDreamingEvent(claim(run), { kind: 'update', id, title: index === 0 ? '保留待写队列' : '第二次整理' })
-      return finish(run)
-    }
+  it('archives summaries without scheduling a letter model', async () => {
+    const f = await fixture(2)
+    const run = await f.memory.dreaming({ kind: 'start', owner: 'owner', trigger: 'automatic', discovery: { versions: {}, units: [{ topicId: '', eventIds: f.events.map(event => event.id) }] } })
+    const finished = await f.memory.dreaming({ kind: 'finish-unit', ...claim(run), summary: '  保留了整理结果。  ' })
+    expect(finished.changes?.summary).toBe('保留了整理结果。')
     const archive = new DailyLetters(f.database)
-    cleanups.push(async () => archive.close())
-    await finish(await start('manual'))
-    const paused = await start('automatic')
-    await f.memory.dreaming({ kind: 'pause', id: paused.id })
-    expect(await finish(paused)).toMatchObject({ status: 'paused' })
-    await f.memory.dreaming({ kind: 'terminate', id: paused.id })
-    expect(archive.due(at)).toEqual([])
-
-    const first = await complete('automatic', 0)
-    expect(archive.due(at)).toMatchObject([{ date, run_id: first.id }])
-    const failedClaim = archive.claim(f.namespace, date, at)!
-    const { nextRetryAt } = archive.recordFailure(f.namespace, date, failedClaim, 'temporary model failure', at)
-    expect(archive.due(nextRetryAt - 1)).toEqual([])
-
-    at += 30 * 60_000
-    await f.memory.appendTurn({ user: '这条消息在第一次整理以后才写入。', assistant: '稍后处理。' })
-    const second = await complete('automatic', 1)
-    expect(second.id).not.toBe(first.id)
-    expect(archive.due(at)).toMatchObject([{ date, run_id: first.id }])
-
-    const write = vi.fn(async () => ({ title: '那条队列留下来了', signature: '小墨', paragraphs: ['林工，今天把重启前的队列安顿好了。'] }))
-    const a = runtimeFor(f.database, async () => { throw new Error('Dreaming should not run') }, false, write)
-    const b = runtimeFor(f.database, async () => { throw new Error('Dreaming should not run') }, false, write)
-    const host = { run: async () => {}, open: async () => '', close: async () => {} }
-    a.setDreamingHost(host)
-    b.setDreamingHost(host)
-    a.applyLiveDailyNotes(undefined, 'UTC', undefined)
-    a.updatePersistentProfile('assistantPreferredName', '小墨', 'settings')
-    const drain = (runtime: StrataGateRuntime) => (runtime as any).checkDreamingLetters(nextRetryAt)
-    await Promise.all([drain(a), drain(b)])
-    expect(write).toHaveBeenCalledExactlyOnceWith(
-      { date, messages: [{ role: 'user', text: '决定重启前先保留待写队列。' }, { role: 'assistant', text: '记录。' }] },
-      expect.stringContaining('小墨'),
-    )
-    expect(archive.dates(f.namespace)).toEqual([date])
-    expect(archive.read(f.namespace, date)).toMatchObject({
-      title: '那条队列留下来了', profileStyled: true,
-      reports: [{ id: first.id, changes: { editedEvents: 1, items: [{ label: '保留待写队列' }] } }],
-    })
-    expect(archive.read('other-workspace', date)).toBeNull()
-
-    // The next local day can have its own letter even without new chat material.
-    at = Date.parse('2026-11-19T16:00:00Z')
-    await finish(await start('automatic'))
-    await (a as any).checkDreamingLetters(at)
-    expect(archive.read(f.namespace, '2026-11-20')).toMatchObject({ paragraphs: ['今天的记忆整理已完成。'], reports: [] })
-    expect(write).toHaveBeenCalledTimes(1)
-  }, 30_000)
+    try {
+      const date = archive.dates(f.namespace)[0]!
+      expect(archive.read(f.namespace, date)).toMatchObject({ source: 'briefing', paragraphs: ['保留了整理结果。'], reports: [{ id: run.id }] })
+    } finally { archive.close() }
+  })
 
   it('lets Dreaming update, supersede, merge, and delete agentEvents (including openTail) and pinned cards across reopen', async () => {
     let tick = Date.parse('2026-11-20T09:00:00Z')
@@ -2967,9 +2922,9 @@ describe('Dreaming Agent orchestration and admin API', () => {
     const run = (await f.memory.startMemoryDreaming('owner', 'manual', {}))!
     expect(run.units).toHaveLength(1)
     const payload = dreamingPayload(f.memory, run) as any
-    expect(payload.events).toHaveLength(16)
+    expect(payload.events).toHaveLength(25)
     expect(payload.changeCounts).toMatchObject({ events: 49 })
-    expect(payload.blocks).toHaveLength(16)
+    expect(payload.blocks).toHaveLength(25)
     expect(payload.changeCounts.blocks).toBeGreaterThan(16)
     expect(payload).not.toHaveProperty('directorySkeleton')
     expect(payload).toMatchObject({ currentDate: '2026-11-21', timeZone: 'Asia/Shanghai' })
@@ -3167,44 +3122,8 @@ describe('Dreaming Agent orchestration and admin API', () => {
     }
   })
 
-  it('Issue #190: DailyLetters applies exponential backoff, caps at 3 attempts, and opens 24h circuit when never succeeded', async () => {
-    const f = await fixture(1)
-    const store = new DailyLetters(f.database)
-    try {
-      const t0 = Date.parse('2026-11-24T01:00:00.000Z')
-      const claim1 = store.claim(f.namespace, '2026-11-23', t0)
-      expect(claim1).toBeTruthy()
-      const fail1 = store.recordFailure(f.namespace, '2026-11-23', claim1!, new Error('token-limit'), t0)
-      expect(fail1.attempts).toBe(1)
-      expect(fail1.exhausted).toBe(false)
-      // Immediate re-claim within 15m backoff must be rejected.
-      expect(store.claim(f.namespace, '2026-11-23', t0 + 5 * 60_000)).toBeNull()
-      // After 15m backoff, second attempt is allowed.
-      const claim2 = store.claim(f.namespace, '2026-11-23', t0 + 16 * 60_000)
-      expect(claim2).toBeTruthy()
-      const fail2 = store.recordFailure(f.namespace, '2026-11-23', claim2!, new Error('token-limit'), t0 + 16 * 60_000)
-      expect(fail2.attempts).toBe(2)
-      expect(fail2.exhausted).toBe(false)
-      // Within 60m backoff, rejected.
-      expect(store.claim(f.namespace, '2026-11-23', t0 + 40 * 60_000)).toBeNull()
-      // After 60m backoff, 3rd attempt exhausts and trips circuit breaker (0 historical successes).
-      const t3 = t0 + 80 * 60_000
-      const claim3 = store.claim(f.namespace, '2026-11-23', t3)
-      expect(claim3).toBeTruthy()
-      const fail3 = store.recordFailure(f.namespace, '2026-11-23', claim3!, new Error('token-limit'), t3)
-      expect(fail3.attempts).toBe(3)
-      expect(fail3.exhausted).toBe(true)
-      expect(store.isCircuitOpen(f.namespace, t3 + 60_000)).toBe(true)
-      expect(store.claim(f.namespace, '2026-11-22', t3 + 60_000)).toBeNull()
-      // After 24h cooldown, circuit closes again.
-      expect(store.isCircuitOpen(f.namespace, t3 + 24 * 60 * 60_000 + 1)).toBe(false)
-    } finally {
-      store.close()
-    }
-  })
-
   it('disabling autoEnabled from workspace B immediately aborts workspace A automatic Dreaming and still allows manual resume', async () => {
-    const wsA = await fixture(2, '工作区 A 的待整理记忆', 'workspace-a')
+    const wsA = await fixture(5, '工作区 A 的待整理记忆', 'workspace-a')
     const wsB = await StrataGate.open({
       database: wsA.database,
       namespace: 'workspace-b',
@@ -3348,7 +3267,7 @@ describe('Dreaming Agent orchestration and admin API', () => {
     await runtime.adminUpdateDreamingSettings('workspace-manual-b', { autoEnabled: true })
     await wsA.memory.reloadFromStorage()
     await wsA.memory.appendTurn({ user: '第二批记忆，用于验证手动继续边界', assistant: '已记录。' })
-    const autoRun = await wsA.memory.startMemoryDreaming('seed-auto', 'automatic', {}, true)
+    const autoRun = await wsA.memory.startMemoryDreaming('seed-auto', 'automatic', {}, true, { bypassAutoInterval: true })
     expect(autoRun?.trigger).toBe('automatic')
     await wsA.memory.dreaming({ kind: 'suspend', id: autoRun!.id, owner: 'seed-auto', epoch: autoRun!.epoch, reason: '手动暂停等待继续' })
 
@@ -3389,7 +3308,7 @@ describe('Dreaming Agent orchestration and admin API', () => {
   })
 
   it('disabling autoEnabled from another runtime instance stops an active automatic run in workspace A', async () => {
-    const wsA = await fixture(2, '跨实例停机测试', 'workspace-cross-a')
+    const wsA = await fixture(5, '跨实例停机测试', 'workspace-cross-a')
     const wsB = await StrataGate.open({
       database: wsA.database,
       namespace: 'workspace-cross-b',
@@ -3438,7 +3357,7 @@ describe('Dreaming Agent orchestration and admin API', () => {
   })
 
   it('disabling autoEnabled via an external SQLite write stops an active automatic run in workspace A', async () => {
-    const wsA = await fixture(2, '跨进程停机测试', 'workspace-ext-a')
+    const wsA = await fixture(5, '跨进程停机测试', 'workspace-ext-a')
     const runtimeA = runtimeFor(wsA.database, async () => { throw new Error('legacy') })
 
     let requests = 0
@@ -3487,7 +3406,7 @@ describe('Dreaming Agent orchestration and admin API', () => {
     expect(requests).toBe(1)
   })
 
-  it('disabling dailyLettersEnabled or lowering dailyTokenBudget from workspace B aborts active work in workspace A', async () => {
+  it('preserves the legacy letter setting and applies the daily budget across workspaces', async () => {
     const yesterday = new Date('2026-11-23T06:00:00.000Z')
     const wsA = await fixture(1, '昨天在工作区 A 的重要讨论', 'workspace-global-a', () => yesterday)
     const wsB = await StrataGate.open({
@@ -3501,43 +3420,12 @@ describe('Dreaming Agent orchestration and admin API', () => {
     cleanups.push(async () => { await wsB.close() })
     await wsB.appendTurn({ user: '昨天在工作区 B 的讨论', assistant: '收到。' })
 
-    let letterStarted = false
-    let letterAborted = false
-    let letterCalls = 0
-    const writeDailyLetter = vi.fn(async () => {
-      letterCalls += 1
-      letterStarted = true
-      await new Promise<void>(() => {})
-      return { title: '不应落盘', paragraphs: ['不应落盘'], signature: 'StrataGate' }
-    })
     const step = vi.fn(async () => {
       await new Promise<void>(() => {})
       return { tool: 'finish', args: {} }
     })
-    const runtime = runtimeFor(wsA.database, step, true, writeDailyLetter)
-    const internal = runtime as unknown as {
-      dreamingScope: DreamingRun['scope']
-      checkDreamingLetters(now: number): Promise<void> | undefined
-    }
-    internal.dreamingScope = 'memory'
-    cleanups.push(async () => { await runtime.close() })
-
-    // Part 1: Turning off dailyLettersEnabled from workspace B aborts in-flight letter generation in workspace A and releases claim.
-    const origRunDetached = (runtime as unknown as { models: { runDetached: (...args: any[]) => Promise<any> } }).models.runDetached
-    ;(runtime as unknown as { models: { runDetached: (...args: any[]) => Promise<any> } }).models.runDetached = (id: string, operation: () => Promise<unknown>, signal?: AbortSignal) => {
-      signal?.addEventListener('abort', () => { if (id.startsWith('stratagate-letter:')) letterAborted = true }, { once: true })
-      return origRunDetached(id, operation, signal)
-    }
-    const completed = (await wsA.memory.startMemoryDreaming('letter', 'automatic', {}))!
-    await wsA.memory.dreaming({ kind: 'finish-unit', ...claim(completed), letterTimeZone: 'UTC' })
-    const letterPromise = internal.checkDreamingLetters(Date.parse('2026-11-24T06:00:00.000Z'))
-    await vi.waitFor(() => expect(letterStarted).toBe(true), { timeout: 3000 })
+    const runtime = runtimeFor(wsA.database, step, true)
     await runtime.adminUpdateDreamingSettings('workspace-global-b', { dailyLettersEnabled: false })
-    await letterPromise
-    expect(letterAborted).toBe(true)
-    expect(letterCalls).toBe(1)
-    expect(runtime.adminDailyLetter('workspace-global-a', '2026-11-23')).toBeNull()
-    expect(runtime.adminDailyLetter('workspace-global-b', '2026-11-23')).toBeNull()
 
     // Part 2: Lowering dailyTokenBudget in workspace B below already-spent tokens aborts running Dreaming in workspace A.
     await runtime.adminDreamingControl('workspace-global-a', 'start')

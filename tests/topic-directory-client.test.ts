@@ -252,8 +252,8 @@ describe('Dreaming directory controls', () => {
     expect(confirmTree.text).not.toContain('批。')
   })
 
-  it('persists Dreaming auto-run, workspace auto-run, daily letters, and daily token budget settings', async () => {
-    let state = { autoEnabled: true, workspaceAutoEnabled: true, dailyTokenBudget: 5_000_000, dailyLettersEnabled: true }
+  it('persists Dreaming auto-run, workspace auto-run, and daily token budget settings without legacy letter switch', async () => {
+    let state = { autoEnabled: true, workspaceAutoEnabled: true, dailyTokenBudget: 5_000_000 }
     const client = clientRenderer(true, async (url: string, init?: { method?: string; body?: string }) => {
       if (url.includes('action=settings') && init?.method === 'POST') {
         state = { ...state, ...JSON.parse(init.body || '{}') }
@@ -268,6 +268,7 @@ describe('Dreaming directory controls', () => {
     let tree = client.render(client.DreamingPanel, props)
     expect(tree.text).toContain('已用 125 万 / 500 万（6 次调用）')
     expect(tree.text).toContain('缓存命中 460 万已按 0.1 倍折算')
+    expect(find(tree, node => node.props['aria-label'] === '每日自动来信')).toHaveLength(0)
     const autoSwitch = find(tree, node => node.props['aria-label'] === '自动 Dreaming（全局）')[0]!
     expect(autoSwitch.props['aria-checked']).toBe(true)
     await autoSwitch.props.onClick()
@@ -280,11 +281,6 @@ describe('Dreaming directory controls', () => {
     await client.flush()
     tree = client.render(client.DreamingPanel, props)
     expect(find(tree, node => node.props['aria-label'] === '本工作区自动 Dreaming')[0]!.props['aria-checked']).toBe(false)
-    const lettersSwitch = find(tree, node => node.props['aria-label'] === '每日自动来信')[0]!
-    await lettersSwitch.props.onClick()
-    await client.flush()
-    tree = client.render(client.DreamingPanel, props)
-    expect(find(tree, node => node.props['aria-label'] === '每日自动来信')[0]!.props['aria-checked']).toBe(false)
     const budgetInput = find(tree, node => node.props['aria-label'] === '每日 Token 上限（万）')[0]!
     budgetInput.props.onChange({ target: { value: '800' } })
     tree = client.render(client.DreamingPanel, props)
@@ -292,7 +288,7 @@ describe('Dreaming directory controls', () => {
     await client.flush()
     tree = client.render(client.DreamingPanel, props)
     expect(tree.text).toContain('已用 125 万 / 800 万（6 次调用）')
-    expect(state).toEqual({ autoEnabled: false, workspaceAutoEnabled: false, dailyTokenBudget: 8_000_000, dailyLettersEnabled: false })
+    expect(state).toEqual({ autoEnabled: false, workspaceAutoEnabled: false, dailyTokenBudget: 8_000_000 })
   })
 
   it('auto-collapses completed and terminated runs while keeping concise history and revert links', async () => {
@@ -426,12 +422,18 @@ describe('Dreaming directory controls', () => {
     expect(find(memoryOnlyTree, node => node.props['aria-label'] === '本工作区自动 Dreaming')[0]!.props.disabled).toBe(false)
   })
 
-  it('opens archived letters on request during an independent Dreaming run', async () => {
+  it('opens zero-cost briefings and archived legacy letters on request during an independent Dreaming run', async () => {
     const letterDates = ['2026-11-19', '2026-11-18']
     const client = clientRenderer(true, async (url: string) => {
       const date = new URL(url, 'http://localhost').searchParams.get('date')
-      return { ok: true, status: 200, json: async () => date
-        ? { date, title: '写给那一天', paragraphs: ['今天终于搞定构建缓存。'], signature: '小墨',
+      return { ok: true, status: 200, json: async () => date === '2026-11-19'
+        ? { date, title: '记忆整理简报', source: 'briefing', paragraphs: ['本轮已清理重复草稿并更新长期记忆地图。'], signature: 'StrataGate · Dreaming',
+            reports: [{ changes: { deletedEvents: 1, items: [
+              { kind: 'event-delete', label: '旧草稿', detail: '重复记录。' },
+              { kind: 'directory-md', label: '长期记忆地图（directory.md）', detail: '已合并架构章节' },
+            ] } }] }
+        : date
+        ? { date, title: '写给那一天', source: 'legacy', paragraphs: ['今天终于搞定构建缓存。'], signature: '小墨',
             reports: [{ changes: { deletedEvents: 1, items: [{ kind: 'event-delete', label: '旧草稿', detail: '重复记录。' }] } }] }
         : { run: { id: 'new-run', status: 'running' }, letterDates } }
     })
@@ -444,14 +446,20 @@ describe('Dreaming directory controls', () => {
     client.render(client.DreamingPanel, props)
     await client.flush()
     tree = client.render(client.DreamingPanel, props)
-    const dialog = find(tree, node => node.type === 'dialog')[0]!
-    expect(dialog.text).toContain('删除 1 个事件')
+    let dialog = find(tree, node => node.type === 'dialog')[0]!
+    expect(dialog.text).toContain('整理简报')
+    expect(dialog.text).toContain('删除 1 个事件 · 更新记忆地图')
     expect(dialog.text).toContain('旧草稿重复记录。')
+    expect(dialog.text).toContain('更新长期记忆地图')
     expect(dialog.text).not.toContain('每日笔记')
     buttons(dialog, '2026.11.18')[0]!.props.onClick()
     client.render(client.DreamingPanel, props)
     await client.flush()
+    tree = client.render(client.DreamingPanel, props)
+    dialog = find(tree, node => node.type === 'dialog')[0]!
     expect(client.fetch.mock.calls.at(-1)![0]).toContain('date=2026-11-18')
+    expect(dialog.text).toContain('历史来信')
+    expect(dialog.text).toContain('今天终于搞定构建缓存。')
   })
 
   it('keeps an error visible when a control request fails and never claims success', async () => {

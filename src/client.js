@@ -838,6 +838,9 @@ window.__ModuleLoader__.load({
       .sg-daily-letter::backdrop{background:#29282038;backdrop-filter:blur(5px)}
       .sg-daily-letter article{padding:24px clamp(19px,4.2vw,53px)}
       .sg-daily-letter header{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:10px}
+      .sg-daily-letter-meta-wrap{display:flex;align-items:center;gap:8px;min-width:0;flex-wrap:wrap}
+      .sg-daily-letter-badge{display:inline-flex;align-items:center;padding:1px 7px;border:1px solid color-mix(in srgb,var(--sg-moss) 28%,var(--sg-border));border-radius:999px;background:color-mix(in srgb,var(--sg-moss) 8%,transparent);color:var(--letter-link);font:500 11px/1.6 var(--sg-sans);letter-spacing:.01em}
+      .sg-daily-letter-badge.legacy{border-color:color-mix(in srgb,var(--sg-sand) 36%,var(--sg-border));background:color-mix(in srgb,var(--sg-sand) 11%,transparent);color:var(--sg-sand)}
       .sg-daily-letter time{color:var(--sg-muted);font:12px var(--sg-mono);font-variant-numeric:tabular-nums}
       .sg-daily-letter h2{margin:0 0 13px;font:400 clamp(27px,4vw,36px)/1.35 "STKaiti","KaiTi","Kaiti SC",serif;color:var(--ink);overflow-wrap:anywhere}
       .sg-daily-letter-lines{background:repeating-linear-gradient(to bottom,transparent 0 calc(var(--line) - 6px),var(--sg-hair) calc(var(--line) - 6px) calc(var(--line) - 5px),transparent calc(var(--line) - 5px) var(--line));font:400 clamp(18px,2.1vw,21px)/var(--line) "STKaiti","KaiTi","Kaiti SC",serif;overflow-wrap:anywhere;text-wrap:pretty}
@@ -4453,30 +4456,49 @@ window.__ModuleLoader__.load({
       const edited = runs.reduce((sum, run) => sum + run.editedEvents, 0)
       const deleted = runs.reduce((sum, run) => sum + run.deletedEvents, 0)
       const experiences = runs.reduce((sum, run) => sum + run.experiences, 0)
+      const directoryUpdates = items.filter(item => item.kind === 'directory-md').length
+      const dailyUpdates = items.filter(item => item.kind === 'daily-note').length
       const groups = [
-        ['event-edit', '修改的事件', edited], ['event-delete', '删除的事件', deleted], ['experience', '提炼出的经验', experiences],
+        ['event-edit', '修改的事件', edited],
+        ['event-delete', '删除的事件', deleted],
+        ['experience', '提炼出的经验', experiences],
+        ['directory-md', '更新长期记忆地图', directoryUpdates],
+        ['daily-note', '更新每日笔记', dailyUpdates],
       ]
-      const counts = `修改 ${edited} 个事件 · 删除 ${deleted} 个事件 · 提取 ${experiences} 条经验`
+      const countParts = [
+        edited ? `修改 ${edited} 个事件` : '',
+        deleted ? `删除 ${deleted} 个事件` : '',
+        experiences ? `提炼 ${experiences} 条经验` : '',
+        directoryUpdates ? '更新记忆地图' : '',
+        dailyUpdates ? `更新 ${dailyUpdates} 篇笔记` : '',
+      ].filter(Boolean)
+      const counts = countParts.join(' · ')
       const revertibleRunIds = [...new Set(items.filter(item => item.canRevert && item.runId).map(item => item.runId))]
+      const badgeLabel = current?.source === 'legacy' ? '历史来信' : current ? '整理简报' : ''
+      const badgeTitle = current?.source === 'legacy'
+        ? '历史归档来信（只读保留）'
+        : '由 Dreaming 整理结果零成本生成，不额外调用模型'
       return h('dialog', { ref: dialogRef, className: 'sg-daily-letter', 'aria-labelledby': 'sg-letter-heading',
         onCancel: event => { event.preventDefault(); onClose() },
         onClick: event => { if (event.target === event.currentTarget) onClose() } },
         h('article', null,
           h('header', null,
-            h('time', { dateTime: date }, date.replaceAll('-', '.')),
+            h('div', { className: 'sg-daily-letter-meta-wrap' },
+              h('time', { dateTime: date }, date.replaceAll('-', '.')),
+              badgeLabel ? h('span', { className: 'sg-daily-letter-badge' + (current?.source === 'legacy' ? ' legacy' : ''), title: badgeTitle, 'data-testid': 'dreaming-letter-source' }, badgeLabel) : null),
             h('button', { type: 'button', className: 'sg-daily-letter-close', 'aria-label': '收起信件', onClick: onClose }, h(DreamingMark, { name: 'close' }))),
-          h('h2', { id: 'sg-letter-heading' }, current?.title || '一封来信'),
+          h('h2', { id: 'sg-letter-heading' }, current?.title || '记忆整理简报'),
           current ? h('div', { className: 'sg-daily-letter-lines' },
             ...current.paragraphs.map((text, index) => h('p', { key: index }, text)),
             h('p', { className: 'sg-daily-letter-signature' }, '—— ' + current.signature)) : error
               ? h('p', { role: 'alert' }, error, ' ', h('button', { type: 'button', onClick: () => setRetry(value => value + 1) }, '重试'))
               : h('p', { role: 'status' }, '正在读取来信…'),
-          edited || deleted || experiences ? h('details', { key: date, className: 'sg-daily-letter-changes' },
+          countParts.length ? h('details', { key: date, className: 'sg-daily-letter-changes' },
             h('summary', null, counts, h(DreamingMark, { name: 'more' })),
             revertError ? h('p', { className: 'sg-daily-letter-revert-err', role: 'alert' }, revertError) : null,
             groups.filter(([, , count]) => count > 0).map(([kind, label, count]) => {
               const group = items.filter(item => item.kind === kind)
-              const showRunRevert = kind !== 'experience' && revertibleRunIds.length === 1 && group.some(item => item.canRevert)
+              const showRunRevert = (kind === 'event-edit' || kind === 'event-delete') && revertibleRunIds.length === 1 && group.some(item => item.canRevert)
               return h('section', { key: kind },
                 h('div', { className: 'sg-daily-letter-changes-head' },
                   h('h3', null, label),
@@ -4535,7 +4557,7 @@ window.__ModuleLoader__.load({
       const [letterDate, setLetterDate] = React.useState('')
       const [recentRuns, setRecentRuns] = React.useState([])
       const [changesOpen, setChangesOpen] = React.useState(false)
-      const [prefs, setPrefs] = React.useState({ autoEnabled: true, workspaceAutoEnabled: true, dailyTokenBudget: 5_000_000, dailyLettersEnabled: true })
+      const [prefs, setPrefs] = React.useState({ autoEnabled: true, workspaceAutoEnabled: true, dailyTokenBudget: 5_000_000 })
       const [workspaceAvailable, setWorkspaceAvailable] = React.useState(true)
       const [workspaceUnavailableReason, setWorkspaceUnavailableReason] = React.useState('')
       const [usage, setUsage] = React.useState({ reportedTokens: 0, rawReportedTokens: 0, cacheReadTokens: 0, cacheReadWeight: 0.1, estimatedTokens: 0, effectiveTokens: 0, calls: 0, budget: 5_000_000, budgetExceeded: false })
@@ -4572,7 +4594,6 @@ window.__ModuleLoader__.load({
             autoEnabled: value.settings.autoEnabled !== false,
             workspaceAutoEnabled: value.settings.workspaceAutoEnabled !== false,
             dailyTokenBudget: Number.isFinite(Number(value.settings.dailyTokenBudget)) ? Number(value.settings.dailyTokenBudget) : 5_000_000,
-            dailyLettersEnabled: value.settings.dailyLettersEnabled !== false,
           }
           setPrefs(nextPrefs)
           if (!budgetDirty) setBudgetDraft(String(Math.round(nextPrefs.dailyTokenBudget / 10_000)))
@@ -4721,7 +4742,7 @@ window.__ModuleLoader__.load({
           h('div', { className: 'sg-dreaming-pref-row' },
             h('div', { className: 'sg-dreaming-pref-copy' },
               h('span', { className: 'sg-dreaming-pref-label' }, '自动 Dreaming（全局）'),
-              h('span', { className: 'sg-dreaming-pref-desc' }, '关闭后所有工作区都不再自动运行 Dreaming，仍可随时手动点「启动 Dreaming」。')),
+              h('span', { className: 'sg-dreaming-pref-desc' }, '关闭后所有工作区都不再自动运行 Dreaming；开启时攒满 5 条新事件（或有待复核经验/失败任务）按周期自动整理，仍可随时手动启动。')),
             h('button', {
               type: 'button',
               className: 'sg-setting-switch',
@@ -4743,19 +4764,6 @@ window.__ModuleLoader__.load({
               'aria-checked': prefs.workspaceAutoEnabled,
               disabled: !statusReady || Boolean(prefBusy),
               onClick: () => void savePrefs('workspaceAuto', { workspaceAutoEnabled: !prefs.workspaceAutoEnabled }, !prefs.workspaceAutoEnabled ? '已开启本工作区自动 Dreaming' : '已关闭本工作区自动 Dreaming'),
-            })),
-          h('div', { className: 'sg-dreaming-pref-row' },
-            h('div', { className: 'sg-dreaming-pref-copy' },
-              h('span', { className: 'sg-dreaming-pref-label' }, '每日自动来信'),
-              h('span', { className: 'sg-dreaming-pref-desc' }, '每天首次自动 Dreaming 后写一封，手动 Dreaming 结果在会话内汇报。')),
-            h('button', {
-              type: 'button',
-              className: 'sg-setting-switch',
-              role: 'switch',
-              'aria-label': '每日自动来信',
-              'aria-checked': prefs.dailyLettersEnabled,
-              disabled: !statusReady || Boolean(prefBusy),
-              onClick: () => void savePrefs('letters', { dailyLettersEnabled: !prefs.dailyLettersEnabled }, !prefs.dailyLettersEnabled ? '已开启每日自动来信' : '已关闭每日自动来信'),
             })),
           h('div', { className: 'sg-dreaming-pref-row' },
             h('div', { className: 'sg-dreaming-pref-copy' },
@@ -5588,6 +5596,7 @@ window.__ModuleLoader__.load({
         && schedule.autoEnabled
         && schedule.workspaceAutoEnabled
         && !schedule.budgetExceeded
+        && schedule.statusCode !== 'below_threshold'
         && (Number(schedule.cooldownRemainingMs || 0) > 0
           || (!schedule.hasActiveSession && Number(schedule.idleRemainingMs || 0) > 0)),
       )
@@ -5672,6 +5681,8 @@ window.__ModuleLoader__.load({
         ? (schedule.hasActiveSession ? idleTotal : Math.max(0, Number(schedule.idleRemainingMs || 0) - elapsed))
         : 0
       const warehouseCount = Number(schedule?.warehouseCount ?? total)
+      const autoMinEvents = Math.max(1, Number(schedule?.autoMinEvents || 5))
+      const belowThreshold = Boolean(schedule && schedule.statusCode === 'below_threshold')
 
       const cooldownText = !schedule ? '读取中…'
         : !schedule.autoEnabled ? '全局自动已关闭'
@@ -5681,7 +5692,7 @@ window.__ModuleLoader__.load({
       const idleText = !schedule ? '读取中…'
         : schedule.hasActiveSession ? '等待当前对话空闲'
         : idleRem > 0 ? formatCountdownMs(idleRem) : '已满足空闲'
-      const tooltipSummary = schedule?.statusText || '满 24h 冷却 + 无活跃会话且空闲满 30 分钟 + 有新事件后自动醒来'
+      const tooltipSummary = schedule?.statusText || ('满 24h 冷却 + 无活跃会话且空闲满 30 分钟 + 攒满 ' + autoMinEvents + ' 条新事件后自动醒来')
 
       const autoBlocked = Boolean(schedule && (!schedule.autoEnabled || !schedule.workspaceAutoEnabled || schedule.budgetExceeded))
       const chipText = running ? '整理中'
@@ -5690,6 +5701,7 @@ window.__ModuleLoader__.load({
         : !schedule ? '待机'
         : !schedule.autoEnabled || !schedule.workspaceAutoEnabled ? '自动关'
         : schedule.budgetExceeded ? '额度满'
+        : belowThreshold ? ('攒 ' + warehouseCount + '/' + autoMinEvents)
         : cooldownRem > 0 ? formatCompactCountdownMs(cooldownRem)
         : schedule.hasActiveSession ? '待空闲'
         : idleRem > 0 ? formatCompactCountdownMs(idleRem)
@@ -5701,12 +5713,17 @@ window.__ModuleLoader__.load({
       const ringRatio = running ? 1
         : autoBlocked ? 0.12
         : !schedule ? 0.25
+        : belowThreshold ? Math.max(0.18, Math.min(0.85, warehouseCount / autoMinEvents))
         : cooldownRem > 0 ? Math.max(0.12, Math.min(0.95, 1 - cooldownRem / cooldownTotal))
         : schedule.hasActiveSession ? 0.72
         : idleRem > 0 ? Math.max(0.2, Math.min(0.96, 1 - idleRem / idleTotal))
         : (warehouseCount > 0 || schedule.hasChanges ? 0.96 : 1)
       const ringDash = Math.round(ringCircumference * ringRatio) + ' ' + ringCircumference
-      const ringStroke = running ? 'var(--sg-water)' : paused ? 'var(--sg-sand)' : (chipText === '已就绪' || chipText === '已整理') ? 'var(--sg-book-moss)' : 'color-mix(in srgb,var(--sg-book-moss) 68%,var(--sg-water))'
+      const ringStroke = running ? 'var(--sg-water)'
+        : paused ? 'var(--sg-sand)'
+        : belowThreshold ? 'color-mix(in srgb,var(--sg-sand) 75%,var(--sg-book-moss))'
+        : (chipText === '已就绪' || chipText === '已整理') ? 'var(--sg-book-moss)'
+        : 'color-mix(in srgb,var(--sg-book-moss) 68%,var(--sg-water))'
 
       return h('div', {
         className: 'sg-pipe-wrap' + (running ? ' is-running' : paused ? ' is-paused' : ''),
@@ -5807,7 +5824,7 @@ window.__ModuleLoader__.load({
         h('div', { className: 'sg-orb-tip-head' },
           h('span', null, 'Dreaming 自动整理'),
           h('span', { className: 'sg-orb-tip-pill' + ((chipText === '已就绪' || running) ? ' is-ready' : '') },
-            running ? '整理中' : pausing ? '暂停中' : paused ? '已暂停' : chipText === '已就绪' ? '已就绪' : '打盹中')),
+            running ? '整理中' : pausing ? '暂停中' : paused ? '已暂停' : chipText === '已就绪' ? '已就绪' : belowThreshold ? '攒事件中' : '打盹中')),
         h('div', { className: 'sg-orb-tip-row' },
           h('span', { className: 'sg-orb-tip-label' }, '24h 自动冷却'),
           h('span', { className: 'sg-orb-tip-val' + (cooldownText === '已过冷却期' ? ' is-ready' : '') }, cooldownText)),
@@ -5816,7 +5833,8 @@ window.__ModuleLoader__.load({
           h('span', { className: 'sg-orb-tip-val' + (idleText === '已满足空闲' ? ' is-ready' : '') }, idleText)),
         h('div', { className: 'sg-orb-tip-row' },
           h('span', { className: 'sg-orb-tip-label' }, '仓库待整理'),
-          h('span', { className: 'sg-orb-tip-val' }, warehouseCount > 0 ? (warehouseCount + ' 条新事件') : '暂无新事件')),
+          h('span', { className: 'sg-orb-tip-val' + (schedule?.meetsAutoThreshold ? ' is-ready' : '') },
+            warehouseCount > 0 ? (warehouseCount + ' / ' + autoMinEvents + ' 条新事件') : '暂无新事件')),
         h('div', { className: 'sg-orb-tip-foot' }, outstanding && run?.activity ? run.activity : tooltipSummary)),
         h('button', {
           type: 'button',
@@ -8155,7 +8173,7 @@ window.__ModuleLoader__.load({
             h('option', { value: 'current' }, '仅当前工作区'))),
         h('li', { key: 'graph', className: 'sg-more-embed' }, h(GraphSettingsPanel, { state: graphSettings, refresh })),
         ...renderParamRows(longTermParams, longTermChangedKeys),
-        goRow('dreaming', 'Dreaming', '自动 Dreaming 开关、每日来信与 Token 上限', 'dreaming'),
+        goRow('dreaming', 'Dreaming', '自动 Dreaming 开关与 Token 上限', 'dreaming'),
       ]
       return h(React.Fragment, null,
         h('div', { className: 'sg-pg-head' }, h('h2', null, '更多')),

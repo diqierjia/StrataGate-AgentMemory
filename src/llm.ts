@@ -1,6 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { DREAMING_DIRECTORY_GUIDANCE } from './dreaming.js'
-import { DAILY_LETTER_SKILL } from './letters.js'
 import type { Context } from '@deepseek-ai/cordis'
 import { BlockAssembler, createUserMessage, type ContentBlock, type ReasoningEffortId, type TokenUsage } from '@deepseek-ai/dsh-llm'
 import { validateArgs, type ParameterSchemaSpec, type ValueSchemaSpec } from '@deepseek-ai/dsh-tools'
@@ -140,7 +139,6 @@ const STRUCTURED_FIELDS = {
   graphProjector: ['reason', 'nodes', 'edges'],
   topicProjector: ['topics'],
   dreamingStep: ['tool', 'args'],
-  dailyLetter: ['title', 'paragraphs', 'signature'],
   externalMemoryExtractor: ['reason', 'candidates'],
   externalMemoryDecider: ['action', 'reason', 'confidence'],
   eventDuplicateDecider: ['action', 'reason', 'confidence'],
@@ -306,7 +304,6 @@ const GRAPH_PROJECTOR_PARAMETERS: ParameterSchemaSpec = {
   edges: { type: 'array', items: GRAPH_EDGE, required: true },
 }
 
-const DAILY_LETTER_OUTPUT_TOKENS = 4_096
 const SUMMARIZER_OUTPUT_TOKENS = 4_096
 
 function compactMiddleText(value: string, maxChars: number): string {
@@ -368,52 +365,6 @@ function compactSummarizerPayload(
   return draft
 }
 
-function trimDailyLetterPayload(
-  payload: unknown,
-  system: string,
-  tools: unknown,
-  contextWindow: number | undefined,
-  outputTokens: number,
-): unknown {
-  const effectiveWindow = contextWindow ?? DEFAULT_CONTEXT_WINDOW_TOKENS
-  const maxInput = Math.max(1_024, effectiveWindow - outputTokens - 1_536)
-  const measure = (candidate: unknown): number =>
-    estimateTokens(JSON.stringify({ system, tools, messages: [candidate] }))
-  if (measure(payload) <= maxInput) return payload
-  const draft = structuredClone(object(payload)) as {
-    date?: string
-    messages?: Array<{ role: string; text?: string; content?: string }>
-    omittedMessages?: number
-  }
-  if (!Array.isArray(draft.messages) || draft.messages.length === 0) return payload
-  const shrinkMessage = (item: { role: string; text?: string; content?: string }, limit: number): void => {
-    if (typeof item.text === 'string' && Array.from(item.text).length > limit) {
-      item.text = compactMiddleText(item.text, limit)
-    }
-    if (typeof item.content === 'string' && Array.from(item.content).length > limit) {
-      item.content = compactMiddleText(item.content, limit)
-    }
-  }
-  for (const limit of [400, 260, 160]) {
-    for (const item of draft.messages) shrinkMessage(item, limit)
-    if (measure(draft) <= maxInput) return draft
-  }
-  while (draft.messages.length > 1 && measure(draft) > maxInput) {
-    const removable = draft.messages.findIndex((item, index) =>
-      item.role !== 'user' || draft.messages!.filter((entry, entryIndex) => entryIndex !== index && entry.role === 'user').length > 0)
-    if (removable < 0) break
-    draft.messages.splice(removable, 1)
-    draft.omittedMessages = (draft.omittedMessages ?? 0) + 1
-  }
-  if (measure(draft) > maxInput && draft.messages.length > 0) {
-    for (const item of draft.messages) shrinkMessage(item, 96)
-  }
-  if (contextWindow !== undefined && measure(draft) + 512 > contextWindow) {
-    throw new ModelJsonResponseError('StrataGate dailyLetter input exceeds model context window even after trimming', { response: '' })
-  }
-  return draft
-}
-
 const EXTERNAL_MEMORY_DECIDER_PARAMETERS: ParameterSchemaSpec = {
   action: { type: 'string', enum: ['ADD', 'MERGE', 'SUPERSEDE', 'CONFLICT', 'IGNORE'], required: true },
   existingEventIds: STRING_ARRAY,
@@ -459,15 +410,6 @@ const STRUCTURED_TOOLS = {
     parameters: {
       tool: { type: 'string', enum: ['memory_list_topics', 'memory_expand_topic', 'dreaming_search', 'dreaming_read', 'dreaming_directory', 'finish'], required: true },
       args: { ...OPEN_OBJECT, required: true },
-    },
-  },
-  dailyLetter: {
-    name: 'stratagate_write_daily_letter',
-    description: 'Save the title, short paragraphs, and signature of one dated letter.',
-    parameters: {
-      title: { type: 'string', required: true },
-      paragraphs: { type: 'array', items: { type: 'string' }, required: true },
-      signature: { type: 'string', required: true },
     },
   },
   externalMemoryDecider: {
@@ -726,12 +668,6 @@ dreaming_read {kind:event|block|graph_node,id,level?,offset?,limit?}: source det
 dreaming_directory {operations:[...]}: atomic current-chapter operations, chosen from rename-chapter {title,description?}, rename-section {from,title}, merge-sections {from:[titles],title}, move-events {eventIds:[current batch IDs],title}, set-overview / append-overview {title,entries:[{kind:history|decision|change|scope|open-question|experience,text,sourceEventIds}]}, rewrite-overview {titles,entries:[{title,kind,text,sourceEventIds}]}. Existing summaries are navigation; use supplied or retrieved full Event evidence. Other chapter membership is out of scope.
 ${DREAMING_DIRECTORY_GUIDANCE}
 Choose exactly one action using stratagate_dreaming_step. args is an object. Finish args may contain a short summary.`, payload) as { tool: string; args: Record<string, unknown> }
-  }
-
-  async writeDailyLetter(payload: unknown, profile: string): Promise<{ title: string; paragraphs: string[]; signature: string }> {
-    return await this.callStructured('dailyLetter', profile ? `${DAILY_LETTER_SKILL}\n\n${profile}` : DAILY_LETTER_SKILL, payload) as {
-      title: string; paragraphs: string[]; signature: string
-    }
   }
 
   takeSuccessfulResponses(): SuccessfulModelResponse[] {
@@ -1182,7 +1118,7 @@ Only target.messages may supply new facts, exact quotes, and sourceMessageIds (c
     return proposed
   }
 
-  private async callStructured(kind: SuccessfulModelResponseKind, system: string, payload: unknown,
+  private async callStructured(kind: Exclude<SuccessfulModelResponseKind, 'dailyLetter'>, system: string, payload: unknown,
     validate?: (value: unknown) => void, topicMetadata?: Partial<TopicProjectionDiagnostics>, assertActive?: () => void): Promise<unknown> {
     const execution = this.sessions.getStore()
     const scope: DiagnosticScope = { namespace: execution?.namespace ?? this.diagnosticNamespace(execution?.session, String(execution?.sessionId ?? '')),
@@ -1205,7 +1141,7 @@ Only target.messages may supply new facts, exact quotes, and sourceMessageIds (c
     })
   }
 
-  private async callStructuredInner(kind: SuccessfulModelResponseKind, system: string, payload: unknown,
+  private async callStructuredInner(kind: Exclude<SuccessfulModelResponseKind, 'dailyLetter'>, system: string, payload: unknown,
     validate?: (value: unknown) => void, topicMetadata?: Partial<TopicProjectionDiagnostics>, assertActive?: () => void): Promise<unknown> {
     const execution = this.sessions.getStore()
     if (!execution) throw new Error('StrataGate model callback ran without an execution context')
@@ -1251,11 +1187,8 @@ Only target.messages may supply new facts, exact quotes, and sourceMessageIds (c
       const summarizerTargetOutput = this.config.maxOutputTokens >= 2_048
         ? Math.max(SUMMARIZER_OUTPUT_TOKENS, this.config.maxOutputTokens)
         : this.config.maxOutputTokens
-      const dailyLetterTargetOutput = Math.max(DAILY_LETTER_OUTPUT_TOKENS, this.config.maxOutputTokens)
       if (kind === 'summarizer') {
         payload = compactSummarizerPayload(payload, effectiveSystem, toolList, this.contextWindows.get(routeKey), summarizerTargetOutput)
-      } else if (kind === 'dailyLetter') {
-        payload = trimDailyLetterPayload(payload, effectiveSystem, toolList, this.contextWindows.get(routeKey), dailyLetterTargetOutput)
       }
       const message = createUserMessage({
         content: [{ type: 'text', text: JSON.stringify(isGraph
@@ -1277,7 +1210,6 @@ Only target.messages may supply new facts, exact quotes, and sourceMessageIds (c
           ? Math.max(this.config.maxOutputTokens, Math.min(12_000, 512 + 2 * Array.from(JSON.stringify(payload)).length))
           : isTopic ? TOPIC_OUTPUT_TOKEN_BUDGET : isGraph ? GRAPH_OUTPUT_TOKEN_BUDGET
             : kind === 'extractor' ? Math.max(EXTRACTION_OUTPUT_TOKENS, this.config.maxOutputTokens)
-              : kind === 'dailyLetter' ? dailyLetterTargetOutput
                 : kind === 'summarizer' ? summarizerTargetOutput
                   : this.config.maxOutputTokens,
         sessionId: execution.sessionId,
@@ -1285,7 +1217,7 @@ Only target.messages may supply new facts, exact quotes, and sourceMessageIds (c
         // The runtime forwards this producer-owned purpose unchanged.
         purpose: 'stratagate-memory' as NonNullable<Parameters<typeof this.ctx.llm.stream>[0]['purpose']>,
       }
-      if (kind === 'dailyLetter' || kind === 'summarizer') {
+      if (kind === 'summarizer') {
         const window = this.contextWindows.get(routeKey)
         if (window !== undefined) {
           const input = estimateTokens(JSON.stringify({ system: request.system, tools: request.tools, messages: request.messages }))
@@ -1534,7 +1466,7 @@ Only target.messages may supply new facts, exact quotes, and sourceMessageIds (c
           throw new ModelJsonResponseError(`StrataGate ${expectedTool} arguments were invalid: ${error instanceof Error ? error.message : String(error)}`,
             { cause: error, response: responseForError })
         }
-        if (kind !== 'profileMaintenance' && kind !== 'topicProjector' && kind !== 'dreamingStep' && kind !== 'dailyLetter' && kind !== 'eventDuplicateDecider') {
+        if (kind !== 'profileMaintenance' && kind !== 'topicProjector' && kind !== 'dreamingStep' && kind !== 'eventDuplicateDecider') {
           this.successfulResponses.push({
             id: `model_response_${crypto.randomUUID()}`,
             kind,
@@ -1562,7 +1494,7 @@ Only target.messages may supply new facts, exact quotes, and sourceMessageIds (c
             { cause: retryError, response: responseForError },
           )
           : retryError
-        if ((kind === 'graphProjector' || kind === 'topicProjector' || kind === 'dailyLetter') && finish.kind === 'max-tokens') break
+        if ((kind === 'graphProjector' || kind === 'topicProjector') && finish.kind === 'max-tokens') break
         if (attempt < JSON_RESPONSE_ATTEMPTS) {
           this.ctx.logger.warn(`stratagate-memory model returned an invalid structured tool call; retrying (${attempt}/${JSON_RESPONSE_ATTEMPTS})`)
         }

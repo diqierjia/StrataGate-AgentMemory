@@ -227,7 +227,7 @@ describe('StrataGate Web client contract', () => {
     expect(rendered).toContain('AI 主动记忆')
     expect(rendered).toContain('笔记时区')
     expect(rendered).toContain('Dreaming')
-    expect(rendered).toContain('自动 Dreaming 开关、每日来信与 Token 上限')
+    expect(rendered).toContain('自动 Dreaming 开关与 Token 上限')
     expect(rendered).toContain('Event 衰减系数')
     expect(rendered).toContain('主动检索占比')
     expect(rendered).toContain('带入天数')

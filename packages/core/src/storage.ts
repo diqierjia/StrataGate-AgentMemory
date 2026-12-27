@@ -271,6 +271,7 @@ export type RecordMutation =
 export interface RecordMutationResult { revision: number; changed: boolean; suppressedGraphJobs?: boolean }
 
 export interface StorageAdapter {
+  listDreamingReports?(namespace: string): import('./dreaming.js').DreamingReport[];
   /** Read-only adapters never initialize or recover writer-owned state. */
   readonly readonly?: boolean;
   /** Load durable state. When options.lazy is true, adapters may omit heavy sealed-ready block payloads and report deferred IDs for on-demand hydration. */

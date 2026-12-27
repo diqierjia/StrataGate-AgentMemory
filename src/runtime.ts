@@ -66,6 +66,7 @@ import {
   type AdminReadModel,
   type MemoryTopic,
   DREAMING_AUTO_INTERVAL,
+  DREAMING_AUTO_MIN_EVENTS,
   DREAMING_IDLE_TIME,
   staleFailedJobs,
   type FailedJobRef,
@@ -110,9 +111,9 @@ import {
   type TopicDirectoryMdWriteResult,
   type DirectoryMdChapter,
 } from './topic-directory-md.js'
-import { dreamingEvents, dreamingTool, dreamingPayload, dreamingEstimatedTokens, dreamingStatus, enrichDreamingChanges, listDreamingFailedJobs, STRATAGATE_VERSION, type DreamingAction, type DreamingDirectoryMdOrientInfo } from './dreaming.js'
+import { safeSlice, dreamingEvents, dreamingTool, dreamingPayload, dreamingEstimatedTokens, dreamingStatus, enrichDreamingChanges, listDreamingFailedJobs, STRATAGATE_VERSION, type DreamingAction, type DreamingDirectoryMdOrientInfo } from './dreaming.js'
 import type { DreamingRun, DreamingCommand, DreamingDirectoryOperation, DreamingEventEdit, DreamingExperienceEdit } from '@diqier/stratagate'
-import { DailyLetters, type ArchivedLetter, type DreamingLetterJob } from './letters.js'
+import { DailyLetters, buildDreamingBriefingLetter, type ArchivedLetter } from './letters.js'
 import { DshProjectPartitions, type WorkspaceRegistry04 } from './dsh-project-partitions.js'
 
 function emptyProfileOverview(): { profile: PersistentProfile; revisions: Record<ProfileField, number> } {
@@ -442,9 +443,11 @@ export interface DreamingScheduleInfo {
   lastDreamingUpdatedAt: string | null
   nextAutoAt: string | null
   warehouseCount: number
+  autoMinEvents: number
+  meetsAutoThreshold: boolean
   hasChanges: boolean
   readyNow: boolean
-  statusCode: 'running' | 'paused' | 'disabled' | 'workspace_disabled' | 'budget_exceeded' | 'no_changes' | 'cooldown' | 'waiting_idle' | 'ready'
+  statusCode: 'running' | 'paused' | 'disabled' | 'workspace_disabled' | 'budget_exceeded' | 'no_changes' | 'below_threshold' | 'cooldown' | 'waiting_idle' | 'ready'
   statusText: string
 }
 
@@ -647,8 +650,6 @@ export class StrataGateRuntime {
   private lastDreamingIdleCheck = 0
   private dailyLetters?: DailyLetters
   private memoryDreamingSettings?: DreamingSettings
-  private dailyLetterRun: Promise<void> | undefined
-  private dailyLetterController: AbortController | undefined
   private lastMainActivity = Date.now()
   private readonly adminJobRetryRuns = new Map<string, Promise<unknown>>()
   private readonly failedJobRecoveryRuns = new Map<string, Promise<NonNullable<DreamingRun['failedJobRecovery']>>>()
@@ -876,7 +877,6 @@ export class StrataGateRuntime {
     void this.runEventDuplicateMaintenance().catch((error: unknown) => this.onIngestError(error))
     if (!this.models.isReady()) return
     if (!this.dreamingRuns.size) {
-      try { this.checkDreamingLetters() } catch (error) { this.onIngestError(error) }
     }
     await this.checkAutomaticDreaming().catch((error: unknown) => this.onIngestError(error))
     void this.runProfileMaintenance().catch((error: unknown) => this.onIngestError(error))
@@ -3190,7 +3190,6 @@ export class StrataGateRuntime {
   async close(): Promise<void> {
     if (this.closed) return
     this.closed = true
-    this.dailyLetterController?.abort(new Error('宿主已关闭'))
     for (const controller of this.dreamingControllers.values()) controller.abort(new Error('宿主已关闭，任务保留为暂停'))
     this.disposeAdaptersUpdated()
     this.disposeWorkChanged()
@@ -3223,7 +3222,6 @@ export class StrataGateRuntime {
     await Promise.allSettled(this.externalImportRuns.values())
     await Promise.allSettled(this.dreamingRuns.values())
     await Promise.allSettled(this.failedJobRecoveryRuns.values())
-    await this.dailyLetterRun
     this.dailyLetters?.close()
     await this.dreamingHost?.close()
     this.diagnostics.close()
@@ -4035,21 +4033,25 @@ export class StrataGateRuntime {
     const workspace = await this.dreamingHost?.checkWorkspace?.(namespace)
     const status = dreamingStatus(run, snapshots) as Record<string, unknown> | null
     const settings = this.dreamingSettings()
-    const schedule = this.getDreamingSchedule(namespace, snapshot)
+    const directorySnapshot = await this.topicDirectoryMd.read(namespace)
+    const scheduleEvents = snapshot ? [...snapshot.events, ...(this.agentMemoryRetrievalWeight > 0 ? snapshot.agentEvents : [])].filter(event => event.status === 'active' || event.status === 'superseded') : []
+    const directoryNeedsInitOrReview = (!directorySnapshot.exists && scheduleEvents.length >= DREAMING_AUTO_MIN_EVENTS) || (directorySnapshot.exists && filterDirectoryMdForVisibleEvents(directorySnapshot.content, scheduleEvents).needsReview)
+    const terminalFailedJobs = snapshot ? await this.retryExternalImportWrite(namespace, memory => Promise.resolve(listDreamingFailedJobs(memory).filter(job => job.category === 'terminal').length)) : 0
+    const schedule = this.getDreamingSchedule(namespace, snapshot, Date.now(), { directoryNeedsInitOrReview, terminalFailedJobs })
     return {
       namespace,
       run: status && { ...status, sessionArchived: run?.sessionId ? this.dreamingHost?.isSessionArchived?.(run.sessionId) : undefined },
       workspaceAvailable: workspace?.available ?? true,
       ...(workspace?.reason ? { workspaceUnavailableReason: workspace.reason } : {}),
       recentRuns,
-      letterDates: this.letterStore()?.dates(namespace) ?? [],
+      letterDates: this.config.database === ':memory:' ? [...new Set((await this.retryExternalImportWrite(namespace, memory => Promise.resolve(memory.listDreamingReports()))).map(report => dailyDate(new Date(report.finishedAt), this.dailyNotes.timeZone)))].sort().reverse() : this.letterStore()?.dates(namespace, this.dailyNotes.timeZone) ?? [],
       settings: { ...settings, workspaceAutoEnabled: !settings.disabledNamespaces.includes(namespace) },
       usage: this.dreamingDailyUsage(),
       schedule,
     }
   }
 
-  getDreamingSchedule(namespace: string, snapshot?: AdminReadModel | null, now = Date.now()): DreamingScheduleInfo {
+  getDreamingSchedule(namespace: string, snapshot?: AdminReadModel | null, now = Date.now(), options?: { terminalFailedJobs?: number; directoryNeedsInitOrReview?: boolean }): DreamingScheduleInfo {
     const settings = this.dreamingSettings()
     const autoEnabled = settings.autoEnabled
     const workspaceAutoEnabled = !settings.disabledNamespaces.includes(namespace)
@@ -4075,9 +4077,8 @@ export class StrataGateRuntime {
     const idleRemainingMs = hasActiveSession
       ? DREAMING_IDLE_TIME
       : Math.max(0, (this.lastMainActivity + DREAMING_IDLE_TIME) - now)
-    const hasChanges = warehouseCount > 0 || Boolean(
-      snapshot?.experiences?.some((item) => item.status === 'needs-review'),
-    )
+    const meetsAutoThreshold = warehouseCount >= DREAMING_AUTO_MIN_EVENTS || Boolean(snapshot?.experiences?.some(item => item.status === 'needs-review')) || (options?.terminalFailedJobs ?? 0) > 0 || Boolean(options?.directoryNeedsInitOrReview)
+    const hasChanges = warehouseCount > 0 || meetsAutoThreshold
     const isRunning = Boolean(run && ['running', 'pausing'].includes(run.status) && (!run.leaseUntil || Date.parse(run.leaseUntil) > now))
     const isPaused = Boolean(run && (run.status === 'paused' || (['running', 'pausing'].includes(run.status) && run.leaseUntil && Date.parse(run.leaseUntil) <= now)))
     let statusCode: DreamingScheduleInfo['statusCode']
@@ -4100,6 +4101,9 @@ export class StrataGateRuntime {
     } else if (!hasChanges) {
       statusCode = 'no_changes'
       statusText = '暂无新增变动，等新记忆入库后按周期自动整理'
+    } else if (!meetsAutoThreshold) {
+      statusCode = 'below_threshold'
+      statusText = `已累积 ${warehouseCount}/${DREAMING_AUTO_MIN_EVENTS} 条新增事件，攒够后按周期自动整理（可随时手动叫醒）`
     } else if (cooldownRemainingMs > 0) {
       statusCode = 'cooldown'
       statusText = '距离下一次 24h 自动周期还需冷却，冷却后在空闲时自动启动'
@@ -4110,7 +4114,7 @@ export class StrataGateRuntime {
       statusCode = 'ready'
       statusText = '已满足全部触发条件，即将自动启动整理'
     }
-    const nextAutoAt = autoEnabled && workspaceAutoEnabled && !budgetExceeded && hasChanges && !isRunning
+    const nextAutoAt = autoEnabled && workspaceAutoEnabled && !budgetExceeded && hasChanges && meetsAutoThreshold && !isRunning
       ? new Date(now + Math.max(cooldownRemainingMs, idleRemainingMs)).toISOString()
       : null
     return {
@@ -4126,6 +4130,8 @@ export class StrataGateRuntime {
       lastDreamingUpdatedAt,
       nextAutoAt,
       warehouseCount,
+      autoMinEvents: DREAMING_AUTO_MIN_EVENTS,
+      meetsAutoThreshold,
       hasChanges,
       readyNow: statusCode === 'ready',
       statusCode,
@@ -4239,9 +4245,6 @@ export class StrataGateRuntime {
       const controller = this.dreamingControllers.get(namespace)
       if (controller && !controller.signal.aborted) controller.abort(new Error('本工作区已关闭自动 Dreaming，已暂停并保留断点。'))
     }
-    if (!settings.dailyLettersEnabled) {
-      this.dailyLetterController?.abort(new Error('已关闭每日自动来信'))
-    }
     if (settings.dailyTokenBudget > 0) {
       const budget = this.dreamingDailyUsage()
       if (budget.budgetExceeded) {
@@ -4326,9 +4329,6 @@ export class StrataGateRuntime {
       try { saved = store.setDreamingSettings(sanitized) }
       finally { store.close() }
     }
-    if (!saved.dailyLettersEnabled) {
-      this.dailyLetterController?.abort(new Error('已关闭每日自动来信'))
-    }
     if (!saved.autoEnabled) {
       await this.pauseActiveDreamingNamespaces({
         filter: 'automatic',
@@ -4359,12 +4359,14 @@ export class StrataGateRuntime {
     return this.adminDreamingStatus(namespace)
   }
 
-  adminDailyLetter(namespace: string, date: string): ArchivedLetter | null {
-    return this.letterStore()?.read(namespace, date) ?? null
+  async adminDailyLetter(namespace: string, date: string): Promise<ArchivedLetter | null> {
+    if (this.config.database !== ':memory:') return this.letterStore()?.read(namespace, date, this.dailyNotes.timeZone) ?? null
+    const reports = (await this.retryExternalImportWrite(namespace, memory => Promise.resolve(memory.listDreamingReports()))).filter(report => dailyDate(new Date(report.finishedAt), this.dailyNotes.timeZone) === date)
+    return reports.length ? buildDreamingBriefingLetter(date, reports) : null
   }
 
   async adminDailyLetterView(namespace: string, date: string): Promise<ArchivedLetter | null> {
-    const letter = this.adminDailyLetter(namespace, date)
+    const letter = await this.adminDailyLetter(namespace, date)
     if (!letter) return null
     const snapshot = await this.adminReadModel(namespace)
     const snapshots = snapshot?.memoryTopicState?.dreamingSnapshots ?? []
@@ -4396,73 +4398,6 @@ export class StrataGateRuntime {
     return this.dailyLetters ??= new DailyLetters(this.config.database)
   }
 
-  private checkDreamingLetters(now = Date.now()): Promise<void> | undefined {
-    if (this.dailyLetterRun) return this.dailyLetterRun
-    if (this.closed || this.dreamingScope !== 'memory' || !this.dreamingSettings().dailyLettersEnabled) return
-    const store = this.letterStore()
-    if (!store) return
-    for (const job of store.due(now)) {
-      const claim = store.claim(job.namespace, job.date, now)
-      if (!claim) continue
-      const task = this.writeDreamingLetter(store, job, claim).catch(error => this.onIngestError(error))
-        .finally(() => { this.dailyLetterRun = undefined })
-      this.dailyLetterRun = task
-      return task
-    }
-  }
-
-  private async writeDreamingLetter(store: DailyLetters, job: DreamingLetterJob, claim: string): Promise<void> {
-    const { namespace, date, time_zone, run_id, finished_at, changes_json } = job
-    const controller = new AbortController()
-    this.dailyLetterController = controller
-    const { signal } = controller
-    const heartbeat = setInterval(() => {
-      try {
-        if (!store.renew(namespace, date, claim)) controller.abort(new Error('Daily letter claim expired'))
-      } catch (error) {
-        controller.abort(error)
-      }
-    }, 60_000)
-    heartbeat.unref?.()
-    try {
-      const messages = store.material(namespace, date, time_zone, finished_at)
-      const profileContext = this.renderProfileContext()
-      const draft = messages.some(message => message.role === 'user')
-        ? await this.models.runDetached(`stratagate-letter:${date}`, () =>
-          this.models.writeDailyLetter({ date, messages }, profileContext ?? ''), signal, namespace)
-        : undefined
-      signal.throwIfAborted()
-      if (!this.dreamingSettings().dailyLettersEnabled) {
-        store.release(namespace, date, claim)
-        return
-      }
-
-      const paragraphs = draft?.paragraphs.map(text => text.trim().slice(0, 650)).filter(Boolean).slice(0, 3) ?? []
-      const draftTitle = draft?.title.trim().slice(0, 160)
-      const draftSignature = draft?.signature.trim().slice(0, 80)
-      const useDraft = draft && paragraphs.length > 0 && !containsCredentials([draft.title, draft.signature, ...draft.paragraphs].join('\n'))
-      store.finish(namespace, date, claim, {
-        date,
-        title: (useDraft && draftTitle) || '一封来信',
-        paragraphs: useDraft ? paragraphs : ['今天的记忆整理已完成。'],
-        signature: (useDraft && draftSignature) || 'StrataGate',
-        createdAt: new Date().toISOString(),
-        profileStyled: Boolean(useDraft && profileContext),
-        reports: changes_json ? [{ id: run_id, finishedAt: finished_at, changes: JSON.parse(changes_json) }] : [],
-      })
-    } catch (error) {
-      if (signal.aborted || !this.dreamingSettings().dailyLettersEnabled) store.release(namespace, date, claim)
-      else {
-        const message = error instanceof Error ? error.message : String(error)
-        store.recordFailure(namespace, date, claim, error, Date.now(), { terminal: /exceeds model context window/i.test(message) })
-        this.onIngestError(error)
-      }
-    } finally {
-      clearInterval(heartbeat)
-      if (this.dailyLetterController === controller) this.dailyLetterController = undefined
-    }
-  }
-
   setDreamingHost(host: DreamingHost, scope: DreamingRun['scope'] = 'memory'): void {
     this.dreamingHost = host
     this.dreamingScope = scope
@@ -4485,7 +4420,7 @@ export class StrataGateRuntime {
   }
 
   private async checkAutomaticDreaming(now = Date.now()): Promise<void> {
-    if (this.dreamingScope !== 'memory' || this.closed || this.dreamingRuns.size || this.dailyLetterRun
+    if (this.dreamingScope !== 'memory' || this.closed || this.dreamingRuns.size
       || now - this.lastMainActivity < DREAMING_IDLE_TIME || now - this.lastDreamingIdleCheck < 60_000) return
     const settings = this.dreamingSettings()
     if (!settings.autoEnabled) return
@@ -4523,13 +4458,21 @@ export class StrataGateRuntime {
       }
       const dates = this.dailyNotesEnabled ? await this.dailyNotes.versions(namespace) : {}
       if (!idle()) return
-      const eligible = await this.retryExternalImportWrite(namespace, memory => Promise.resolve(memory.canStartAutomaticMemoryDreaming(dates, this.agentMemoryRetrievalWeight > 0)))
+      const mdSnap = await this.topicDirectoryMd.read(namespace)
+      const autoOptions = await this.retryExternalImportWrite(namespace, memory => {
+        const visibleEvents = this.visibleEventsForDirectory(memory)
+        return Promise.resolve({
+          terminalFailedJobs: listDreamingFailedJobs(memory).filter(job => job.category === 'terminal').length,
+          directoryNeedsInitOrReview: (!mdSnap.exists && visibleEvents.length >= DREAMING_AUTO_MIN_EVENTS) || (mdSnap.exists && filterDirectoryMdForVisibleEvents(mdSnap.content, visibleEvents).needsReview),
+        })
+      })
+      const eligible = await this.retryExternalImportWrite(namespace, memory => Promise.resolve(memory.canStartAutomaticMemoryDreaming(dates, this.agentMemoryRetrievalWeight > 0, autoOptions)))
       if (!eligible || !idle()) continue
       const recovery = this.pendingAutomaticRecovery.get(namespace) ?? await this.recoverFailedJobsForDreaming(namespace)
       this.pendingAutomaticRecovery.set(namespace, recovery)
       if (!idle()) return
       const run = await this.retryExternalImportWrite(namespace, memory => idle()
-        ? memory.startMemoryDreaming(this.dreamingOwner, 'automatic', dates, this.agentMemoryRetrievalWeight > 0)
+        ? memory.startMemoryDreaming(this.dreamingOwner, 'automatic', dates, this.agentMemoryRetrievalWeight > 0, autoOptions)
         : Promise.resolve(null))
       if (run) {
         await this.retryExternalImportWrite(namespace, memory => memory.recordDreamingFailedJobRecovery(run.id, this.dreamingOwner, run.epoch, recovery))
@@ -4575,6 +4518,9 @@ export class StrataGateRuntime {
         const estimatedTokens = estimateTokens(filtered.markdown)
         directoryMdInfo = {
           exists: mdSnap.exists,
+          version: mdSnap.version ?? '',
+          content: safeSlice(filtered.markdown, 16_000),
+          ...(filtered.markdown.length > 16_000 ? { truncated: true } : {}),
           estimatedTokens,
           targetBudget: mdSnap.targetBudget,
           overBudget: estimatedTokens > mdSnap.targetBudget,
@@ -4583,11 +4529,13 @@ export class StrataGateRuntime {
           chapterCount: parsed.chapters.length,
           updatedAt: mdSnap.updatedAt,
           warehouseTotal: warehouse.length,
-          warehousePreview: warehouse.slice(0, 10).map((event) => ({
+          warehousePreview: warehouse.slice(0, 25).map((event) => ({
             id: event.id,
             title: event.title,
             createdAt: event.createdAt,
             status: event.status,
+            summaryPreview: safeSlice(event.summary, 180),
+            ...(event.summary.length > 180 ? { truncated: true } : {}),
           })),
         }
       }
@@ -4613,6 +4561,28 @@ export class StrataGateRuntime {
     try {
       const isUnifiedWrite = run.scope === 'memory' && action.tool === 'dreaming_write'
       const writeTarget = isUnifiedWrite ? String(action.args.target ?? '') : ''
+      if (writeTarget === 'batch') {
+        const actions = action.args.actions
+        if (!Array.isArray(actions) || actions.length < 1 || actions.length > 30 || actions.some(item => !item || typeof item !== 'object' || Array.isArray(item) || (item as Record<string, unknown>).target === 'batch')) {
+          throw new Error('批量写入需要 1 至 30 个普通写入动作，不能嵌套批量。')
+        }
+        const results: Array<Record<string, unknown>> = []
+        let stopReason: string | undefined
+        for (let index = 0; index < actions.length; index++) {
+          const current = await this.dreamingRun(namespace, id)
+          stopReason = this.dreamingAutoStopReason(current, namespace) ?? undefined
+          if (!stopReason && (current.status !== 'running' || current.owner !== this.dreamingOwner || current.epoch !== run.epoch || !current.leaseUntil || Date.parse(current.leaseUntil) <= Date.now())) stopReason = '本轮已暂停、终止或租约失效。'
+          if (stopReason) break
+          const args = actions[index] as Record<string, unknown>
+          let child: unknown
+          try { child = await this.dreamingExecute(namespace, id, { tool: 'dreaming_write', args }, run.epoch, run.cursor, workspaceRoot) }
+          catch (error) { child = { error: error instanceof Error ? error.message : 'Tool failed' } }
+          const details = child && typeof child === 'object' ? child as Record<string, unknown> : { result: child }
+          results.push({ index, target: args.target, kind: args.kind, ...details, ok: !details.error })
+        }
+        const succeeded = results.filter(item => item.ok).length
+        return { batch: true, total: actions.length, succeeded, failed: results.length - succeeded, ...(stopReason ? { stoppedEarly: true, stopReason } : {}), results }
+      }
       if (isUnifiedWrite && !['event', 'experience', 'daily', 'directory', 'job'].includes(writeTarget)) {
         throw new Error('dreaming_write 需要指定有效的 target（event / experience / daily / directory / job）。')
       }
@@ -4678,7 +4648,8 @@ export class StrataGateRuntime {
           ...(run.scope === 'memory' && next.topicVersion ? { version: next.topicVersion } : {}),
         }
       } else if (action.tool === 'dreaming_finish') {
-        const next = await this.dreamingMutate(namespace, run, this.finishDreamingOperation(run))
+        const summary = typeof action.args.summary === 'string' ? action.args.summary.trim() : ''
+        const next = await this.dreamingMutate(namespace, run, this.finishDreamingOperation(run, summary && !containsCredentials(summary) ? summary : undefined))
         return { status: next.status, completed: next.cursor, total: next.units.length, changedBatches: next.changedBatches }
       } else if (run.scope === 'memory' && (action.tool === 'dreaming_event' || action.tool === 'dreaming_experience' || writeTarget === 'event' || writeTarget === 'experience')) {
         const claim = { id, owner: this.dreamingOwner, epoch: run.epoch }
@@ -4909,12 +4880,8 @@ export class StrataGateRuntime {
     return this.adminDreamingStatus(namespace)
   }
 
-  private finishDreamingOperation(run: DreamingRun): Extract<DreamingOperation, { kind: 'finish-unit' }> {
-    return {
-      kind: 'finish-unit',
-      ...(run.scope === 'memory' && run.trigger === 'automatic' && this.dreamingSettings().dailyLettersEnabled
-        ? { letterTimeZone: this.dailyNotes.timeZone } : {}),
-    }
+  private finishDreamingOperation(_run: DreamingRun, summary?: string): Extract<DreamingOperation, { kind: 'finish-unit' }> {
+    return { kind: 'finish-unit', ...(summary ? { summary } : {}) }
   }
 
   private startDreaming(namespace: string, initial: DreamingRun): void {
