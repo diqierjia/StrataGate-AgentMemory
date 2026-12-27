@@ -169,12 +169,52 @@ export interface EventCard extends Omit<EventCardInput, 'id' | 'sourceBlockId'> 
   updatedAt: string;
 }
 
+export interface ExtractionSliceCheckpoint {
+  sliceId: string;
+  inputHash: string;
+  events: EventCardInput[];
+  exactKeys: string[];
+  actualTokens: number;
+  completedAt: string;
+}
+
+export interface ExtractionCheckpoint {
+  version: 1;
+  blockInputHash: string;
+  completedSlices: Record<string, ExtractionSliceCheckpoint>;
+  splitSliceIds: string[];
+  usedTokens: number;
+  totalCalls: number;
+  pauseCount?: number;
+  updatedAt: string;
+}
+
+export interface ExtractionCheckpointHandle {
+  readonly initial: ExtractionCheckpoint | null;
+  save(checkpoint: ExtractionCheckpoint): Promise<void>;
+}
+
+export class ExtractionPausedError extends Error {
+  readonly madeProgress: boolean;
+  readonly checkpoint: ExtractionCheckpoint;
+  constructor(
+    message: string,
+    options: { madeProgress: boolean; checkpoint: ExtractionCheckpoint; cause?: unknown },
+  ) {
+    super(message, options.cause !== undefined ? { cause: options.cause } : undefined);
+    this.name = 'ExtractionPausedError';
+    this.madeProgress = options.madeProgress;
+    this.checkpoint = options.checkpoint;
+  }
+}
+
 export interface ExtractionContext {
   previous: MemoryBlock | null;
   target: MemoryBlock;
   next: MemoryBlock | null;
   timeline: Array<Pick<EventCard, 'id' | 'title' | 'temporal'>
     & Partial<Pick<EventCard, 'summary' | 'scope' | 'criticality' | 'status' | 'supersededBy'>>>;
+  checkpoint?: ExtractionCheckpointHandle;
 }
 
 export interface ExtractionResult {

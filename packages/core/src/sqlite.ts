@@ -44,6 +44,7 @@ import type {
   ElementFactMode,
   ElementFactStatus,
   EventCard,
+  ExtractionCheckpoint,
   ExternalMemoryImportJob,
   GraphEdge,
   GraphNode,
@@ -171,6 +172,7 @@ interface ExtractionJobRow {
   next_retry_at: string | null;
   updated_at: string;
   lease_until?: string | null;
+  checkpoint_json?: string | null;
 }
 
 interface ExternalMemoryImportJobRow {
@@ -582,6 +584,7 @@ CREATE TABLE IF NOT EXISTS extraction_jobs (
   last_error TEXT,
   next_retry_at TEXT,
   dismissed_at TEXT,
+  checkpoint_json TEXT,
   updated_at TEXT NOT NULL,
   PRIMARY KEY (namespace, block_id),
   FOREIGN KEY (namespace, block_id) REFERENCES blocks(namespace, id) ON DELETE CASCADE
@@ -1508,6 +1511,7 @@ export class SqliteStorage implements StorageAdapter {
       nextRetryAt: row.next_retry_at,
       updatedAt: row.updated_at,
       ...(row.lease_until == null ? {} : { leaseUntil: row.lease_until }),
+      ...(row.checkpoint_json ? { checkpoint: parseJson<ExtractionCheckpoint>(row.checkpoint_json, 'extraction_jobs.checkpoint_json') } : {}),
     }));
 
     const elementProjectionJobs = (this.database.prepare(`
@@ -1761,10 +1765,12 @@ export class SqliteStorage implements StorageAdapter {
           .run(Number(b.shouldExtract ?? false), b.l0Title ?? '', JSON.stringify(b.l0Tags ?? []), b.l1Summary ?? '', JSON.stringify(b.l2Keypoints ?? []), b.pointerCurrentLevel, b.surfaceCurrentLevel ?? b.pointerCurrentLevel, b.processingStatus, key, b.id);
         if (Number(update.changes) !== 1) throw new Error(`Unknown block ${b.id}`);
         const job = mutation.extractionJob;
-        this.database.prepare(`INSERT INTO extraction_jobs (namespace, block_id, status, attempts, last_error, next_retry_at, updated_at, lease_until, dismissed_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (namespace, block_id) DO UPDATE SET status = excluded.status, attempts = excluded.attempts,
-          last_error = excluded.last_error, next_retry_at = excluded.next_retry_at, updated_at = excluded.updated_at, lease_until = excluded.lease_until, dismissed_at = excluded.dismissed_at`)
-          .run(key, job.blockId, job.status, job.attempts, job.lastError, job.nextRetryAt, job.updatedAt, job.leaseUntil ?? null, job.dismissedAt ?? null);
+        this.database.prepare(`INSERT INTO extraction_jobs (namespace, block_id, status, attempts, last_error, next_retry_at, updated_at, lease_until, dismissed_at, checkpoint_json)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (namespace, block_id) DO UPDATE SET status = excluded.status, attempts = excluded.attempts,
+          last_error = excluded.last_error, next_retry_at = excluded.next_retry_at, updated_at = excluded.updated_at, lease_until = excluded.lease_until,
+          dismissed_at = excluded.dismissed_at, checkpoint_json = excluded.checkpoint_json`)
+          .run(key, job.blockId, job.status, job.attempts, job.lastError, job.nextRetryAt, job.updatedAt, job.leaseUntil ?? null, job.dismissedAt ?? null,
+            job.checkpoint ? JSON.stringify(job.checkpoint) : null);
       } else if (mutation.kind === 'derivation-job') {
         refreshCore = !this.database.prepare('SELECT 1 FROM background_work_dirty WHERE namespace = ?').get(key);
         if (!mutation.block && !mutation.summaryJob && !mutation.extractionJob) throw new TypeError('Empty derivation mutation');
@@ -1785,12 +1791,33 @@ export class SqliteStorage implements StorageAdapter {
             .run(Number(b.shouldExtract ?? false), b.l0Title ?? '', JSON.stringify(b.l0Tags ?? []), b.l1Summary ?? '', JSON.stringify(b.l2Keypoints ?? []), b.pointerCurrentLevel, b.surfaceCurrentLevel ?? b.pointerCurrentLevel, b.processingStatus, key, b.id);
           if (Number(result.changes) !== 1) throw new Error(`Unknown block ${b.id}`);
         }
-        for (const [table, job] of [['block_summary_jobs', mutation.summaryJob], ['extraction_jobs', mutation.extractionJob]] as const) {
-          if (!job) continue;
-          this.database.prepare(`INSERT INTO ${table} (namespace, block_id, status, attempts, last_error, next_retry_at, updated_at, lease_until, dismissed_at)
+        if (mutation.summaryJob) {
+          const job = mutation.summaryJob;
+          this.database.prepare(`INSERT INTO block_summary_jobs (namespace, block_id, status, attempts, last_error, next_retry_at, updated_at, lease_until, dismissed_at)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (namespace, block_id) DO UPDATE SET status = excluded.status, attempts = excluded.attempts,
             last_error = excluded.last_error, next_retry_at = excluded.next_retry_at, updated_at = excluded.updated_at, lease_until = excluded.lease_until, dismissed_at = excluded.dismissed_at`)
             .run(key, job.blockId, job.status, job.attempts, job.lastError, job.nextRetryAt, job.updatedAt, job.leaseUntil ?? null, job.dismissedAt ?? null);
+        }
+        if (mutation.extractionJob) {
+          const job = mutation.extractionJob;
+          let leaseUntil = job.leaseUntil ?? null;
+          if (job.status === 'running') {
+            const existing = this.database.prepare('SELECT status, attempts, updated_at, lease_until FROM extraction_jobs WHERE namespace = ? AND block_id = ?')
+              .get(key, job.blockId) as { status: string; attempts: number; updated_at: string; lease_until: string | null } | undefined;
+            if (existing?.status === 'running' && existing.attempts === job.attempts && existing.updated_at === job.updatedAt) {
+              const existingMs = Date.parse(existing.lease_until ?? '');
+              const incomingMs = Date.parse(leaseUntil ?? '');
+              if (Number.isFinite(existingMs) && (!Number.isFinite(incomingMs) || existingMs > incomingMs)) {
+                leaseUntil = existing.lease_until;
+              }
+            }
+          }
+          this.database.prepare(`INSERT INTO extraction_jobs (namespace, block_id, status, attempts, last_error, next_retry_at, updated_at, lease_until, dismissed_at, checkpoint_json)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (namespace, block_id) DO UPDATE SET status = excluded.status, attempts = excluded.attempts,
+            last_error = excluded.last_error, next_retry_at = excluded.next_retry_at, updated_at = excluded.updated_at, lease_until = excluded.lease_until,
+            dismissed_at = excluded.dismissed_at, checkpoint_json = excluded.checkpoint_json`)
+            .run(key, job.blockId, job.status, job.attempts, job.lastError, job.nextRetryAt, job.updatedAt, leaseUntil, job.dismissedAt ?? null,
+              job.checkpoint ? JSON.stringify(job.checkpoint) : null);
         }
 
       }
@@ -1813,8 +1840,9 @@ export class SqliteStorage implements StorageAdapter {
   private assertSingleDerivationLease(key: string, table: 'block_summary_jobs' | 'extraction_jobs', kind: 'summary' | 'extraction', incoming: { blockId: string; status: string; attempts: number; updatedAt: string; leaseUntil?: string | null }, revision: number, leaseGuard?: DerivationLeaseGuard): void {
     const durable = this.database.prepare(`SELECT status, attempts, updated_at, lease_until FROM ${table} WHERE namespace = ? AND block_id = ?`).get(key, incoming.blockId) as { status: string; attempts: number; updated_at: string; lease_until: string | null } | undefined;
     const guard = leaseGuard?.kind === kind && leaseGuard.id === incoming.blockId ? leaseGuard : undefined;
-    if (durable?.status === 'running' && (incoming.attempts !== durable.attempts || (incoming.status === 'running' && incoming.updatedAt !== durable.updated_at)
-      || (incoming.status !== 'running' && ((guard && guard.attempts !== durable.attempts) || (guard ? guard.leaseUntil : incoming.leaseUntil ?? null) !== (durable.lease_until ?? null))))) {
+    const checkedAttempts = incoming.status !== 'running' && guard ? guard.attempts : incoming.attempts;
+    if (durable?.status === 'running' && (checkedAttempts !== durable.attempts || (incoming.status === 'running' && incoming.updatedAt !== durable.updated_at)
+      || (incoming.status !== 'running' && ((guard ? guard.leaseUntil : incoming.leaseUntil ?? null) !== (durable.lease_until ?? null))))) {
       const error = new StorageConflictError(key, revision, revision);
       error.message = `Storage lease conflict for ${key}: ${kind}:${incoming.blockId} no longer owns the current lease`;
       throw error;
@@ -2475,8 +2503,8 @@ export class SqliteStorage implements StorageAdapter {
 
     const insertJob = this.database.prepare(`
       INSERT INTO extraction_jobs (
-        namespace, block_id, status, attempts, last_error, next_retry_at, updated_at, lease_until, dismissed_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        namespace, block_id, status, attempts, last_error, next_retry_at, updated_at, lease_until, dismissed_at, checkpoint_json
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT (namespace, block_id) DO UPDATE SET
         status = excluded.status,
         attempts = excluded.attempts,
@@ -2484,11 +2512,13 @@ export class SqliteStorage implements StorageAdapter {
         next_retry_at = excluded.next_retry_at,
         updated_at = excluded.updated_at,
         lease_until = excluded.lease_until,
-        dismissed_at = excluded.dismissed_at
+        dismissed_at = excluded.dismissed_at,
+        checkpoint_json = excluded.checkpoint_json
     `);
     for (const job of snapshot.extractionJobs) {
       if (!includes('extractionJobs', job.blockId)) continue;
-      insertJob.run(namespace, job.blockId, job.status, job.attempts, job.lastError, job.nextRetryAt, job.updatedAt, job.leaseUntil ?? null, job.dismissedAt ?? null);
+      insertJob.run(namespace, job.blockId, job.status, job.attempts, job.lastError, job.nextRetryAt, job.updatedAt, job.leaseUntil ?? null, job.dismissedAt ?? null,
+        job.checkpoint ? JSON.stringify(job.checkpoint) : null);
     }
 
     const insertSummaryJob = this.database.prepare(`
@@ -2707,9 +2737,9 @@ export class SqliteStorage implements StorageAdapter {
       durable: { status: string; attempts: number; updatedAt: string; leaseUntil?: string | null } | undefined, key: string) => {
       if (durable?.status !== 'running') return;
       const guard = expected.get(key);
-      if (incoming.attempts !== durable.attempts || (incoming.status === 'running' && incoming.updatedAt !== durable.updatedAt)
-        || (incoming.status !== 'running' && ((guard && guard.attempts !== durable.attempts)
-          || (guard ? guard.leaseUntil : incoming.leaseUntil ?? null) !== (durable.leaseUntil ?? null)))) {
+      const checkedAttempts = incoming.status !== 'running' && guard ? guard.attempts : incoming.attempts;
+      if (checkedAttempts !== durable.attempts || (incoming.status === 'running' && incoming.updatedAt !== durable.updatedAt)
+        || (incoming.status !== 'running' && ((guard ? guard.leaseUntil : incoming.leaseUntil ?? null) !== (durable.leaseUntil ?? null)))) {
         const error = new StorageConflictError(namespace, revision, revision);
         error.message = `Storage lease conflict for ${namespace}: ${key.replace('\u0000', ':')} no longer owns the current lease`;
         throw error;
@@ -3448,6 +3478,9 @@ CREATE INDEX IF NOT EXISTS memory_topic_jobs_namespace_position_idx ON memory_to
       this.cleanupOrphanEventVectors();
       for (const table of ['block_summary_jobs', 'extraction_jobs']) {
         if (!this.hasColumn(table, 'dismissed_at')) this.database.exec(`ALTER TABLE ${table} ADD COLUMN dismissed_at TEXT`);
+      }
+      if (!this.hasColumn('extraction_jobs', 'checkpoint_json')) {
+        this.database.exec('ALTER TABLE extraction_jobs ADD COLUMN checkpoint_json TEXT');
       }
       this.database.exec('DROP INDEX IF EXISTS persistent_profile_single_consent');
       this.database.exec(`
