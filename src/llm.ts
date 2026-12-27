@@ -1133,7 +1133,11 @@ Only target.messages may supply new facts, exact quotes, and sourceMessageIds (c
         return result
       } catch (error) {
         // Local preflight/pause is not a failed model operation.
-        if ((error instanceof ExtractionCapacityError || error instanceof ExtractionPausedError) && !scope.calls) throw error
+        if (error instanceof ExtractionPausedError) {
+          if (scope.calls) this.diagnostics?.record(scope, { operationsPaused: 1, operationMs: Date.now() - start }, { error })
+          throw error
+        }
+        if (error instanceof ExtractionCapacityError && !scope.calls) throw error
         this.diagnostics?.record(scope, { operations: 1, operationsSucceeded: 0, operationsFailed: 1,
           retries: Math.max(0, (scope.calls ?? 0) - 1), operationMs: Date.now() - start }, { error })
         throw error
@@ -1278,6 +1282,7 @@ Only target.messages may supply new facts, exact quotes, and sourceMessageIds (c
           modelCalls: (topicDiagnostics.modelCalls ?? 0) + 1,
           reasoningOff: useOff ? 'requested-unverified' : offFallback ? 'fallback' : 'unavailable' })
       }
+      let budget: ExtractionRunBudget | undefined
       try {
         const activeScope = this.diagnosticScopes.getStore()
         const estimatedInput = estimateTokens(JSON.stringify({
@@ -1288,22 +1293,26 @@ Only target.messages may supply new facts, exact quotes, and sourceMessageIds (c
         if (activeScope) {
           activeScope.estimatedInputTokens = estimatedInput
         }
-        let budget: ExtractionRunBudget | undefined
         let reservation = 0
+        let started = false
         if (kind === 'extractor') {
           this.assertExtractionBudget()
           budget = this.extractionBudgets.getStore()
           if (budget) {
             reservation = estimatedInput + request.maxTokens!
-            budget.calls += 1
-            budget.inFlightReservedTokens += reservation
           }
         }
         let streamUsage: StreamConsumptionUsage | undefined
         try {
-          streamUsage = await this.consumeStructuredStream(request, assembler)
+          streamUsage = await this.consumeStructuredStream(request, assembler, () => {
+            started = true
+            if (budget) {
+              budget.calls += 1
+              budget.inFlightReservedTokens += reservation
+            }
+          })
         } finally {
-          if (budget) {
+          if (budget && started) {
             const actual = reconcileCallTokens(
               streamUsage?.usage,
               estimatedInput,
@@ -1317,6 +1326,7 @@ Only target.messages may supply new facts, exact quotes, and sourceMessageIds (c
           }
         }
       } catch (error) {
+        if (error instanceof ExtractionPausedError) throw budget ? budget.buildPausedError(error.message) : error
         if (!isTerminalModelError(error) && !noAdapterRetried && isNoAdapter(error)) {
           noAdapterRetried = true
           attempt -= 1
@@ -1566,22 +1576,40 @@ Only target.messages may supply new facts, exact quotes, and sourceMessageIds (c
   private async consumeStructuredStream(
     request: Parameters<typeof this.ctx.llm.stream>[0],
     assembler: BlockAssembler,
+    onStart: () => void,
   ): Promise<StreamConsumptionUsage> {
-    const timeoutMs = Math.max(1, Math.min(this.config.structuredTaskTimeoutMs ?? DEFAULT_STRUCTURED_TIMEOUT_MS,
-      (this.extractionBudgets.getStore()?.deadline ?? Infinity) - Date.now()))
+    const taskTimeoutMs = this.config.structuredTaskTimeoutMs ?? DEFAULT_STRUCTURED_TIMEOUT_MS
+    const budget = this.extractionBudgets.getStore()
+    const budgetRemainingMs = budget ? budget.deadline - Date.now() : Infinity
+    const sharedBudgetDriven = Boolean(budget && budgetRemainingMs < taskTimeoutMs)
+    if (budget && budgetRemainingMs <= 0) throw budget.buildPausedError('Event extraction shared call/time budget exhausted; original Block remains pending')
+    const timeoutMs = Math.max(1, Math.min(taskTimeoutMs, budgetRemainingMs))
     const controller = new AbortController()
+    const observerAbandon = new AbortController()
     const externalSignal = this.sessions.getStore()?.signal
+    let abortReason: unknown
     const aborted = new Promise<never>((_resolve, reject) => {
-      const abort = () => { controller.abort(externalSignal?.reason); reject(externalSignal?.reason ?? new Error('Dreaming interrupted')) }
+      const abort = () => {
+        abortReason = externalSignal?.reason ?? Object.assign(new Error('Dreaming interrupted'), { name: 'AbortError' })
+        controller.abort(externalSignal?.reason)
+        reject(externalSignal?.reason ?? new Error('Dreaming interrupted'))
+      }
       if (externalSignal?.aborted) abort()
       else externalSignal?.addEventListener('abort', abort, { once: true, signal: controller.signal })
     })
     const timedRequest = { ...request, signal: controller.signal }
     let timer: ReturnType<typeof setTimeout> | undefined
+    let timeoutReason: Error | undefined
     const timeout = new Promise<never>((_resolve, reject) => {
       timer = setTimeout(() => {
-        controller.abort(new Error(`StrataGate structured model task timed out after ${timeoutMs}ms`))
-        reject(new Error(`StrataGate structured model task timed out after ${timeoutMs}ms`))
+        const reason = sharedBudgetDriven
+          ? budget!.buildPausedError('Event extraction shared call/time budget exhausted; original Block remains pending')
+          : new Error(`StrataGate structured model task timed out after ${timeoutMs}ms`)
+        const streamAbortReason = sharedBudgetDriven ? Object.assign(new Error(reason.message), { name: 'AbortError' }) : reason
+        timeoutReason = reason
+        abortReason = streamAbortReason
+        controller.abort(streamAbortReason)
+        reject(reason)
       }, timeoutMs)
       timer.unref?.()
     })
@@ -1592,9 +1620,10 @@ Only target.messages may supply new facts, exact quotes, and sourceMessageIds (c
     try {
       await Promise.race([
         (async () => {
+          onStart()
           const scope = this.diagnosticScopes.getStore()
           const stream = this.diagnostics && scope
-            ? observeModelStream(this.diagnostics, scope, timedRequest, () => this.ctx.llm.stream(timedRequest))
+            ? observeModelStream(this.diagnostics, scope, timedRequest, () => this.ctx.llm.stream(timedRequest), observerAbandon.signal)
             : this.ctx.llm.stream(timedRequest)
           for await (const chunk of stream) {
             if (chunk.type === 'usage') usage = chunk.usage
@@ -1620,9 +1649,12 @@ Only target.messages may supply new facts, exact quotes, and sourceMessageIds (c
       ])
       const streamedOutputTokens = (streamedOutput ? estimateTokens(streamedOutput) : 0) + Math.ceil(overflowOutputChars / 2)
       return { ...(usage ? { usage } : {}), streamedOutputTokens, finished }
+    } catch (error) {
+      throw timeoutReason ?? error
     } finally {
       if (timer) clearTimeout(timer)
-      controller.abort()
+      controller.abort(abortReason)
+      if (!finished) observerAbandon.abort(abortReason)
     }
   }
 

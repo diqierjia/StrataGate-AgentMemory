@@ -3,9 +3,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { createRequire } from 'node:module'
+import { ExtractionPausedError } from '@diqier/stratagate'
 import type { StreamChunk } from '@deepseek-ai/dsh-llm'
 import { describe, expect, it, vi } from 'vitest'
-import { containsCredentials, DiagnosticsRecorder, diagnosticText, formatLocalDay, observeModelStream } from '../src/diagnostics.js'
+import { containsCredentials, DiagnosticsRecorder, diagnosticCategory, diagnosticText, formatLocalDay, observeModelStream } from '../src/diagnostics.js'
 
 const scope = { namespace: 'test:one', stage: 'extractor' as const }
 const route = { provider: 'test', model: 'test' }
@@ -20,6 +21,35 @@ describe('local operational diagnostics', () => {
     expect(containsCredentials(value)).toBe(false)
     expect(diagnosticText(value)).toBe(value)
   })
+  it('distinguishes shared budget pauses from timeouts, provider errors and user cancellation', () => {
+    const paused = new ExtractionPausedError('paused', { madeProgress: false, checkpoint: { version: 1, blockInputHash: 'x', completedSlices: {}, splitSliceIds: [], usedTokens: 0, totalCalls: 0, updatedAt: '' } })
+    expect(diagnosticCategory(paused)).toBe('budget-paused')
+    expect(diagnosticCategory(Object.assign(new Error('Event extraction shared call/time budget exhausted'), { name: 'AbortError' }))).toBe('budget-paused')
+    expect(diagnosticCategory('Event extraction shared token budget exhausted')).toBe('budget-paused')
+    expect(diagnosticCategory(new Error('timed out after 20ms'))).toBe('timeout')
+    expect(diagnosticCategory(new Error('HTTP 429'))).toBe('rate-limit')
+    expect(diagnosticCategory(new Error('HTTP 401'))).toBe('authentication')
+    expect(diagnosticCategory(new Error('ECONNRESET'))).toBe('network')
+    expect(diagnosticCategory(new DOMException('cancelled', 'AbortError'))).toBe('cancelled')
+  })
+
+  it.each(['reason', 'plain', 'finish', 'paused'])('records shared budget %s cancellation', async ending => {
+    const recorder = new DiagnosticsRecorder(':memory:')
+    const text = 'Event extraction shared call/time budget exhausted; original Block remains pending'
+    try {
+      const stream = consume(observeModelStream(recorder, { ...scope }, route, async function* () {
+        if (ending === 'finish') { yield { type: 'finish', reason: { kind: 'aborted', failure: { message: text } } } as StreamChunk; return }
+        if (ending === 'paused') throw new ExtractionPausedError(text, { madeProgress: false, checkpoint: { version: 1, blockInputHash: 'x', completedSlices: {}, splitSliceIds: [], usedTokens: 0, totalCalls: 0, updatedAt: '' } })
+        throw Object.assign(new Error(ending === 'plain' ? 'aborted' : text), { name: 'AbortError' })
+      }))
+      if (ending === 'finish') await stream
+      else await expect(stream).rejects.toThrow()
+      const result = recorder.snapshot(scope.namespace)
+      expect(result.totals).toMatchObject({ modelCancelled: 1, modelFailed: 0 })
+      expect(result.records[0]?.category).toBe(ending === 'plain' ? 'cancelled' : 'budget-paused')
+    } finally { recorder.close() }
+  })
+
   it('discounts legacy daily cache reads before and after merging new usage', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'diagnostics-legacy-'))
     const filename = join(directory, 'memory.db')

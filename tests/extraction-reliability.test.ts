@@ -14,6 +14,7 @@ import {
   type RawMessage,
 } from '@diqier/stratagate'
 import { describe, expect, it, vi } from 'vitest'
+import { DiagnosticsRecorder } from '../src/diagnostics.js'
 import { DshModelBridge } from '../src/llm.js'
 import { splitExtractionSlice, type ExtractionSlice } from '../src/extraction-batches.js'
 
@@ -44,12 +45,14 @@ interface FixtureResponse {
   usage?: TokenUsage
   toolName?: string
 }
-function fixture(respond: (request: any, index: number) => FixtureResponse, window?: number) {
+function fixture(respond: (request: any, index: number) => FixtureResponse, window?: number, timeout?: number, onStream?: (request: any, index: number) => AsyncIterable<any> | undefined) {
   const calls: any[] = []
   const ctx = { logger: { warn: vi.fn() }, llm: {
     resolveModelInfo: async () => ({ reasoning: { efforts: [{ id: 'off' }] }, ...(window ? { context: { contextWindow: window } } : {}) }),
     stream: (request: any) => (async function* () {
       calls.push(request)
+      const custom = onStream?.(request, calls.length)
+      if (custom) { yield* custom; return }
       const response = respond(request, calls.length)
       if (response.error) throw new Error(response.error)
       yield {
@@ -64,7 +67,7 @@ function fixture(respond: (request: any, index: number) => FixtureResponse, wind
     })(),
   } } as unknown as Context
   const bridge = new DshModelBridge(ctx, { database: ':memory:', namespaceMode: 'session', namespacePrefix: 'test',
-    globalNamespace: 'global', blockTurnSize: 1, blockDecayLambda: .3, ingestSubagents: false, maxOutputTokens: 2_048 })
+    globalNamespace: 'global', blockTurnSize: 1, blockDecayLambda: .3, ingestSubagents: false, maxOutputTokens: 2_048, ...(timeout ? { structuredTaskTimeoutMs: timeout } : {}) })
   const session = { id: 'reliability', requestHeader: () => ({ config: { provider: 'mock', model: 'mock' } }) } as unknown as Session
   return {
     bridge,
@@ -113,6 +116,20 @@ describe('bounded Event extraction (mock provider, not live semantic accuracy)',
     expect(result.events).toHaveLength(1)
     expect(result.events[0]!.sourceMessageIds).toEqual(['m_0'])
     expect(payload(model.calls[0]).timeline).toHaveLength(10)
+  })
+
+  it('preserves a twelve-message block containing approximately 500k tool-call characters', async () => {
+    const messages = Array.from({ length: 12 }, (_, index) => ({
+      ...message(`fact ${index}`, `large_${index}`),
+      toolCalls: [{ name: `tool_${index}`, arguments: { text: 'a'.repeat(index === 0 ? 250_000 : 11_360) }, result: 'r'.repeat(index === 1 ? 125_000 : 10) }],
+    }))
+    const original = JSON.stringify(messages)
+    expect(original.length).toBeGreaterThan(490_000)
+    const model = fixture(request => ({ value: output(payload(request).target.messages) }))
+    const result = await model.extract(context(messages))
+    expect(result.events).toHaveLength(12)
+    expect(JSON.stringify(messages)).toBe(original)
+    expect(model.calls.length).toBeGreaterThan(0)
   })
 
   it('rejects complete but token-limited JSON, splits, and retains every independent fact', async () => {
@@ -357,6 +374,154 @@ describe('bounded Event extraction (mock provider, not live semantic accuracy)',
       expect(memory.listExtractionJobs()[0]).toMatchObject({ status: 'failed', nextRetryAt: null })
       await memory.close()
     } finally { time.mockRestore() }
+  })
+
+  it.each(['reason', 'plain', 'finish', 'hang'])('pauses a running slice and resumes without repeating completed work (%s)', async ending => {
+    const start = Date.now()
+    const time = vi.spyOn(Date, 'now').mockReturnValue(start)
+    const recorder = new DiagnosticsRecorder(':memory:')
+    let saved: ExtractionCheckpoint | null = null
+    let paused = false
+    const sources = [message('fact 1'), message('fact 2', 'second')]
+    const model = fixture((request, index) => {
+      if (index === 1) return { value: empty, finish: 'max-tokens', usage: { inputTokens: 100, outputTokens: 10, totalTokens: 110 } }
+      if (index === 2) time.mockReturnValue(start + 280)
+      return { value: output(payload(request).target.messages), usage: { inputTokens: 100, outputTokens: 10, totalTokens: 110 } }
+    }, undefined, 100, (request, index) => index === 3 && !paused ? (async function* () {
+      paused = true
+      if (ending === 'hang') await new Promise<void>(() => {})
+      await new Promise<void>(resolve => request.signal.addEventListener('abort', () => resolve(), { once: true }))
+      if (ending === 'finish') { yield { type: 'finish', reason: { kind: 'aborted', failure: { message: request.signal.reason.message } } }; return }
+      throw ending === 'reason' ? request.signal.reason : Object.assign(new Error('aborted'), { name: 'AbortError' })
+    })() : undefined)
+    model.bridge.setDiagnostics(recorder, () => 'pause-test')
+    try {
+      let failure: unknown
+      try { await model.extract(context(sources, { checkpoint: { initial: null, save: async checkpoint => { saved = checkpoint } } })) } catch (error) { failure = error }
+      expect(failure).toBeInstanceOf(ExtractionPausedError)
+      expect(String(failure)).not.toContain('timed out after')
+      const checkpoint = (failure as ExtractionPausedError).checkpoint
+      expect(checkpoint.totalCalls).toBe(3)
+      expect(checkpoint.usedTokens).toBeGreaterThan(220)
+      expect(Object.keys(checkpoint.completedSlices)).toEqual(['0.L'])
+      const result = recorder.snapshot('pause-test')
+      // The forced max-tokens split is itself recorded as a failed model operation.
+      expect(result.totals).toMatchObject({ modelFailed: 1, modelCancelled: 1, operationsPaused: 1, operationsFailed: 1 })
+      expect(result.records.filter(record => record.category === 'budget-paused' && record.counters.modelCancelled === 1)).toHaveLength(1)
+      time.mockReturnValue(start + 300)
+      const resumed = await model.extract(context(sources, { checkpoint: { initial: checkpoint, save: async checkpoint => { saved = checkpoint } } }))
+      expect(resumed.events.map(event => event.summary)).toEqual(['fact 1', 'fact 2'])
+      expect(model.calls).toHaveLength(4)
+      expect(saved).not.toBeNull()
+    } finally { time.mockRestore(); recorder.close() }
+  })
+
+  it('keeps the single-call timeout distinct from the shared deadline', async () => {
+    const recorder = new DiagnosticsRecorder(':memory:')
+    const model = fixture(() => ({ value: empty }), undefined, 25, request => (async function* () {
+      await new Promise<void>(resolve => request.signal.addEventListener('abort', () => resolve(), { once: true }))
+      throw request.signal.reason
+    })())
+    model.bridge.setDiagnostics(recorder, () => 'timeout-test')
+    try {
+      await expect(model.extract(context([message('fact')]))).rejects.toThrow('StrataGate structured model task timed out after 25ms')
+      const result = recorder.snapshot('timeout-test')
+      expect(result.totals.operationsFailed).toBe(1)
+      expect(result.records.some(record => record.category === 'timeout')).toBe(true)
+    } finally { recorder.close() }
+  })
+
+  it.each(['shared', 'single'])('persists a zero-progress %s timeout in SQLite with the correct retry policy', async mode => {
+    const dir = mkdtempSync(join(tmpdir(), 'stratagate-extract-deadline-'))
+    const recorder = new DiagnosticsRecorder(':memory:')
+    const start = Date.now()
+    const now = vi.spyOn(Date, 'now').mockImplementation(() => {
+      // Advance only at the point where the stream chooses its timeout.
+      return mode === 'shared' && new Error().stack?.includes('consumeStructuredStream') ? start + 65 : start
+    })
+    const model = fixture(() => ({ value: empty }), undefined, 25, () => (async function* () {
+      await new Promise<void>(() => {})
+    })())
+    model.bridge.setDiagnostics(recorder, () => 'sqlite-timeout')
+    let memory: StrataGate | undefined
+    try {
+      memory = await StrataGate.open({ database: join(dir, 'memory.db'), namespace: 'deadline', blockTurnSize: 1,
+        disableElementProjection: true,
+        summarizer: async () => ({ l0Title: 'facts', l0Tags: [], l1Summary: 'facts', l2Keypoints: [], shouldExtract: true }),
+        extractor: model.extract })
+      await memory.appendTurn({ user: 'fact', assistant: 'answer' }, { deferDerivation: true })
+      await memory.resumePendingWork()
+      const job = memory.listExtractionJobs()[0]!
+      expect(job).toMatchObject({ status: 'failed', attempts: 1 })
+      expect(model.calls).toHaveLength(1)
+      if (mode === 'shared') {
+        expect(job.nextRetryAt).toBeNull()
+        expect(job.lastError).toContain('Event extraction shared call/time budget exhausted')
+        expect(job.lastError).not.toContain('timed out after')
+        await memory.resumePendingWork()
+        expect(model.calls).toHaveLength(1)
+      } else {
+        expect(job.nextRetryAt).not.toBeNull()
+        expect(job.lastError).toBe('StrataGate structured model task timed out after 25ms')
+        const snapshot = recorder.snapshot('sqlite-timeout')
+        expect(snapshot.totals.operationsFailed).toBe(1)
+        expect(snapshot.records.some(record => record.category === 'timeout')).toBe(true)
+      }
+    } finally { now.mockRestore(); await memory?.close(); recorder.close(); rmSync(dir, { recursive: true, force: true }) }
+  })
+
+  it('resumes a 500k tool-call block across SQLite deadline waves without repeating completed slices', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'stratagate-extract-large-waves-'))
+    const start = Date.now()
+    const now = vi.spyOn(Date, 'now').mockReturnValue(start)
+    let interrupted = false
+    const completed: string[] = []
+    const model = fixture(request => {
+      const key = JSON.stringify(payload(request).target.messages)
+      completed.push(key)
+      if (completed.length === 1) now.mockReturnValue(start + 280)
+      return { value: output(payload(request).target.messages) }
+    }, 16_000, 100, (_request, index) => index === 2 && !interrupted ? (async function* () {
+      interrupted = true
+      await new Promise<void>(() => {})
+    })() : undefined)
+    let memory: StrataGate | undefined
+    try {
+      memory = await StrataGate.open({ database: join(dir, 'memory.db'), namespace: 'large-waves', blockTurnSize: 6,
+        disableElementProjection: true,
+        summarizer: async () => ({ l0Title: 'facts', l0Tags: [], l1Summary: 'facts', l2Keypoints: [], shouldExtract: true }),
+        extractor: model.extract })
+      let original = ''
+      for (let i = 0; i < 6; i++) {
+        const turn = await memory.appendTurn({ user: `user ${i}`, assistant: `answer ${i}`,
+          userToolCalls: Array.from({ length: 10 }, (_, j) => ({ name: `user_${i}_${j}`, arguments: { text: 'a'.repeat(i === 0 && j === 0 ? 250_000 : 2_500) } })),
+          assistantToolCalls: Array.from({ length: 10 }, (_, j) => ({ name: `assistant_${i}_${j}`, result: 'b'.repeat(2_500) })) }, { deferDerivation: true })
+        if (turn.sealedBlock) original = JSON.stringify(turn.sealedBlock.l5Raw)
+      }
+      await memory.resumePendingWork()
+      const block = memory.listBlocks()[0]!
+      const raw = JSON.stringify(block.l5Raw)
+      expect(raw).toBe(original)
+      expect(block.l5Raw).toHaveLength(12)
+      expect(raw.length).toBeGreaterThan(480_000)
+      const job = memory.listExtractionJobs()[0]!
+      expect(job).toMatchObject({ status: 'pending', attempts: 0, nextRetryAt: null })
+      expect(Object.keys(job.checkpoint?.completedSlices ?? {}).length).toBeGreaterThan(0)
+      await memory.close()
+      memory = undefined
+      now.mockReturnValue(start + 300)
+      memory = await StrataGate.open({ database: join(dir, 'memory.db'), namespace: 'large-waves', blockTurnSize: 6,
+        disableElementProjection: true,
+        summarizer: async () => ({ l0Title: 'facts', l0Tags: [], l1Summary: 'facts', l2Keypoints: [], shouldExtract: true }),
+        extractor: model.extract })
+      expect(JSON.stringify(memory.listBlocks()[0]!.l5Raw)).toBe(raw)
+      for (let wave = 0; wave < 20 && memory.listBlocks()[0]!.processingStatus !== 'ready'; wave++) await memory.resumePendingWork()
+      expect(memory.listBlocks()[0]!.processingStatus).toBe('ready')
+      expect(JSON.stringify(memory.listBlocks()[0]!.l5Raw)).toBe(raw)
+      expect(memory.listExtractionJobs()[0]!.status).toBe('succeeded')
+      expect(memory.listExtractionJobs()[0]!.checkpoint).toBeUndefined()
+      expect(new Set(completed).size).toBe(completed.length)
+    } finally { now.mockRestore(); await memory?.close(); rmSync(dir, { recursive: true, force: true }) }
   })
 
   it('invalidates stale checkpoint when block derivation input hash changes', async () => {
