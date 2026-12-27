@@ -59,7 +59,7 @@ import type {
 } from './types.js';
 import { nowUtc8 } from './time.js';
 import { normalizeEventMetadata, normalizeEventTemporal, normalizeStandardEventType } from './events.js';
-import { emptyProfile, isProfileField, PROFILE_FIELDS, PROFILE_MAINTAINABLE_FIELDS, PROFILE_PROTECTED_SHORT_FIELDS, PROFILE_TOTAL_MAX_LENGTH, profileMaintenanceDue, validateProfile,
+import { emptyProfile, isProfileField, PROFILE_FIELDS, PROFILE_MAINTAINABLE_FIELDS, PROFILE_PROTECTED_SHORT_FIELDS, PROFILE_TOTAL_MAX_LENGTH, profileCapacityMaintenanceStatus, profileMaintenanceDue, validateProfile,
   type PersistentProfile, type ProfileChange, type ProfileChangeSource, type ProfileField } from './profile.js';
 import { searchTokens } from './search.js';
 
@@ -1982,6 +1982,14 @@ export class SqliteStorage implements StorageAdapter {
     if (!state) return true;
     const maintained = JSON.parse(state.inputJson) as PersistentProfile;
     return PROFILE_MAINTAINABLE_FIELDS.some((field) => maintained[field] !== profile[field]);
+  }
+
+  profileMaintenanceSignal(now = Date.now()) {
+    const profile = this.getPersistentProfile();
+    const capacity = profileCapacityMaintenanceStatus(profile, this.profileTotalMaxLength);
+    const failed = this.database.prepare('SELECT input_json, next_retry_at FROM persistent_profile_maintenance_failures WHERE id = 1').get() as { input_json: string; next_retry_at: string } | undefined;
+    const retryPending = failed?.input_json === JSON.stringify(profile) && now < Date.parse(failed.next_retry_at);
+    return { ...capacity, due: this.profileMaintenanceDue(now), retryPending };
   }
 
   private writeProfileField(field: ProfileField, oldValue: string, newValue: string, source: ProfileChangeSource, sourceMessageId: string | null, now = new Date().toISOString()): void {

@@ -206,8 +206,7 @@ describe('daily DSH integration', () => {
       expect(Boolean(ctx.tools.get('memory_daily'))).toBe(enabled)
       const names = ctx.tools.schemas(agent).map(tool => tool.name).sort()
       expect(names).toEqual([
-        'memory_topics', 'memory_search', 'memory_read', 'memory_event',
-        'memory_profile_update', 'feedback_prepare', 'stratagate_diagnostics', ...(enabled ? ['memory_daily'] : []),
+        'memory_search', 'memory_read', 'memory_write', 'feedback_prepare', 'stratagate_diagnostics', ...(enabled ? ['memory_daily'] : []),
       ].sort())
       expect(prompt.sections.some(section => section.name === 'stratagate:daily-notes')).toBe(enabled)
       if (!enabled) return

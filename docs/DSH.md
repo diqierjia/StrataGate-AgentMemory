@@ -112,9 +112,9 @@ Settle each explicit retrieval batch with `memory_evidence` before answering. `a
 
 ### Agent-recorded memory
 
-Choose by scope: `memory_profile_update` changes a global Persistent Profile field supplied to every future conversation without retrieval; `memory_event(action=create)` stores an Event surfaced when relevant, such as a project-specific preference or a past decision. For example, “Speak plainly from now on” belongs in `responsePreferences`; “Speak plainly this time” needs no durable storage. The word "remember" does not select a tool, and the same information should normally be stored in one place. An inferred Profile change still requires the consent specified by that tool.
+Choose by scope: `memory_write(action=profile)` changes a global Persistent Profile field supplied to every future conversation without retrieval; `memory_write(action=create)` stores an Event surfaced when relevant, such as a project-specific preference or a past decision. For example, “Speak plainly from now on” belongs in `responsePreferences`; “Speak plainly this time” needs no durable storage. The word "remember" does not select a tool, and the same information should normally be stored in one place. An inferred Profile change still requires the consent specified by that tool.
 
-`memory_event(action=create)` lets the agent record facts proactively: context-specific user preferences or
+`memory_write(action=create)` lets the agent record facts proactively: context-specific user preferences or
 corrections, decisions, and durable project facts when they need to be recalled in relevant situations.
 The optional `title` names the subject and main change in 1–200 characters. Put the complete fact in
 `content`. When you omit `title`, StrataGate uses the first sentence and adds an ellipsis if the
@@ -153,12 +153,10 @@ The plugin registers these tools:
 
 ```text
 memory_search          kind=events | experiences | raw
-memory_read            action=blocks | block | event
-memory_topics          [id]
+memory_read            action=topics | topic | event | blocks | block
 memory_evidence        action=assess | close
-memory_event           action=create | update | forget
+memory_write           action=create | update | forget | profile
 memory_daily           action=read | write
-memory_profile_update
 feedback_prepare
 stratagate_diagnostics
 ```
@@ -256,7 +254,7 @@ Open DSH Settings and select **StrataGate-AgentMemory**. The page provides:
 
 Events, graph facts, and source messages cannot be edited, deleted, or approved in the UI. Advanced Settings separates StrataGate installation-level controls from host configuration and current-workspace diagnostics. The installation-level controls change completed turns per Block, the global Block decay coefficient λ, and the agent-memory retrieval weight. They apply to every workspace in the current StrataGate installation, become defaults for future workspaces, and are persisted in the current memory database; they do not sync automatically across devices or installations. When the Block size changes, the UI explains its relationship to λ and suggests a value that preserves decay per conversation turn; the user decides whether to adopt it. Existing sealed Blocks are never repartitioned. The structured reasoning effort is a host setting in the current DSH profile and is saved by the host for subsequent memory-model calls. Schema, workspace identity, turn counts, and diagnostics describe the selected workspace.
 
-The primary Persistent Profile tab shows eleven fixed fields in compact groups, one field at a time. An existing `homeCity` value adds a separate editable legacy row. It refreshes about every five seconds while visible, preserves an open draft, and prevents a stale same-field save from overwriting a concurrent change. The same installation-wide Profile is used by `memory_profile_update`, across sessions and namespaces. The preferred answer language applies only to the final answer; the independent visible reasoning language applies only to reasoning/thinking text exposed by the host UI when supported, never to hidden internal reasoning. An empty visible reasoning language adds no extra requirement. Each saved field takes effect on the next model call; empty fields are omitted. The stored Profile has twelve fields with Unicode code-point limits of 100/100/100/100/200/100/100/1000/1000/1500/1000/1200 characters, with a 6000-character total budget and a 4800-character maintenance trigger. The SQLite database records each Settings, tool, and maintenance change with its previous value and source. Maintenance runs when 24 hours have passed since the first nonempty write or the last successful run, or when a capacity threshold is reached; it sees only the current Profile and may compress wording without adding facts or semantically rewriting the seven short fields. Event extraction and Graph projection never write Profile fields.
+The primary Persistent Profile tab shows eleven fixed fields in compact groups, one field at a time. An existing `homeCity` value adds a separate editable legacy row. It refreshes about every five seconds while visible, preserves an open draft, and prevents a stale same-field save from overwriting a concurrent change. The same installation-wide Profile is used by `memory_write(action=profile)`, across sessions and namespaces. The preferred answer language applies only to the final answer; the independent visible reasoning language applies only to reasoning/thinking text exposed by the host UI when supported, never to hidden internal reasoning. An empty visible reasoning language adds no extra requirement. Each saved field takes effect on the next model call; empty fields are omitted. The stored Profile has twelve fields with Unicode code-point limits of 100/100/100/100/200/100/100/1000/1000/1500/1000/1200 characters, with a 6000-character total budget and a 4800-character maintenance trigger. The SQLite database records each Settings, tool, and maintenance change with its previous value and source. Maintenance runs during Dreaming only when a capacity threshold is reached; it sees only the current Profile and may compress wording without adding facts or semantically rewriting the seven short fields. Event extraction and Graph projection never write Profile fields.
 
 The Common addresses group has a usual/default address (`defaultLocation`, 200 characters) and current city (`currentCity`, 100 characters). A travel or business-trip city can be temporary while its saved value remains injected across sessions until the user updates or clears it; it does not expire automatically. Local tasks use an explicit task location first, otherwise current city when set, then default location. Existing `homeCity` (100 characters) retains its original residence meaning and remains editable when nonempty; it is never copied into current city. Updates retain the Profile explicit-request or proposal-and-consent rule. Old databases read missing fields as empty, using the existing field storage, revisions, and audit trail without a new database migration.
 
@@ -303,7 +301,7 @@ Only explicit `finish=max-tokens` splits a failed batch in half, with at most fo
 
 `blockDecayLambda` controls decay by the distance between a Block's pointer anchor and the latest sealed Block in the same DSH session. It defaults to `0.3`. Smaller values decay more slowly; values above `0.4` are not recommended. Turns in the open tail do not increase Block age.
 
-`agentMemoryEnabled` (default `true`) controls agent-recorded memory (see above); disabling it removes the `create` action from `memory_event`. `agentMemoryRetrievalWeight` (default `1`, range `0`–`5`) sets the agent lane's share in merged retrieval. Recordings are stored in the same SQLite database as the rest of StrataGate data.
+`agentMemoryEnabled` (default `true`) controls agent-recorded memory (see above); disabling it removes the `create` action from `memory_write`. `agentMemoryRetrievalWeight` (default `1`, range `0`–`5`) sets the agent lane's share in merged retrieval. Recordings are stored in the same SQLite database as the rest of StrataGate data.
 
 If `provider` and `model` are omitted, memory processing uses the session's latest request route, then the DSH default model as fallback. They must be configured as a pair.
 

@@ -896,7 +896,6 @@ export class StrataGateRuntime {
     if (!this.dreamingRuns.size) {
     }
     await this.checkAutomaticDreaming().catch((error: unknown) => this.onIngestError(error))
-    void this.runProfileMaintenance().catch((error: unknown) => this.onIngestError(error))
     let namespaces: string[]
     try {
       if (this.config.database === ':memory:') {
@@ -934,11 +933,15 @@ export class StrataGateRuntime {
       metadata = new DshMetadataStore(this.config.database)
       const now = Date.now()
       const time = this.profileStorage.nextBackgroundWorkAt(false, metadata.topicBootstrapNotBefore(now))
-      // The 3s cap discovers other processes and independently checks Profile maintenance.
+      // The 3s cap discovers other processes.
       // Due-but-busy namespaces wait for their session worker or the next lightweight poll.
       return time !== null && time > now ? Math.min(BACKGROUND_WORKER_INTERVAL_MS, time - now) : BACKGROUND_WORKER_INTERVAL_MS
     } catch (error) { this.onIngestError(error); return BACKGROUND_WORKER_INTERVAL_MS }
     finally { metadata?.close() }
+  }
+
+  profileMaintenanceSignal(now = Date.now()) {
+    return this.profileStore().profileMaintenanceSignal(now)
   }
 
   async runProfileMaintenance(now = Date.now()): Promise<boolean> {
@@ -4972,6 +4975,9 @@ export class StrataGateRuntime {
           )
           return
         }
+        try {
+          if (this.profileStore().profileMaintenanceDue()) await this.runProfileMaintenance()
+        } catch (error) { this.onIngestError(error) }
         if (this.dreamingHost) {
           await this.dreamingHost.run(namespace, ready, controller.signal)
           return

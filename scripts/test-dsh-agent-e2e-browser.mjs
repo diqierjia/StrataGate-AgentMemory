@@ -181,7 +181,7 @@ const llmTelemetry = {
   adoptedBatch2Refs: [],
   allAdoptedEventIds: [],
   e2eBaselineEventId: existingE2eEvent?.id || null,
-  e2eBaselineAction: existingE2eEvent ? 'memory_event.update' : 'memory_event.create',
+  e2eBaselineAction: existingE2eEvent ? 'memory_write.update' : 'memory_write.create',
 }
 
 function parseToolMessages(messages) {

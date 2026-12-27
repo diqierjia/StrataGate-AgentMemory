@@ -62,8 +62,8 @@ describe('incremental memory updates', () => {
         expect(text).toContain(`question ${turn}`)
         return { text, messages }
       }
-      const setProfile = (value: string) => ctx.tools.get('memory_profile_update')!.execute(
-        { field: 'responsePreferences', value } as never, { agent, callId: 'set-profile' } as never)
+      const setProfile = (value: string) => ctx.tools.get('memory_write')!.execute(
+        { action: 'profile', user_authorized: true, field: 'responsePreferences', value } as never, { agent, callId: 'set-profile' } as never)
       await setProfile('中文简洁')
       const first = await send(1)
       expect(first.text).toContain('中文简洁')

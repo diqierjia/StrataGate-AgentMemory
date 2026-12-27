@@ -168,7 +168,7 @@ describe('native sealed surface', () => {
         expect(memory.listOpenTail(String(session.id))).toHaveLength(index ? 0 : 12)
         const agent = { session } as Agent
         const execute = (name: string, args: object) => ctx.tools.get(name)!.execute(args as never, { agent, callId: 'seed' } as never)
-        await execute('memory_profile_update', { field: 'preferredLanguage', value: '中文' })
+        await execute('memory_write', { action: 'profile', user_authorized: true, field: 'preferredLanguage', value: '中文' })
         if (index === 0) await execute('memory_daily', { action: 'write', date: '2026-10-28', title: '进度', content: '测试记录' })
         const assembly = await ctx.systemPrompt.assemble({ agent })
         expect(assembly.sections.some(section => section.name === 'tool:stratagate-memory')).toBe(true)

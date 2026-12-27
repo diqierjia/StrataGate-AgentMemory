@@ -325,19 +325,17 @@ describe('Issue #128 indexed background discovery', () => {
     } finally { await runtime.close() }
   })
 
-  it('runs due Profile maintenance even with an empty task index and no namespaces', async () => {
+  it('does not run Profile maintenance from the background worker even when capacity is due', async () => {
     const database = await databasePath()
     const maintainProfile = vi.fn(async (profile: PersistentProfile) => ({ ...profile, responsePreferences: '简洁。' }))
     const runtime = runtimeFor(database, { maintainProfile })
     try {
-      runtime.updatePersistentProfile('responsePreferences', '简洁。简洁。', 'user_explicit')
-      const db = new DatabaseSync(database)
-      db.prepare('UPDATE persistent_profile_maintenance_baseline SET started_at = ?').run(new Date(Date.now() - 25 * 60 * 60_000).toISOString())
-      db.close()
+      runtime.updatePersistentProfile('responsePreferences', 'x'.repeat(800), 'user_explicit')
+      expect(runtime.profileMaintenanceSignal()).toMatchObject({ due: true, totalLength: 800, overloadedFields: ['responsePreferences'], retryPending: false })
       const loads = vi.spyOn(SqliteStorage.prototype, 'load')
       await poll(runtime)
-      await vi.waitFor(() => expect(runtime.getPersistentProfile().responsePreferences).toBe('简洁。'))
-      expect(maintainProfile).toHaveBeenCalledTimes(1)
+      expect(runtime.getPersistentProfile().responsePreferences).toBe('x'.repeat(800))
+      expect(maintainProfile).not.toHaveBeenCalled()
       expect(loads).not.toHaveBeenCalled()
     } finally { await runtime.close() }
   })

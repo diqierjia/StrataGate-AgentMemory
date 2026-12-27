@@ -46,7 +46,7 @@ describe('literal memory in a real DSH agent loop', () => {
       const execute = (name: string, args: object) => ctx.tools.get(name)!.execute(args as never, { agent, callId: name } as never)
       const date = dailyDate(new Date(), 'Asia/Shanghai')
       await execute('memory_daily', { action: 'write', date, title: 'literal', content: original })
-      await execute('memory_profile_update', { field: 'standingInstructions', value: '{{foo}} {{host_var}}' })
+      await execute('memory_write', { action: 'profile', user_authorized: true, field: 'standingInstructions', value: '{{foo}} {{host_var}}' })
       const noSession = await ctx.systemPrompt.assemble({} as never)
       const profile = noSession.sections.find(item => item.name === 'stratagate:persistent-profile')!
       if (hostSupportsSectionInterpolateFalse()) {

@@ -495,6 +495,18 @@ describe('Dreaming V2 across real DSH sessions and tools', () => {
     expect(stopped.discoveryVersions).toBeUndefined()
     expect(stopped.readVersions).toBeUndefined()
   })
+  it.each([false, true])('maintains Profile during manual Dreaming only when capacity is due: %s', async (due) => {
+    const f = await fixture(1)
+    const runtime = runtimeFor(f.database, async () => ({}))
+    const models = (runtime as any).models
+    models.isReady = () => true
+    models.maintainProfile = vi.fn(async (profile: any) => ({ ...profile, responsePreferences: 'short' }))
+    runtime.updatePersistentProfile('responsePreferences', due ? 'x'.repeat(800) : 'short', 'settings')
+    await nativeHost(runtime, f.directory, async function* () { yield* nativeCall('dreaming_finish', {}) })
+    await runtime.adminDreamingControl(f.namespace, 'start')
+    await vi.waitFor(async () => expect((await runtime.adminDreamingStatus(f.namespace) as any).run?.status).toBe('completed'))
+    expect(models.maintainProfile).toHaveBeenCalledTimes(due ? 1 : 0)
+  })
   it('records only new or updated blocks and open messages after the previous discovery', async () => {
     const f = await fixture(0)
     const first = f.block
@@ -2258,6 +2270,10 @@ describe('Dreaming Agent orchestration and admin API', () => {
     const source = recent.listBlocks()[0]!
     for (let i = 0; i < 5; i++) await recent.addEvent({ title: `新事件 ${i}`, summary: `新增 ${i}`, sourceBlockId: source.id, sourceMessageIds: [source.l5Raw[0]!.id] })
     const runtime = runtimeFor(old.database, async () => ({}))
+    const models = (runtime as any).models
+    models.isReady = () => true
+    models.maintainProfile = vi.fn(async (profile: any) => ({ ...profile, responsePreferences: 'short' }))
+    runtime.updatePersistentProfile('responsePreferences', 'x'.repeat(800), 'settings')
     const entered = vi.fn()
     await nativeHost(runtime, old.directory, async function* (options) {
       entered()
@@ -2272,6 +2288,7 @@ describe('Dreaming Agent orchestration and admin API', () => {
     internal.lastMainActivity = now - DREAMING_IDLE_TIME
     await internal.checkAutomaticDreaming(now)
     await vi.waitFor(() => expect(entered).toHaveBeenCalled())
+    expect(models.maintainProfile).toHaveBeenCalledTimes(1)
     expect((await runtime.adminDreamingStatus('zzz-new') as any).run.status).toBe('running')
     expect((await runtime.adminDreamingStatus('aaa-old') as any).run).toBeNull()
     await runtime.adminUpdateDreamingSettings('zzz-new', { workspaceAutoEnabled: false })

@@ -32,33 +32,6 @@ function sessionOf(exec: ToolRunContext): Session {
 }
 
 export function registerMemoryTools(ctx: Context, runtime: StrataGateRuntime): void {
-  ctx.tools.register(defineTool({
-    name: 'memory_profile_update',
-    description: `This tool is provided by the StrataGate plugin. 更新用户常驻画像中的一个字段；画像内容会在每次会话自动注入上下文，无需检索。
-
-全部 12 个字段：
-- 回复与协作：responsePreferences（全局回复风格、语气、详略、表达习惯）、standingInstructions（每轮生效的常驻指令或约束）。
-- 称呼与背景：userPreferredName（用户称呼）、assistantPreferredName（助手称呼）、userBackground（个人/职业背景）、longTermGoals（长期目标）、persistentNotes（其他常驻信息）。
-- 语言与地点：
-  - preferredLanguage（最终回答语言）与 reasoningLanguage（可见思考语言，不影响隐藏推理）彼此独立。
-  - defaultLocation（未指定地点时的默认位置）、homeCity（稳定常驻城市）和 currentCity（当前所在城市，含出差/旅行的临时驻留，持久化直到修改或清空）彼此独立，不互相推断或覆盖；未指定地点的本地任务优先参考 currentCity，其次 defaultLocation。
-
-写入行为与边界：
-- 每次更新一个字段；value 会整体替换该字段的当前值（当前非空字段见已注入的 Persistent Profile），传空字符串可清空。
-- 只需按情境检索的事实、决定、经历请用 memory_event（含特定话题/项目的偏好）；仅本轮有效的要求无需写入。
-- 仅在用户明确要求修改，或你先说明字段与新值并获用户明确同意后才可调用。`,
-    parameters: {
-      field: { type: 'string', required: true, enum: ['userPreferredName', 'assistantPreferredName', 'preferredLanguage', 'reasoningLanguage', 'defaultLocation', 'homeCity', 'currentCity', 'responsePreferences', 'standingInstructions', 'userBackground', 'longTermGoals', 'persistentNotes'] as const },
-      value: { type: 'string', required: true, description: '该字段的完整新值；会整体替换原值，传空字符串可清空。' },
-    },
-    output: jsonOutput,
-    execute: async (args, exec) => {
-      if (Object.keys(args).some((key) => key !== 'field' && key !== 'value')) throw new TypeError('Unknown Profile update argument')
-      sessionOf(exec)
-      return runtime.updatePersistentProfileFromTool(args.field, args.value) as never
-    },
-  }))
-
   if (AGENT_FEEDBACK_ENABLED) ctx.tools.register(defineTool({
     name: 'feedback_prepare',
     description: 'This tool is provided by the StrataGate plugin. 整理 StrataGate 插件的故障、使用疑问和改进建议，生成本地邮件反馈草稿并自动附带运行摘要。用户直接要求可调用；主动建议须先获同意。依据当前会话事实填写，未知留空，去除凭据。省略字段保留原值，空字符串或空数组清空；新问题传 new_draft=true。成功后说明草稿在本地、邮件尚未发送，并将 feedbackUrl 显示为“打开反馈草稿”链接，供用户检查后手动发邮件。',
@@ -172,25 +145,6 @@ function checkFields(args: object, allowed: string[]): void {
 }
 
 function registerRetrievalTools(ctx: Context, runtime: StrataGateRuntime): () => void {
-  ctx.tools.register(defineTool({
-    name: 'memory_topics',
-    description: 'This tool is provided by the StrataGate plugin. List topics or read an overview by id. Markdown chapter topic_id searches only cited anchor events; search by keyword without topic_id for a wider scope. Navigation only, no evidence batch.',
-    parameters: {
-      id: { type: 'string' },
-      query: { type: 'string' },
-      category: { type: 'string', enum: ['preferences', 'decisions', 'work', 'relationships', 'other'] as const },
-      offset: { type: 'integer' },
-      limit: { type: 'integer' },
-      scope: { type: 'string', enum: ['all', 'current'] as const },
-      workspace: { type: 'string' },
-    },
-    output: jsonOutput,
-    execute: async ({ id, ...args }, exec) => {
-      if (id === undefined) return runtime.listTopics(sessionOf(exec), args) as never
-      checkFields(args, ['workspace'])
-      return runtime.expandTopic(sessionOf(exec), id, args.workspace) as never
-    },
-  }))
   const registerSearchTool = (searchScope: DefaultSearchScope) => ctx.tools.register(defineTool({
     name: 'memory_search',
     description: (searchScope === 'current'
@@ -241,13 +195,15 @@ function registerRetrievalTools(ctx: Context, runtime: StrataGateRuntime): () =>
   syncSearch()
   ctx.tools.register(defineTool({
     name: 'memory_read',
-    description: 'This tool is provided by the StrataGate plugin. blocks: list conversation Blocks (default session, oldest first). block: expand id to target. event: read Event id with excerpts and sourceHint.',
+    description: 'This tool is provided by the StrataGate plugin. topics and topic navigate overviews; Markdown chapter topic_id searches only cited anchor events. blocks: list conversation Blocks (default session, oldest first). block: expand id to target. event: read Event id with excerpts and sourceHint.',
     parameters: {
-      action: { type: 'string', enum: ['blocks', 'block', 'event'] as const, required: true },
+      action: { type: 'string', enum: ['topics', 'topic', 'event', 'blocks', 'block'] as const, required: true },
       workspace: { type: 'string' },
       id: { type: 'string' },
       target: { oneOf: [{ type: 'string' }, { type: 'integer' }], description: '"L0" title, "L1" summary, "L2" key points, "L3" condensed, "L4" near-verbatim, "L5" full messages and tool records, or "next".' },
-      scope: { type: 'string', enum: ['session', 'namespace', 'all'] as const },
+      scope: { type: 'string', enum: ['session', 'namespace', 'all', 'current'] as const },
+      query: { type: 'string' },
+      category: { type: 'string', enum: ['preferences', 'decisions', 'work', 'relationships', 'other'] as const },
       offset: { type: 'integer' },
       limit: { type: 'integer' },
       order: { type: 'string', enum: ['oldest', 'latest'] as const },
@@ -255,8 +211,19 @@ function registerRetrievalTools(ctx: Context, runtime: StrataGateRuntime): () =>
     output: jsonOutput,
     execute: async ({ action, workspace, ...args }, exec) => {
       const session = sessionOf(exec)
+      if (action === 'topics') {
+        checkFields(args, ['query', 'category', 'offset', 'limit', 'scope'])
+        if (args.scope === 'session' || args.scope === 'namespace') throw new Error('topics supports scope=all or current only.')
+        const { query, category, offset, limit, scope } = args
+        return runtime.listTopics(session, { ...(query !== undefined ? { query } : {}), ...(category !== undefined ? { category } : {}), ...(offset !== undefined ? { offset } : {}), ...(limit !== undefined ? { limit } : {}), ...(scope !== undefined ? { scope } : {}), ...(workspace !== undefined ? { workspace } : {}) }) as never
+      }
+      if (action === 'topic') {
+        checkFields(args, ['id'])
+        return runtime.expandTopic(session, requireField(args.id, 'id'), workspace) as never
+      }
       if (action === 'blocks') {
         checkFields(args, ['scope', 'offset', 'limit', 'order'])
+        if (args.scope === 'current') throw new Error('blocks supports scope=session, namespace or all only.')
         return runtime.blocks(session, args.scope, { ...args, ...(workspace !== undefined ? { workspace } : {}) }) as never
       }
       checkFields(args, action === 'block' ? ['id', 'target'] : ['id'])
@@ -329,10 +296,12 @@ function registerDailyTool(ctx: Context, runtime: StrataGateRuntime, scope: Dail
 
 function registerEventTool(ctx: Context, runtime: StrataGateRuntime, create: boolean) {
   return ctx.tools.register(defineTool({
-    name: 'memory_event',
-    description: `This tool is provided by the StrataGate plugin. ${create ? 'create: save one cohesive durable event in content. ' : ''}update: change title, summary or supersede Events. forget: exclude from recall. Update and forget require id. Both and all replacements require explicit consent and user_authorized=true. Original messages are preserved.`,
+    name: 'memory_write',
+    description: `This tool is provided by the StrataGate plugin. ${create ? 'create: save a durable Event in content, including topic/project preferences or facts retrieved on demand. ' : ''}update changes title or summary, or supersedes Events; forget excludes an Event from recall. update and forget require id. profile updates one persistent Profile field automatically injected each model turn; value replaces the whole field, empty clears it. Fields: responsePreferences, standingInstructions (collaboration); userPreferredName, assistantPreferredName, userBackground, longTermGoals, persistentNotes (names and background); preferredLanguage (final answer) and reasoningLanguage (visible thinking, not hidden reasoning) are independent; defaultLocation (default), homeCity (residence) and currentCity (current, including travel, retained until changed or cleared) are independent, never infer or overwrite one from another; for unspecified local tasks prefer currentCity then defaultLocation. update, forget, profile and create with supersedesEventIds require explicit user consent and user_authorized=true. Single-turn details need no storage. Original messages are preserved.`,
     parameters: {
-      action: { type: 'string', enum: create ? ['create', 'update', 'forget'] as const : ['update', 'forget'] as const, required: true },
+      action: { type: 'string', enum: create ? ['create', 'update', 'forget', 'profile'] as const : ['update', 'forget', 'profile'] as const, required: true },
+      field: { type: 'string', enum: ['userPreferredName', 'assistantPreferredName', 'preferredLanguage', 'reasoningLanguage', 'defaultLocation', 'homeCity', 'currentCity', 'responsePreferences', 'standingInstructions', 'userBackground', 'longTermGoals', 'persistentNotes'] as const },
+      value: { type: 'string' },
       id: { type: 'string' },
       workspace: { type: 'string' },
       title: { type: 'string' },
@@ -346,6 +315,11 @@ function registerEventTool(ctx: Context, runtime: StrataGateRuntime, create: boo
     output: jsonOutput,
     execute: async ({ action, user_authorized, ...args }, exec) => {
       const session = sessionOf(exec)
+      if (action === 'profile') {
+        checkFields(args, ['field', 'value'])
+        if (user_authorized !== true) throw new Error('Profile update requires explicit user authorization (user_authorized=true).')
+        return runtime.updatePersistentProfileFromTool(requireField(args.field, 'field'), requireField(args.value, 'value')) as never
+      }
       if (action === 'create') {
         checkFields(args, ['title', 'content', 'category', 'supersedesEventIds', 'reason'])
         const { content, category, ...options } = args

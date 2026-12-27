@@ -78,6 +78,27 @@ describe('memory_search through the real DSH output boundary', () => {
       expect(host.memory.exportSnapshot().usageReceipts).toMatchObject([{ audit: { source: 'inline-cite', turn: 1 } }])
     } finally { await host.close() }
   })
+  it('routes topic navigation without evidence and requires explicit Profile authorization', async () => {
+    const host = await harness('empty')
+    try {
+      expect(await host.call('memory_read', { action: 'topics', scope: 'current' })).toMatchObject({ isError: false })
+      expect(host.runtime.pendingBatchIds(host.session)).toEqual([])
+      for (const input of [
+        { action: 'topics', scope: 'session' }, { action: 'blocks', scope: 'current' },
+        { action: 'topic' }, { action: 'profile', field: 'homeCity', value: 'A' },
+        { action: 'profile', field: 'homeCity', value: 'A', user_authorized: false },
+        { action: 'profile', field: 'homeCity', value: 'A', user_authorized: true, content: 'unexpected' },
+      ]) {
+        const name = input.action === 'profile' ? 'memory_write' : 'memory_read'
+        expect(await host.call(name, input)).toMatchObject({ isError: true })
+      }
+      expect(host.runtime.getPersistentProfile().homeCity).toBe('')
+      expect(await host.call('memory_write', { action: 'profile', field: 'homeCity', value: 'A', user_authorized: true })).toMatchObject({ isError: false })
+      expect(host.runtime.getPersistentProfile().homeCity).toBe('A')
+      expect(await host.call('memory_write', { action: 'profile', field: 'homeCity', value: '', user_authorized: true })).toMatchObject({ isError: false })
+      expect(host.runtime.getPersistentProfile().homeCity).toBe('')
+    } finally { await host.close() }
+  })
   it('excludes current blocks before the automatic top 20 without narrowing explicit search', async () => {
     const host = await harness('ordinary')
     try {
@@ -167,9 +188,9 @@ describe('memory_search through the real DSH output boundary', () => {
     const host = await harness('ordinary')
     try {
       for (const [name, input] of [
-        ['memory_event', { action: 'forget', id: 'ordinary-sqlite', user_authorized: true, summary: 'wrong action' }],
-        ['memory_event', { action: 'update', user_authorized: true, content: 'missing id' }],
-        ['memory_event', { action: 'create', content: 'test', id: 'ordinary-sqlite' }],
+        ['memory_write', { action: 'forget', id: 'ordinary-sqlite', user_authorized: true, summary: 'wrong action' }],
+        ['memory_write', { action: 'update', user_authorized: true, content: 'missing id' }],
+        ['memory_write', { action: 'create', content: 'test', id: 'ordinary-sqlite' }],
         ['memory_read', { action: 'block' }],
         ['memory_search', { kind: 'raw', query: 'SQLite', topic_id: 'ignored' }],
         ['memory_daily', { action: 'read', title: 'unexpected', content: 'no write' }],
@@ -280,7 +301,7 @@ describe('memory_search through the real DSH output boundary', () => {
       if (expand.isError) throw new Error('DSH rejected agent expansion')
       expect((expand.value as unknown as Batch).results).toMatchObject({ id: agent.id, sourceMessageIds: agent.sourceMessageIds })
       for (const [name, args] of [
-        ['memory_search_graph', { query: 'SQLite' }], ['memory_search', { kind: 'raw', query: 'SQLite' }], ['memory_topics', {}],
+        ['memory_search_graph', { query: 'SQLite' }], ['memory_search', { kind: 'raw', query: 'SQLite' }], ['memory_read', { action: 'topics' }],
       ] as const) expect(await host.call(name, args)).toMatchObject({ isError: false })
     } finally { await host.close() }
   })

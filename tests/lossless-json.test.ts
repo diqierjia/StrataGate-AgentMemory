@@ -12,7 +12,7 @@ describe('tool JSON boundary', () => {
     const circular: any = { nested: { missing: undefined, zero: -0, nan: NaN, positive: Infinity, negative: -Infinity }, array: [undefined], date: new Date('2020-01-01T00:00:00Z') }
     circular.self = circular
     registerMemoryTools(ctx as never, { agentMemoryEnabled: true, dailyNotesEnabled: false, updatePersistentProfileFromTool: async () => circular } as never)
-    const value = await definitions.get('memory_profile_update').execute({ field: 'homeCity', value: 'x' }, { agent: { session: {} } })
+    const value = await definitions.get('memory_write').execute({ action: 'profile', user_authorized: true, field: 'homeCity', value: 'x' }, { agent: { session: {} } })
     expect(value).toEqual({ nested: { zero: '-0', nan: 'NaN', positive: 'Infinity', negative: '-Infinity' }, array: [null], date: '2020-01-01T00:00:00.000Z', self: '[Circular]' })
     expect(JSON.parse(JSON.stringify(value))).toEqual(value)
     expect(toLosslessJson(undefined)).toBeNull()
