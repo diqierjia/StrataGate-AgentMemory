@@ -78,7 +78,16 @@ export class EventDuplicateMaintenance {
   }
 
   private hasNewStoredEvents(namespace: string, state: RepairState): boolean {
-    if (state.poolEventCount === undefined || !this.database.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='events'").get()) return false
+    if (state.poolEventCount === undefined) return false
+    const tableExists = this.database.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?")
+    if (tableExists.get('memory_items')) {
+      const row = this.database.prepare("SELECT count(*) AS total FROM memory_items WHERE namespace=? AND kind='fact'").get(namespace) as { total: number }
+      if (row.total > state.poolEventCount) return true
+      if (!state.poolEventIds) return false
+      return !!this.database.prepare("SELECT 1 FROM memory_items WHERE namespace=? AND kind='fact' AND id NOT IN (SELECT value FROM json_each(?)) LIMIT 1")
+        .get(namespace, JSON.stringify(state.poolEventIds))
+    }
+    if (!tableExists.get('events') || !tableExists.get('agent_events')) return false
     const row = this.database.prepare(`SELECT (SELECT count(*) FROM events WHERE namespace=?)
       + (SELECT count(*) FROM agent_events WHERE namespace=?) AS total`).get(namespace, namespace) as { total: number }
     if (row.total > state.poolEventCount) return true

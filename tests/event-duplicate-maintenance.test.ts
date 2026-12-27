@@ -29,6 +29,23 @@ async function fixture(changes: Partial<EventCardInput> = {}, durable = false) {
 }
 
 describe('durable one-time Event duplicate repair', () => {
+  it('detects new unified facts even when the count is unchanged, ignoring experiences and other namespaces', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'stratagate-unified-review-'))
+    const database = join(directory, 'memory.db')
+    const db = new DatabaseSync(database)
+    db.exec(`CREATE TABLE memory_items (namespace TEXT, id TEXT, kind TEXT);
+      CREATE TABLE events (namespace TEXT, id TEXT); CREATE TABLE agent_events (namespace TEXT, id TEXT);
+      INSERT INTO memory_items VALUES ('one', 'replacement', 'fact'), ('one', 'experience', 'experience'), ('two', 'other', 'fact');`)
+    const journal = new EventDuplicateMaintenance(database)
+    const check = (journal as unknown as { hasNewStoredEvents(namespace: string, state: object): boolean }).hasNewStoredEvents.bind(journal)
+    try {
+      expect(check('one', { poolEventCount: 1, poolEventIds: ['replacement'] })).toBe(false)
+      expect(check('one', { poolEventCount: 1, poolEventIds: ['old'] })).toBe(true)
+      expect(check('one', { poolEventCount: 0, poolEventIds: [] })).toBe(true)
+      expect(check('two', { poolEventCount: 1, poolEventIds: ['other'] })).toBe(false)
+    } finally { journal.close(); db.close(); await rm(directory, { recursive: true, force: true }) }
+  })
+
   it('redirects experience references in a background merge and restores them on undo', async () => {
     const host = await fixture({}, true)
     try {

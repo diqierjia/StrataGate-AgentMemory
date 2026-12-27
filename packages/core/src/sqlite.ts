@@ -1,4 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
+import { MEMORY_ITEM_SCHEMA, migrateLegacyMemoryItems } from './memory-item-schema.js';
 import { isDeepStrictEqual } from 'node:util';
 import { copyBlockWithoutRaw, snapshotWriteSet, type RecordCollection } from './storage-write-set.js';
 import { resolve } from 'node:path';
@@ -435,8 +436,7 @@ CREATE TABLE IF NOT EXISTS events (
   forced_cap REAL,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
-  PRIMARY KEY (namespace, id),
-  FOREIGN KEY (namespace, source_block_id) REFERENCES blocks(namespace, id)
+  PRIMARY KEY (namespace, id)
 ) STRICT;
 
 CREATE TABLE IF NOT EXISTS event_sources (
@@ -444,9 +444,7 @@ CREATE TABLE IF NOT EXISTS event_sources (
   event_id TEXT NOT NULL,
   message_id TEXT NOT NULL,
   position INTEGER NOT NULL,
-  PRIMARY KEY (namespace, event_id, message_id),
-  FOREIGN KEY (namespace, event_id) REFERENCES events(namespace, id) ON DELETE CASCADE,
-  FOREIGN KEY (namespace, message_id) REFERENCES messages(namespace, id)
+  PRIMARY KEY (namespace, event_id, message_id)
 ) STRICT;
 
 -- Agent-recorded memories live in isolated tables that mirror the Event model.
@@ -479,8 +477,7 @@ CREATE TABLE IF NOT EXISTS agent_events (
   forced_cap REAL,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
-  PRIMARY KEY (namespace, id),
-  FOREIGN KEY (namespace, source_block_id) REFERENCES blocks(namespace, id)
+  PRIMARY KEY (namespace, id)
 ) STRICT;
 
 CREATE TABLE IF NOT EXISTS agent_event_sources (
@@ -488,9 +485,7 @@ CREATE TABLE IF NOT EXISTS agent_event_sources (
   event_id TEXT NOT NULL,
   message_id TEXT NOT NULL,
   position INTEGER NOT NULL,
-  PRIMARY KEY (namespace, event_id, message_id),
-  FOREIGN KEY (namespace, event_id) REFERENCES agent_events(namespace, id) ON DELETE CASCADE,
-  FOREIGN KEY (namespace, message_id) REFERENCES messages(namespace, id)
+  PRIMARY KEY (namespace, event_id, message_id)
 ) STRICT;
 
 -- Optional embedding vectors for semantic Event recall. A side table: it never
@@ -773,6 +768,12 @@ CREATE INDEX IF NOT EXISTS messages_thread_idx ON messages(namespace, thread_id,
 CREATE INDEX IF NOT EXISTS blocks_thread_idx ON blocks(namespace, thread_id, sequence);
 `;
 
+const MEMORY_ITEM_CLEANUP_TRIGGERS = `
+CREATE TRIGGER IF NOT EXISTS memory_items_legacy_map_delete AFTER DELETE ON memory_items
+BEGIN DELETE FROM memory_item_legacy_map WHERE namespace = old.namespace AND item_id = old.id; END;
+CREATE TRIGGER IF NOT EXISTS memory_items_space_delete AFTER DELETE ON memory_spaces
+BEGIN DELETE FROM memory_items WHERE namespace = old.namespace; DELETE FROM memory_item_legacy_map WHERE namespace = old.namespace; END;
+`;
 function parseJson<T>(value: string, label: string): T {
   try {
     return JSON.parse(value) as T;
@@ -978,7 +979,7 @@ export class SqliteStorage implements StorageAdapter {
   hasNamespaceMemory(namespace: string): boolean {
     this.assertOpen();
     const key = nonEmptyNamespace(namespace);
-    for (const table of ['events', 'agent_events', 'blocks']) {
+    for (const table of (this.hasTable('memory_items') ? ['memory_items', 'blocks'] : ['events', 'agent_events', 'blocks'])) {
       if (this.database.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table)
         && this.database.prepare(`SELECT 1 FROM ${table} WHERE namespace = ? LIMIT 1`).get(key)) return true;
     }
@@ -1233,7 +1234,7 @@ export class SqliteStorage implements StorageAdapter {
       FROM memory_spaces WHERE namespace = ?
     `).get(key) as SpaceRow | undefined;
     if (!space) return null;
-    if (space.schema_version !== STRATAGATE_STORAGE_SCHEMA_VERSION && !(this.readonly && [12, 13].includes(space.schema_version))) {
+    if (space.schema_version !== STRATAGATE_STORAGE_SCHEMA_VERSION && !(this.readonly && [12, 13, 14].includes(space.schema_version))) {
       throw new Error(`Unsupported stored StrataGate schema: ${space.schema_version}`);
     }
 
@@ -1334,37 +1335,22 @@ export class SqliteStorage implements StorageAdapter {
       ...(row.lease_until == null ? {} : { leaseUntil: row.lease_until }),
     }));
 
-    const sourceRows = this.database.prepare(`
-      SELECT event_id, message_id, position FROM event_sources
-      WHERE namespace = ? ORDER BY event_id, position
-    `).all(key) as unknown as EventSourceRow[];
-    const sourcesByEvent = new Map<string, string[]>();
-    for (const row of sourceRows) {
-      const ids = sourcesByEvent.get(row.event_id) ?? [];
-      ids.push(row.message_id);
-      sourcesByEvent.set(row.event_id, ids);
-    }
-
-    const eventRows = this.database.prepare(`
-      SELECT * FROM events WHERE namespace = ? ORDER BY position
-    `).all(key) as unknown as EventRow[];
-    const events: EventCard[] = mapEventRows(eventRows, sourcesByEvent, 'events');
-
-    const agentSourceRows = this.database.prepare(`
-      SELECT event_id, message_id, position FROM agent_event_sources
-      WHERE namespace = ? ORDER BY event_id, position
-    `).all(key) as unknown as EventSourceRow[];
-    const agentSourcesByEvent = new Map<string, string[]>();
-    for (const row of agentSourceRows) {
-      const ids = agentSourcesByEvent.get(row.event_id) ?? [];
-      ids.push(row.message_id);
-      agentSourcesByEvent.set(row.event_id, ids);
-    }
-
-    const agentEventRows = this.database.prepare(`
-      SELECT * FROM agent_events WHERE namespace = ? ORDER BY position
-    `).all(key) as unknown as EventRow[];
-    const agentEvents: EventCard[] = mapEventRows(agentEventRows, agentSourcesByEvent, 'agent_events');
+    const readEvents = (pool: 'events' | 'agent_events'): EventCard[] => {
+      const unified = this.hasTable('memory_items');
+      const rows = this.database.prepare(unified
+        ? 'SELECT * FROM memory_items WHERE namespace = ? AND legacy_pool = ? ORDER BY position'
+        : `SELECT * FROM ${pool} WHERE namespace = ? ORDER BY position`).all(...(unified ? [key, pool] : [key])) as unknown as EventRow[];
+      const sourceTable = pool === 'events' ? 'event_sources' : 'agent_event_sources';
+      const sources = this.database.prepare(unified
+        ? "SELECT s.item_id AS event_id, s.source_id AS message_id, s.position FROM memory_item_sources s JOIN memory_items i ON i.namespace = s.namespace AND i.id = s.item_id WHERE s.namespace = ? AND i.legacy_pool = ? AND s.source_kind = 'message' ORDER BY s.item_id, s.position, s.ordinal"
+        : `SELECT event_id, message_id, position FROM ${sourceTable} WHERE namespace = ? ORDER BY event_id, position`)
+        .all(...(unified ? [key, pool] : [key])) as unknown as EventSourceRow[];
+      const byId = new Map<string, string[]>();
+      for (const row of sources) { const ids = byId.get(row.event_id) ?? []; ids.push(row.message_id); byId.set(row.event_id, ids); }
+      return mapEventRows(rows, byId, pool);
+    };
+    const events = readEvents('events');
+    const agentEvents = readEvents('agent_events');
     this.loadMergedSources(key, [...events, ...agentEvents]);
     // Read-only schema-12 databases may predate this additive optional table.
     const hasEventMetadata = this.database.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'event_metadata'").get();
@@ -1557,8 +1543,7 @@ export class SqliteStorage implements StorageAdapter {
     const memoryTopicState = this.readMemoryTopicState(key);
 
     const hasExperiences = this.database.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='experiences'").get();
-    const experiences = hasExperiences ? (this.database.prepare('SELECT payload_json FROM experiences WHERE namespace = ? ORDER BY id').all(key) as Array<{payload_json: string}>)
-      .map(row => parseJson<import('./types.js').Experience>(row.payload_json, 'experiences.payload_json')) : [];
+    const experiences = this.hasTable('memory_items') ? (this.database.prepare("SELECT id, payload_json FROM memory_items WHERE namespace = ? AND legacy_pool = 'experiences' ORDER BY position, id").all(key) as Array<{id: string; payload_json: string}>).map(row => ({ ...parseJson<import('./types.js').Experience>(row.payload_json, 'memory_items.payload_json'), id: row.id })) : hasExperiences ? (this.database.prepare('SELECT payload_json FROM experiences WHERE namespace = ? ORDER BY id').all(key) as Array<{payload_json: string}>).map(row => parseJson<import('./types.js').Experience>(row.payload_json, 'experiences.payload_json')) : [];
     const snapshot: StrataGateSnapshot = {
       experiences,
       schemaVersion: space.schema_version as StrataGateSnapshot['schemaVersion'],
@@ -1662,14 +1647,14 @@ export class SqliteStorage implements StorageAdapter {
           if (Number(update.changes) !== 1) throw new Error(`Block ${block.id} is not ready or missing`);
         }
       } else if (mutation.kind === 'pin-event') {
-        const table = mutation.agent ? 'agent_events' : 'events';
-        if (Number(this.database.prepare(`UPDATE ${table} SET pinned = ?, updated_at = ? WHERE namespace = ? AND id = ?`)
-          .run(Number(mutation.pinned), mutation.updatedAt, key, mutation.id).changes) !== 1) throw new Error(`Unknown event ${mutation.id}`);
+        const pool = mutation.agent ? 'agent_events' : 'events';
+        if (Number(this.database.prepare(`UPDATE memory_items SET pinned = ?, updated_at = ? WHERE namespace = ? AND id = ? AND legacy_pool = ?`)
+          .run(Number(mutation.pinned), mutation.updatedAt, key, mutation.id, pool).changes) !== 1) throw new Error(`Unknown event ${mutation.id}`);
       } else if (mutation.kind === 'event-retrieved') {
         for (const [table, ids] of [['events', mutation.eventIds], ['agent_events', mutation.agentEventIds]] as const) {
           if (ids.length === 0) continue;
-          const update = this.database.prepare(`UPDATE ${table} SET last_retrieved_at = ? WHERE namespace = ? AND id = ?`);
-          for (const id of new Set(ids)) update.run(mutation.lastRetrievedAt, key, id);
+          const update = this.database.prepare(`UPDATE memory_items SET last_retrieved_at = ? WHERE namespace = ? AND id = ? AND legacy_pool = ?`);
+          for (const id of new Set(ids)) update.run(mutation.lastRetrievedAt, key, id, table);
         }
       } else if (mutation.kind === 'memory-use') {
         if (mutation.receipt) {
@@ -1681,8 +1666,8 @@ export class SqliteStorage implements StorageAdapter {
           }
         }
         for (const [table, ids] of [['events', mutation.eventIds], ['agent_events', mutation.agentEventIds], ['elements', mutation.elementIds]] as const) {
-          const update = this.database.prepare(`UPDATE ${table} SET mention_count = mention_count + 1, last_adopted_turn = ?, updated_at = ?
-            WHERE namespace = ? AND id = ?${table === 'elements' ? '' : " AND status NOT IN ('forgotten', 'archived')"}`);
+          const update = this.database.prepare(`UPDATE ${table === 'elements' ? 'elements' : 'memory_items'} SET mention_count = mention_count + 1, last_adopted_turn = ?, updated_at = ?
+            WHERE namespace = ? AND id = ?${table === 'elements' ? '' : ` AND legacy_pool = '${table}' AND status NOT IN ('forgotten', 'archived')`}`);
           for (const id of new Set(ids)) update.run(space.current_turn, mutation.updatedAt, key, id);
         }
         if (mutation.receipt) this.database.prepare('INSERT INTO usage_receipts(namespace, receipt_id, event_ids_json, element_ids_json, audit_json, created_at) VALUES (?, ?, ?, ?, ?, ?)')
@@ -1702,15 +1687,9 @@ export class SqliteStorage implements StorageAdapter {
           this.assertSingleDerivationLease(key, 'extraction_jobs', 'extraction', { blockId: guard.id, status: 'failed', attempts: guard.attempts, updatedAt: '', leaseUntil: guard.leaseUntil }, expectedRevision, guard);
         }
         if (mutation.events.length) {
-          const start = (this.database.prepare('SELECT COALESCE(MAX(position), -1) + 1 AS position FROM events WHERE namespace = ?').get(key) as { position: number }).position;
-          const insert = this.database.prepare(`INSERT INTO events (namespace, id, position, title, summary, narrative, tags_json, quotes_json, quotes_origin, source_block_id,
-            formed_turn, temporal_json, scope, criticality, confidence, status, superseded_by, mention_count, last_adopted_turn, last_retrieved_at, pinned, floor_weight, forced_cap, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+          const start = (this.database.prepare("SELECT COALESCE(MAX(position), -1) + 1 AS position FROM memory_items WHERE namespace = ? AND legacy_pool = 'events'").get(key) as { position: number }).position;
           for (const [index, event] of mutation.events.entries()) {
-            insert.run(key, event.id, start + index, event.title, event.summary, event.summary, JSON.stringify(event.tags), JSON.stringify(event.quotes), event.quotesOrigin ?? null,
-              event.sourceBlockId!, event.formedTurn ?? null, JSON.stringify(event.temporal), event.scope, event.criticality, 1, event.status, event.supersededBy,
-              event.weight.mentionCount, event.weight.lastAdoptedTurn, event.weight.lastRetrievedAt, Number(event.weight.pinned), event.weight.floorWeight, event.weight.forcedCap, event.createdAt, event.updatedAt);
-            for (const [position, id] of event.sourceMessageIds.entries()) this.database.prepare('INSERT INTO event_sources (namespace, event_id, message_id, position) VALUES (?, ?, ?, ?)').run(key, event.id, id, position);
+            this.writeMemoryEvent(key, 'events', event, start + index);
             if (event.mergedFromEventIds?.length) this.database.prepare('INSERT INTO event_merge_sources (namespace, event_id, source_ids_json) VALUES (?, ?, ?)').run(key, event.id, JSON.stringify(event.mergedFromEventIds));
             if (event.sourceBlockIds?.length) this.database.prepare('INSERT INTO event_source_blocks (namespace, event_id, block_ids_json) VALUES (?, ?, ?)').run(key, event.id, JSON.stringify(event.sourceBlockIds));
             const metadata = normalizeEventMetadata(event);
@@ -1836,7 +1815,7 @@ export class SqliteStorage implements StorageAdapter {
     const graph = policy.graphEnabled ? this.database.prepare('SELECT jobs_json FROM graph_state WHERE namespace = ?').get(key) as { jobs_json: string } | undefined : undefined;
     const graphProjectionJobs = graph ? parseJson<GraphProjectionJob[]>(graph.jobs_json, 'graph_state.jobs_json') : [];
     const ids = [...new Set([...(policy.graphEnabled ? policy.graphBackfillEventIds ?? [] : []), ...graphProjectionJobs.flatMap(job => job.sourceEventIds)])];
-    const events = (table: string) => ids.length ? this.database.prepare(`SELECT id, status FROM ${table} WHERE namespace = ? AND id IN (SELECT value FROM json_each(?))`).all(key, JSON.stringify(ids)) as unknown as EventCard[] : [];
+    const events = (table: string) => ids.length ? this.database.prepare(`SELECT id, status FROM memory_items WHERE namespace = ? AND legacy_pool = '${table}' AND id IN (SELECT value FROM json_each(?))`).all(key, JSON.stringify(ids)) as unknown as EventCard[] : [];
     return backgroundWorkTimes({ ...policy, blocks, summaryJobs: jobs('block_summary_jobs'), extractionJobs: jobs('extraction_jobs') as ExtractionJob[], graphProjectionJobs, events: events('events'), agentEvents: events('agent_events'), sealableTail, precomputedTopicWakeTimes: { incremental: null, bootstrap: null } }).core;
   }
 
@@ -2047,6 +2026,29 @@ export class SqliteStorage implements StorageAdapter {
     }
   }
 
+  private reconcileMemoryItems(namespace: string, pool: 'events' | 'agent_events' | 'experiences', ids: string[], removed?: string[]): void {
+    const filter = removed === undefined ? 'id NOT IN (SELECT value FROM json_each(?))' : 'id IN (SELECT value FROM json_each(?))';
+    const values = JSON.stringify(removed ?? ids);
+    this.database.prepare(`DELETE FROM memory_item_legacy_map WHERE namespace = ? AND item_id IN (SELECT id FROM memory_items WHERE namespace = ? AND legacy_pool = ? AND ${filter})`).run(namespace, namespace, pool, values);
+    this.database.prepare(`DELETE FROM memory_items WHERE namespace = ? AND legacy_pool = ? AND ${filter}`).run(namespace, pool, values);
+  }
+
+  private writeMemoryEvent(namespace: string, pool: 'events' | 'agent_events', event: EventCard, position: number): void {
+    const existing = this.database.prepare('SELECT legacy_pool FROM memory_items WHERE namespace = ? AND id = ?').get(namespace, event.id) as { legacy_pool: string } | undefined;
+    if (existing && existing.legacy_pool !== pool) throw new Error(`Memory item ID already belongs to ${existing.legacy_pool}: ${event.id}`);
+    this.database.prepare(`INSERT INTO memory_items (namespace,id,kind,origin,legacy_pool,position,title,summary,narrative,tags_json,quotes_json,quotes_origin,source_block_id,formed_turn,temporal_json,scope,criticality,confidence,status,superseded_by,mention_count,last_adopted_turn,last_retrieved_at,pinned,floor_weight,forced_cap,created_at,updated_at)
+      VALUES (?,?,'fact',?,?, ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+      ON CONFLICT(namespace,id) DO UPDATE SET position=excluded.position,title=excluded.title,summary=excluded.summary,tags_json=excluded.tags_json,quotes_json=excluded.quotes_json,quotes_origin=excluded.quotes_origin,source_block_id=excluded.source_block_id,formed_turn=CASE
+        WHEN memory_items.formed_turn IS NULL AND excluded.source_block_id IS memory_items.source_block_id
+          AND EXISTS (SELECT 1 FROM memory_item_legacy_map m WHERE m.namespace=memory_items.namespace AND m.item_id=memory_items.id)
+          AND excluded.formed_turn = (SELECT end_turn FROM blocks b WHERE b.namespace=memory_items.namespace AND b.id=memory_items.source_block_id)
+        THEN NULL ELSE excluded.formed_turn END,temporal_json=excluded.temporal_json,scope=excluded.scope,criticality=excluded.criticality,status=excluded.status,superseded_by=excluded.superseded_by,mention_count=excluded.mention_count,last_adopted_turn=excluded.last_adopted_turn,last_retrieved_at=excluded.last_retrieved_at,pinned=excluded.pinned,floor_weight=excluded.floor_weight,forced_cap=excluded.forced_cap,updated_at=excluded.updated_at`)
+      .run(namespace,event.id,pool === 'agent_events' ? 'agent' : null,pool,position,event.title,event.summary,event.summary,JSON.stringify(event.tags),JSON.stringify(event.quotes),event.quotesOrigin ?? null,event.sourceBlockId ?? null,event.formedTurn ?? null,JSON.stringify(event.temporal),event.scope,event.criticality,1,event.status,event.supersededBy,event.weight.mentionCount,event.weight.lastAdoptedTurn,event.weight.lastRetrievedAt,Number(event.weight.pinned),event.weight.floorWeight,event.weight.forcedCap,event.createdAt,event.updatedAt);
+    this.database.prepare("DELETE FROM memory_item_sources WHERE namespace = ? AND item_id = ? AND source_kind = 'message'").run(namespace,event.id);
+    const insert = this.database.prepare("INSERT INTO memory_item_sources(namespace,item_id,source_kind,source_id,position,ordinal) VALUES (?,?,'message',?,?,?)");
+    event.sourceMessageIds.forEach((id, position) => insert.run(namespace,event.id,id,position,position));
+  }
+
   private persistSnapshot(
     namespace: string,
     snapshot: StrataGateSnapshot,
@@ -2238,138 +2240,11 @@ export class SqliteStorage implements StorageAdapter {
       upsert: snapshot.blocks.flatMap(({ l5Raw }) => l5Raw),
       deleteIds: [],
     });
-    const insertEvent = this.database.prepare(`
-      INSERT INTO events (
-        namespace, id, position, title, summary, narrative, tags_json, quotes_json, quotes_origin, source_block_id,
-        formed_turn, temporal_json, scope, criticality, confidence, status, superseded_by,
-        mention_count, last_adopted_turn, last_retrieved_at, pinned, floor_weight, forced_cap,
-        created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT (namespace, id) DO UPDATE SET
-        position = excluded.position,
-        title = excluded.title,
-        summary = excluded.summary,
-        narrative = excluded.narrative,
-        tags_json = excluded.tags_json,
-        quotes_json = excluded.quotes_json,
-        quotes_origin = excluded.quotes_origin,
-        source_block_id = excluded.source_block_id,
-        formed_turn = excluded.formed_turn,
-        temporal_json = excluded.temporal_json,
-        scope = excluded.scope,
-        criticality = excluded.criticality,
-        confidence = excluded.confidence,
-        status = excluded.status,
-        superseded_by = excluded.superseded_by,
-        mention_count = excluded.mention_count,
-        last_adopted_turn = excluded.last_adopted_turn,
-        last_retrieved_at = excluded.last_retrieved_at,
-        pinned = excluded.pinned,
-        floor_weight = excluded.floor_weight,
-        forced_cap = excluded.forced_cap,
-        created_at = excluded.created_at,
-        updated_at = excluded.updated_at
-    `);
-    // Upsert alone leaves merged-in message IDs behind after an undo. Remove only
-    // stale links, without rewriting every unchanged provenance row on each turn.
-    const deleteStaleEventSources = this.database.prepare(`DELETE FROM event_sources
-      WHERE namespace = ? AND event_id = ? AND message_id NOT IN (SELECT value FROM json_each(?))`);
-    const insertEventSource = this.database.prepare(`
-      INSERT INTO event_sources (namespace, event_id, message_id, position) VALUES (?, ?, ?, ?)
-      ON CONFLICT (namespace, event_id, message_id) DO UPDATE SET position = excluded.position
-    `);
-    for (const [eventPosition, event] of snapshot.events.entries()) {
-      if (!includes('events', event.id)) continue;
-      // Passive events always carry a provenance block (enforced by
-      // addEventInMemory); only agent events may omit sourceBlockId.
-      // Legacy NOT NULL columns stay as storage placeholders. Event readers
-      // discard them; no live Event behavior uses their values.
-      insertEvent.run(
-        namespace,
-        event.id,
-        eventPosition,
-        event.title,
-        event.summary,
-        event.summary,
-        JSON.stringify(event.tags),
-        JSON.stringify(event.quotes),
-        event.quotesOrigin ?? null,
-        event.sourceBlockId as string,
-        event.formedTurn ?? null,
-        JSON.stringify(event.temporal),
-        event.scope,
-        event.criticality,
-        1,
-        event.status,
-        event.supersededBy,
-        event.weight.mentionCount,
-        event.weight.lastAdoptedTurn,
-        event.weight.lastRetrievedAt,
-        Number(event.weight.pinned),
-        event.weight.floorWeight,
-        event.weight.forcedCap,
-        event.createdAt,
-        event.updatedAt,
-      );
-      deleteStaleEventSources.run(namespace, event.id, JSON.stringify(event.sourceMessageIds));
-      for (const [position, messageId] of event.sourceMessageIds.entries()) {
-        insertEventSource.run(namespace, event.id, messageId, position);
-      }
-    }
-
-    // Agent-recorded events use delete-then-reinsert so removals are reflected
-    // immediately; the pool is low-volume and FK-ordering is already satisfied
-    // because this runs after the messages upsert.
-    if (!changes) {
-      this.database.prepare('DELETE FROM agent_event_sources WHERE namespace = ?').run(namespace);
-      this.database.prepare('DELETE FROM agent_events WHERE namespace = ?').run(namespace);
-    } else for (const id of new Set([...changes.changed.get('agentEvents')!, ...changes.removed.get('agentEvents')!])) {
-      this.database.prepare('DELETE FROM agent_events WHERE namespace = ? AND id = ?').run(namespace, id);
-    }
-    const insertAgentEvent = this.database.prepare(`
-      INSERT INTO agent_events (
-        namespace, id, position, title, summary, narrative, tags_json, quotes_json, quotes_origin, source_block_id,
-        formed_turn, temporal_json, scope, criticality, confidence, status, superseded_by,
-        mention_count, last_adopted_turn, last_retrieved_at, pinned, floor_weight, forced_cap,
-        created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `);
-    const insertAgentEventSource = this.database.prepare(`
-      INSERT INTO agent_event_sources (namespace, event_id, message_id, position) VALUES (?, ?, ?, ?)
-    `);
-    for (const [eventPosition, event] of snapshot.agentEvents.entries()) {
-      if (!includes('agentEvents', event.id)) continue;
-      // Keep the same legacy-column placeholders in the agent Event table.
-      insertAgentEvent.run(
-        namespace,
-        event.id,
-        eventPosition,
-        event.title,
-        event.summary,
-        event.summary,
-        JSON.stringify(event.tags),
-        JSON.stringify(event.quotes),
-        event.quotesOrigin ?? null,
-        event.sourceBlockId ?? null,
-        event.formedTurn ?? null,
-        JSON.stringify(event.temporal),
-        event.scope,
-        event.criticality,
-        1,
-        event.status,
-        event.supersededBy,
-        event.weight.mentionCount,
-        event.weight.lastAdoptedTurn,
-        event.weight.lastRetrievedAt,
-        Number(event.weight.pinned),
-        event.weight.floorWeight,
-        event.weight.forcedCap,
-        event.createdAt,
-        event.updatedAt,
-      );
-      for (const [position, messageId] of event.sourceMessageIds.entries()) {
-        insertAgentEventSource.run(namespace, event.id, messageId, position);
-      }
+    for (const [pool, collection, records] of [
+      ['events', 'events', snapshot.events], ['agent_events', 'agentEvents', snapshot.agentEvents],
+    ] as const) {
+      this.reconcileMemoryItems(namespace, pool, records.map(item => item.id), changes ? [...changes.removed.get(collection)!] : undefined);
+      for (const [position, event] of records.entries()) if (includes(collection, event.id)) this.writeMemoryEvent(namespace, pool, event, position);
     }
 
     const changedEvent = (id: string): boolean => includes('events', id) || includes('agentEvents', id);
@@ -2629,12 +2504,18 @@ export class SqliteStorage implements StorageAdapter {
       insertIngestionReceipt.run(namespace, receipt.id, receipt.createdAt);
     }
 
-    if (!changes) this.database.prepare('DELETE FROM experiences WHERE namespace = ?').run(namespace);
-    else for (const id of new Set([...changes.changed.get('experiences')!, ...changes.removed.get('experiences')!])) {
-      this.database.prepare('DELETE FROM experiences WHERE namespace = ? AND id = ?').run(namespace, id);
-    }
-    for (const experience of snapshot.experiences ?? []) if (includes('experiences', experience.id)) {
-      this.database.prepare('INSERT INTO experiences (namespace,id,payload_json) VALUES (?,?,?)').run(namespace, experience.id, JSON.stringify(experience));
+    const experiences = snapshot.experiences ?? [];
+    this.reconcileMemoryItems(namespace, 'experiences', experiences.map(item => item.id), changes ? [...changes.removed.get('experiences')!] : undefined);
+    for (const [position, experience] of experiences.entries()) if (includes('experiences', experience.id)) {
+      const existing = this.database.prepare('SELECT legacy_pool FROM memory_items WHERE namespace = ? AND id = ?').get(namespace, experience.id) as { legacy_pool: string } | undefined;
+      if (existing && existing.legacy_pool !== 'experiences') throw new Error(`Memory item ID already belongs to ${existing.legacy_pool}: ${experience.id}`);
+      this.database.prepare(`INSERT INTO memory_items(namespace,id,kind,origin,legacy_pool,position,title,content,scope,status,created_at,updated_at,payload_json)
+        VALUES (?,?,'experience','agent','experiences',?,?,?,?,?,?,?,?) ON CONFLICT(namespace,id) DO UPDATE SET
+        position=excluded.position,title=excluded.title,content=excluded.content,scope=excluded.scope,status=excluded.status,updated_at=excluded.updated_at,payload_json=excluded.payload_json`)
+        .run(namespace, experience.id, position, experience.title, experience.content, experience.scope, experience.status, experience.createdAt, experience.updatedAt, JSON.stringify(experience));
+      this.database.prepare('DELETE FROM memory_item_sources WHERE namespace = ? AND item_id = ?').run(namespace, experience.id);
+      for (const [kind, ids] of [['message', experience.sourceMessageIds ?? []], ['event', experience.sourceEventIds ?? []]] as const)
+        ids.forEach((id, ordinal) => this.database.prepare('INSERT INTO memory_item_sources(namespace,item_id,source_kind,source_id,position,ordinal) VALUES (?,?,?,?,?,?)').run(namespace, experience.id, kind, id, ordinal, ordinal));
     }
     if (!changes) this.database.prepare('DELETE FROM external_memory_import_jobs WHERE namespace = ?').run(namespace);
     else for (const id of new Set([...changes.changed.get('externalMemoryImportJobs')!, ...changes.removed.get('externalMemoryImportJobs')!])) {
@@ -2673,7 +2554,7 @@ export class SqliteStorage implements StorageAdapter {
       const tables = [
         ['elements', 'elements', 'id'], ['elementProjectionJobs', 'element_projection_jobs', 'id'],
         ['summaryJobs', 'block_summary_jobs', 'block_id'], ['extractionJobs', 'extraction_jobs', 'block_id'],
-        ['events', 'events', 'id'], ['usageReceipts', 'usage_receipts', 'receipt_id'],
+        ['usageReceipts', 'usage_receipts', 'receipt_id'],
         ['ingestionReceipts', 'ingestion_receipts', 'receipt_id'], ['blocks', 'blocks', 'id'],
       ] as const;
       for (const [collection, table, column] of tables) {
@@ -2700,7 +2581,10 @@ export class SqliteStorage implements StorageAdapter {
     // deletion, rolling back rows, revision and FTS together.
     if (changes || rawMessageIndexDelta) {
       const deleteMessage = this.database.prepare('DELETE FROM messages WHERE namespace = ? AND id = ?');
-      for (const messageId of changes?.deletedMessages ?? rawMessageIndexDelta!.deleteIds) deleteMessage.run(namespace, messageId);
+      for (const messageId of changes?.deletedMessages ?? rawMessageIndexDelta!.deleteIds) {
+        if (this.database.prepare("SELECT 1 FROM memory_item_sources s JOIN memory_items i ON i.namespace = s.namespace AND i.id = s.item_id WHERE s.namespace = ? AND s.source_kind = 'message' AND s.source_id = ? AND i.kind = 'fact' LIMIT 1").get(namespace, messageId)) throw new Error('FOREIGN KEY constraint failed');
+        deleteMessage.run(namespace, messageId);
+      }
     }
     const tails = new Map<string | undefined, number>();
     for (const message of snapshot.openTail) if (message.role === 'user') tails.set(message.threadId, (tails.get(message.threadId) ?? 0) + 1);
@@ -3093,9 +2977,10 @@ export class SqliteStorage implements StorageAdapter {
         this.database.prepare('INSERT OR REPLACE INTO background_work_index_meta(singleton, format_version) VALUES (1, ?)')
           .run(BACKGROUND_WORK_INDEX_VERSION);
       }
+      for (const table of ['events', 'agent_events', 'event_sources', 'agent_event_sources']) for (const operation of ['INSERT', 'UPDATE', 'UPDATE_v2', 'DELETE']) this.database.exec(`DROP TRIGGER IF EXISTS background_dirty_${table}_${operation}`);
       for (const table of ['memory_spaces', 'blocks', 'block_summary_jobs', 'extraction_jobs', 'graph_state',
         'memory_topic_state', 'memory_topics', 'memory_topic_jobs', 'memory_topic_versions',
-        'events', 'agent_events', 'event_sources', 'agent_event_sources', 'event_metadata', 'event_merge_sources']) {
+        'memory_items', 'memory_item_sources', 'event_metadata', 'event_merge_sources']) {
         for (const operation of ['INSERT', 'UPDATE', 'DELETE']) {
           if (table === 'memory_spaces' && operation === 'DELETE') continue;
           const row = operation === 'DELETE' ? 'old' : 'new';
@@ -3205,19 +3090,18 @@ export class SqliteStorage implements StorageAdapter {
   }
 
   private async loadSchedulingEvents(namespace: string, table: 'events' | 'agent_events'): Promise<EventCard[]> {
-    const sourceTable = table === 'events' ? 'event_sources' : 'agent_event_sources';
     const events: EventCard[] = [];
     let cursor: string | null = null;
     while (!this.closed) {
-      const rows = this.database.prepare(`SELECT * FROM ${table} WHERE namespace = ? ${cursor === null ? '' : 'AND id > ?'}
+      const rows = this.database.prepare(`SELECT * FROM memory_items WHERE namespace = ? AND legacy_pool = '${table}' ${cursor === null ? '' : 'AND id > ?'}
         AND status IN ('active', 'superseded') ORDER BY id LIMIT 128`)
         .all(...(cursor === null ? [namespace] : [namespace, cursor])) as unknown as EventRow[];
       if (!rows.length) break;
       const placeholders = rows.map(() => '?').join(',');
       const ids = rows.map((row) => row.id);
       const sources = new Map<string, string[]>();
-      for (const row of this.database.prepare(`SELECT event_id, message_id FROM ${sourceTable}
-        WHERE namespace = ? AND event_id IN (${placeholders}) ORDER BY event_id, position`)
+      for (const row of this.database.prepare(`SELECT item_id AS event_id, source_id AS message_id FROM memory_item_sources
+        WHERE namespace = ? AND source_kind = 'message' AND item_id IN (${placeholders}) ORDER BY item_id, position, ordinal`)
         .all(namespace, ...ids) as unknown as EventSourceRow[]) {
         const values = sources.get(row.event_id) ?? [];
         values.push(row.message_id); sources.set(row.event_id, values);
@@ -3301,6 +3185,7 @@ export class SqliteStorage implements StorageAdapter {
       this.immediateTransaction(() => {
         this.dropLegacyOrphanVectorTriggers();
         this.database.exec(SCHEMA);
+        this.database.exec(MEMORY_ITEM_SCHEMA);
         this.database.exec(THREAD_INDEXES);
         this.enableRawSearchFts();
         this.database.exec(`PRAGMA user_version = ${STRATAGATE_STORAGE_SCHEMA_VERSION}`);
@@ -3309,6 +3194,7 @@ export class SqliteStorage implements StorageAdapter {
       this.immediateTransaction(() => {
         this.dropLegacyOrphanVectorTriggers();
         this.database.exec(SCHEMA);
+        this.database.exec(MEMORY_ITEM_SCHEMA);
         if (!this.hasColumn('event_metadata', 'quotes_origin')) {
           this.database.exec('ALTER TABLE event_metadata ADD COLUMN quotes_origin TEXT');
         }
@@ -3370,7 +3256,7 @@ export class SqliteStorage implements StorageAdapter {
         if (!this.hasColumn('agent_events', 'quotes_origin')) {
           this.database.exec('ALTER TABLE agent_events ADD COLUMN quotes_origin TEXT');
         }
-        this.database.exec(`
+        if (version < 14) this.database.exec(`
           UPDATE events
           SET formed_turn = (
             SELECT blocks.end_turn FROM blocks
@@ -3423,6 +3309,8 @@ export class SqliteStorage implements StorageAdapter {
               WHERE space.namespace = target.namespace AND space.schema_version < 14
             )
         `);
+        migrateLegacyMemoryItems(this.database);
+        this.rebuildLegacyMemorySnapshotTables();
         this.database.prepare('UPDATE memory_spaces SET schema_version = ? WHERE schema_version < ?')
           .run(STRATAGATE_STORAGE_SCHEMA_VERSION, STRATAGATE_STORAGE_SCHEMA_VERSION);
         this.database.exec(`PRAGMA user_version = ${STRATAGATE_STORAGE_SCHEMA_VERSION}`);
@@ -3431,6 +3319,7 @@ export class SqliteStorage implements StorageAdapter {
       this.immediateTransaction(() => {
         this.dropLegacyOrphanVectorTriggers();
         this.database.exec(SCHEMA);
+        this.database.exec(MEMORY_ITEM_SCHEMA);
         if (!this.hasColumn('event_metadata', 'quotes_origin')) {
           this.database.exec('ALTER TABLE event_metadata ADD COLUMN quotes_origin TEXT');
         }
@@ -3466,6 +3355,7 @@ CREATE INDEX IF NOT EXISTS agent_event_sources_namespace_event_position_idx ON a
 CREATE INDEX IF NOT EXISTS agent_event_sources_namespace_message_idx ON agent_event_sources(namespace, message_id);
 CREATE INDEX IF NOT EXISTS memory_topics_namespace_position_idx ON memory_topics(namespace, position);
 CREATE INDEX IF NOT EXISTS memory_topic_jobs_namespace_position_idx ON memory_topic_jobs(namespace, position);`);
+      this.database.exec(MEMORY_ITEM_CLEANUP_TRIGGERS);
       if (this.database.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'event_vectors_orphan_dirty'").get()) {
         const dirty = this.database.prepare('SELECT namespace FROM event_vectors_orphan_dirty').all() as Array<{ namespace: string }>;
         for (const { namespace } of dirty) this.cleanupOrphanEventVectors(namespace);
@@ -3538,6 +3428,18 @@ CREATE INDEX IF NOT EXISTS memory_topic_jobs_namespace_position_idx ON memory_to
    * events-only constraint on event_id are rebuilt in place (same columns,
    * same rows) without it; integrity is enforced by validateReferences.
    */
+  private rebuildLegacyMemorySnapshotTables(): void {
+    const tables = ['event_sources', 'agent_event_sources', 'events', 'agent_events'];
+    this.database.exec('PRAGMA defer_foreign_keys = ON');
+    for (const table of tables) {
+      const row = this.database.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?").get(table) as { sql: string } | undefined;
+      if (!row || !/FOREIGN\s+KEY/i.test(row.sql)) continue;
+      const sql = row.sql.replace(/CREATE TABLE (?:IF NOT EXISTS )?["`\[]?\w+["`\]]?/i, `CREATE TABLE ${table}_snapshot_rebuild`)
+        .replace(/,\s*FOREIGN\s+KEY\s*\([^)]*\)\s*REFERENCES\s+\w+\s*\([^)]*\)(?:\s+ON\s+DELETE\s+\w+)?/gi, '');
+      this.database.exec(`${sql}; INSERT INTO ${table}_snapshot_rebuild SELECT * FROM ${table}; DROP TABLE ${table}; ALTER TABLE ${table}_snapshot_rebuild RENAME TO ${table};`);
+    }
+  }
+
   private rebuildLegacyElementSourceForeignKeys(): void {
     const legacyTables = (this.database.prepare(`
       SELECT name, sql FROM sqlite_master
@@ -3663,19 +3565,25 @@ CREATE INDEX IF NOT EXISTS memory_topic_jobs_namespace_position_idx ON memory_to
 
   private dropLegacyOrphanVectorTriggers(): void {
     const legacy = this.database.prepare(
-      "SELECT name FROM sqlite_master WHERE type = 'trigger' AND name IN ('event_vectors_orphan_insert', 'event_vectors_orphan_update', 'events_orphan_delete', 'agent_events_orphan_delete')",
+      "SELECT name FROM sqlite_master WHERE type = 'trigger' AND name IN ('event_vectors_orphan_insert', 'event_vectors_orphan_update', 'events_orphan_delete', 'agent_events_orphan_delete', 'memory_items_orphan_delete', 'memory_item_legacy_map_orphan_delete')",
     ).all() as Array<{ name: string }>;
     if (!legacy.length) return;
     this.database.exec(`DROP TRIGGER IF EXISTS event_vectors_orphan_insert;
 DROP TRIGGER IF EXISTS event_vectors_orphan_update;
 DROP TRIGGER IF EXISTS events_orphan_delete;
-DROP TRIGGER IF EXISTS agent_events_orphan_delete;`);
+DROP TRIGGER IF EXISTS agent_events_orphan_delete;
+DROP TRIGGER IF EXISTS memory_items_orphan_delete;
+DROP TRIGGER IF EXISTS memory_item_legacy_map_orphan_delete;`);
   }
 
-  /** Shared dual-pool predicate; the alias identifies an event_vectors row. */
+  /** Shared fact-existence predicate; the alias identifies an event_vectors row. */
   private eventExistsSql(alias: string): string {
-    return `(EXISTS (SELECT 1 FROM events e WHERE e.namespace = ${alias}.namespace AND e.id = ${alias}.event_id)
-      OR EXISTS (SELECT 1 FROM agent_events a WHERE a.namespace = ${alias}.namespace AND a.id = ${alias}.event_id))`;
+    if (!this.hasTable('memory_items')) {
+      return `(EXISTS (SELECT 1 FROM events e WHERE e.namespace = ${alias}.namespace AND e.id = ${alias}.event_id)
+        OR EXISTS (SELECT 1 FROM agent_events a WHERE a.namespace = ${alias}.namespace AND a.id = ${alias}.event_id))`;
+    }
+    return `(EXISTS (SELECT 1 FROM memory_items m WHERE m.namespace = ${alias}.namespace AND m.id = ${alias}.event_id AND m.kind = 'fact')
+      OR EXISTS (SELECT 1 FROM memory_item_legacy_map l WHERE l.namespace = ${alias}.namespace AND l.legacy_id = ${alias}.event_id AND l.legacy_pool IN ('events', 'agent_events')))`;
   }
 
   private cleanupOrphanEventVectors(namespace: string): void {
@@ -3824,7 +3732,7 @@ DROP TRIGGER IF EXISTS agent_events_orphan_delete;`);
 
   private assertSchemaVersion(): void {
     const version = this.userVersion();
-    if (version !== STRATAGATE_STORAGE_SCHEMA_VERSION && !(this.readonly && [12, 13].includes(version))) {
+    if (version !== STRATAGATE_STORAGE_SCHEMA_VERSION && !(this.readonly && [12, 13, 14].includes(version))) {
       throw new Error(`Unsupported SQLite schema version: ${version}`);
     }
   }

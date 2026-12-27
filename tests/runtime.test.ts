@@ -213,7 +213,7 @@ describe('DSH runtime ingestion', () => {
       await runtime.close()
       const db = new DatabaseSync(database)
       try {
-        db.prepare('UPDATE events SET temporal_json = ? WHERE id = ?').run(
+        db.prepare("UPDATE memory_items SET temporal_json = ? WHERE id = ? AND kind = 'fact'").run(
           JSON.stringify({ eventType: 'decision', participants: { item: ['用户', '助手'] } }), dirty.id,
         )
       } finally { db.close() }

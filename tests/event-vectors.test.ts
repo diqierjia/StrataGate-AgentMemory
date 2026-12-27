@@ -93,8 +93,12 @@ describe('Event vector storage', () => {
     }
     const seed = new DatabaseSync(filename)
     try {
-      seed.exec('PRAGMA foreign_keys = ON')
       seed.exec('DROP TABLE event_vectors')
+      // Recreate the old pools before downgrading: schema 15 no longer writes them.
+      const columns = (seed.prepare("PRAGMA table_info('events')").all() as Array<{ name: string }>).map(({ name }) => name).join(', ')
+      seed.prepare(`INSERT INTO events (${columns}) SELECT ${columns} FROM memory_items WHERE namespace = ? AND id = ?`).run('ns', passiveId)
+      seed.prepare(`INSERT INTO agent_events (${columns}) SELECT ${columns} FROM memory_items WHERE namespace = ? AND id = ?`).run('ns', agentId)
+      seed.exec('DELETE FROM memory_item_sources; DELETE FROM memory_item_legacy_map; DELETE FROM memory_items; PRAGMA user_version = 14; PRAGMA foreign_keys = ON')
       seed.exec(LEGACY_VECTOR_SCHEMA)
       seed.prepare('INSERT INTO event_vectors VALUES (?, ?, ?, ?, ?, ?)')
         .run('ns', passiveId, 'm', 2, '[1,0]', '2026-10-01T00:00:00.000Z')
@@ -114,6 +118,7 @@ describe('Event vector storage', () => {
         const row = check.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'event_vectors'")
           .get() as { sql: string }
         expect(row.sql).not.toContain('REFERENCES events')
+        expect(check.prepare("SELECT COUNT(*) AS count FROM memory_items WHERE namespace = 'ns' AND kind = 'fact'").get()).toMatchObject({ count: 2 })
       } finally {
         check.close()
       }

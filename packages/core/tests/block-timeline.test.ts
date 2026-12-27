@@ -81,7 +81,7 @@ describe('sealed block timeline', () => {
       lifted.lastLiftedBy = 'user';
       const original = structuredClone(legacy);
       const migrated = normalizeSnapshot(legacy);
-      expect(migrated.schemaVersion).toBe(14);
+      expect(migrated.schemaVersion).toBe(15);
       for (let index = 0; index < legacy.blocks.length; index++) {
         const before = legacy.blocks[index]!;
         const after = migrated.blocks[index]!;

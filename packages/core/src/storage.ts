@@ -4,7 +4,7 @@ import { DEFAULT_EVENT_DECAY_LAMBDA } from './weights.js';
 import type { ElementCard, EventCard, ExtractionCheckpoint, ExternalMemoryImportJob, GraphEdge, GraphNode, MemoryBlock, RawMessage, ToolTrace } from './types.js';
 import type { MemoryTopicState } from './topics.js';
 
-export const STRATAGATE_STORAGE_SCHEMA_VERSION = 14;
+export const STRATAGATE_STORAGE_SCHEMA_VERSION = 15;
 export const KNOWLEDGE_GRAPH_PROJECTOR_VERSION = 1;
 export const DERIVATION_MAX_ATTEMPTS = 3;
 export const MAX_EXTRACTION_PAUSE_WAVES = 8;
@@ -574,7 +574,7 @@ export function normalizeSnapshot(value: unknown, options?: { clone?: boolean })
       schemaVersion: STRATAGATE_STORAGE_SCHEMA_VERSION,
       agentEvents: [],
     };
-  } else if (schemaVersion === 12 || schemaVersion === 13) {
+  } else if (schemaVersion === 12 || schemaVersion === 13 || schemaVersion === 14) {
     snapshot = { ...structuredClone(value as StrataGateSnapshot), schemaVersion: STRATAGATE_STORAGE_SCHEMA_VERSION };
   } else if (schemaVersion === STRATAGATE_STORAGE_SCHEMA_VERSION) {
     snapshot = options?.clone === false ? (value as StrataGateSnapshot) : (structuredClone(value) as StrataGateSnapshot);

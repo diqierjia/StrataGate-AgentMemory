@@ -140,7 +140,7 @@ describe('SQLite persistence', () => {
     }
     const after = new Database(filename, { readonly: true });
     expect(after.prepare('SELECT COUNT(*) AS n FROM event_metadata').get()).toEqual({ n: 0 });
-    expect(after.pragma('user_version', { simple: true })).toBe(14);
+    expect(after.pragma('user_version', { simple: true })).toBe(15);
     after.close();
   });
   it('loads legacy Event columns and snapshots without exposing retired fields', async () => {
@@ -161,7 +161,7 @@ describe('SQLite persistence', () => {
     await memory.close();
 
     const db = new Database(filename);
-    db.prepare('UPDATE events SET narrative = ?, confidence = ? WHERE namespace = ? AND id = ?')
+    db.prepare('UPDATE memory_items SET narrative = ?, confidence = ? WHERE namespace = ? AND id = ?')
       .run('Old narrative.', 0.37, options.namespace, event.id);
     db.close();
     const reopened = await StrataGate.open(options);
@@ -219,17 +219,17 @@ describe('SQLite persistence', () => {
     expect(ephemeral.storageRevision).toBe(0);
   });
 
-  it('creates schema version fourteen and rejects a newer database schema', async () => {
+  it('creates schema version fifteen and rejects a newer database schema', async () => {
     const initializedFilename = await databasePath();
     const initialized = new SqliteStorage({ filename: initializedFilename });
     await initialized.close();
     const initializedDatabase = new Database(initializedFilename, { readonly: true });
-    expect(initializedDatabase.pragma('user_version', { simple: true })).toBe(14);
+    expect(initializedDatabase.pragma('user_version', { simple: true })).toBe(15);
     initializedDatabase.close();
 
     const newerFilename = await databasePath();
     const newerDatabase = new Database(newerFilename);
-    newerDatabase.pragma('user_version = 15');
+    newerDatabase.pragma('user_version = 16');
     newerDatabase.close();
     expect(() => new SqliteStorage({ filename: newerFilename })).toThrow('newer than supported');
   });
@@ -371,13 +371,17 @@ describe('SQLite persistence', () => {
     const database = new Database(filename);
     // Simulate an old orphaned source only in this disposable fixture.
     database.pragma('foreign_keys = OFF');
-    database.exec('ALTER TABLE events DROP COLUMN formed_turn; PRAGMA user_version = 10; UPDATE memory_spaces SET schema_version = 10;');
+    const oldColumns = (database.prepare('PRAGMA table_info(events)').all() as Array<{ name: string }>).map(column => column.name).join(', ');
+    database.exec(`INSERT INTO events (${oldColumns}) SELECT ${oldColumns} FROM memory_items WHERE legacy_pool = 'events';
+      INSERT INTO event_sources SELECT namespace, item_id, source_id, position FROM memory_item_sources WHERE source_kind = 'message';
+      DROP TRIGGER IF EXISTS event_vectors_orphan_insert; DROP TRIGGER IF EXISTS event_vectors_orphan_update; DROP TRIGGER IF EXISTS memory_items_space_delete; DROP TABLE memory_item_sources; DROP TABLE memory_item_legacy_map; DROP TABLE memory_items;
+      ALTER TABLE events DROP COLUMN formed_turn; PRAGMA user_version = 10; UPDATE memory_spaces SET schema_version = 10;`);
     database.prepare('UPDATE events SET source_block_id = ? WHERE id = ?').run('unavailable-block', 'missing');
     database.close();
 
     const storage = new SqliteStorage({ filename });
     const loaded = (await storage.load(options.namespace))!.snapshot;
-    expect(loaded.schemaVersion).toBe(14);
+    expect(loaded.schemaVersion).toBe(15);
     expect(loaded.events.find(({ id }) => id === 'normal')?.formedTurn).toBe(1);
     expect(loaded.events.find(({ id }) => id === 'external')).not.toHaveProperty('formedTurn');
     expect(loaded.events.find(({ id }) => id === 'missing')).not.toHaveProperty('formedTurn');
@@ -393,7 +397,7 @@ describe('SQLite persistence', () => {
     expect((await reopened.load(options.namespace))!.snapshot).toEqual(loaded);
     await reopened.close();
     const migrated = new Database(filename, { readonly: true });
-    expect(migrated.pragma('user_version', { simple: true })).toBe(14);
+    expect(migrated.pragma('user_version', { simple: true })).toBe(15);
     expect(migrated.prepare('SELECT formed_turn FROM events WHERE id = ?').pluck().get('normal')).toBe(1);
     expect(migrated.prepare('SELECT formed_turn FROM events WHERE id = ?').pluck().get('external')).toBeNull();
     migrated.close();
@@ -422,7 +426,7 @@ describe('SQLite persistence', () => {
 
     const storage = new SqliteStorage({ filename });
     const loaded = await storage.load('legacy:v6');
-    expect(loaded?.snapshot.schemaVersion).toBe(14);
+    expect(loaded?.snapshot.schemaVersion).toBe(15);
     expect(loaded?.snapshot.blocks[0]?.lastLiftedBy).toBeNull();
     await storage.close();
 
@@ -457,7 +461,7 @@ describe('SQLite persistence', () => {
 
     const storage = new SqliteStorage({ filename });
     const loaded = await storage.load('legacy:v8');
-    expect(loaded?.snapshot).toMatchObject({ schemaVersion: 14, summaryJobs: [], externalMemoryImportJobs: [] });
+    expect(loaded?.snapshot).toMatchObject({ schemaVersion: 15, summaryJobs: [], externalMemoryImportJobs: [] });
     expect(loaded?.snapshot.blocks[0]?.processingStatus).toBe('ready');
     expect(loaded?.snapshot.extractionJobs[0]?.nextRetryAt).toBeNull();
     await storage.close();
@@ -773,7 +777,7 @@ describe('SQLite persistence', () => {
     const loaded = await storage.load('legacy:user');
     expect(loaded?.revision).toBe(7);
     expect(loaded?.snapshot).toMatchObject({
-      schemaVersion: 14,
+      schemaVersion: 15,
       blockDecayLambda: 0.3,
       elements: [],
       elementProjectionJobs: [],
@@ -785,7 +789,7 @@ describe('SQLite persistence', () => {
     await storage.close();
 
     const migrated = new Database(filename, { readonly: true });
-    expect(migrated.pragma('user_version', { simple: true })).toBe(14);
+    expect(migrated.pragma('user_version', { simple: true })).toBe(15);
     expect((migrated.pragma('table_info(usage_receipts)') as Array<{ name: string }>)
       .map(({ name }) => name)).toContain('element_ids_json');
     expect((migrated.pragma('table_info(usage_receipts)') as Array<{ name: string }>)
@@ -874,7 +878,7 @@ describe('SQLite persistence', () => {
 
     const storage = new SqliteStorage({ filename });
     const loaded = await storage.load('legacy:v4');
-    expect(loaded?.snapshot.schemaVersion).toBe(14);
+    expect(loaded?.snapshot.schemaVersion).toBe(15);
     expect(loaded?.snapshot.blockDecayLambda).toBe(0.3);
     await storage.close();
 
@@ -921,7 +925,7 @@ describe('SQLite persistence', () => {
 
     const storage = new SqliteStorage({ filename });
     const loaded = await storage.load('legacy:v5');
-    expect(loaded?.snapshot).toMatchObject({ schemaVersion: 14, blockDecayLambda: 0.3 });
+    expect(loaded?.snapshot).toMatchObject({ schemaVersion: 15, blockDecayLambda: 0.3 });
     expect(loaded?.snapshot.blocks.map(({ id, pointerAnchorBlockPosition }) =>
       [id, pointerAnchorBlockPosition])).toEqual([
       ['a1', 1],

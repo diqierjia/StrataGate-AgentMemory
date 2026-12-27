@@ -1,3 +1,13 @@
+/** Durable classification, independent of the legacy API that exposes an item. */
+export type MemoryItemKind = 'fact' | 'experience';
+export type MemoryItemOrigin = 'auto' | 'agent' | 'user' | null;
+export type MemoryItemLegacyPool = 'events' | 'agent_events' | 'experiences';
+
+/** Unified identity and provenance with the corresponding backwards-compatible card. */
+export type MemoryItem =
+  | { id: string; kind: 'fact'; origin: MemoryItemOrigin; legacyPool: 'events' | 'agent_events'; card: EventCard }
+  | { id: string; kind: 'experience'; origin: MemoryItemOrigin; legacyPool: 'experiences'; card: Experience };
+
 /** A reusable method, independently stored and retrieved; evidence is never an instruction. */
 export interface Experience {
   id: string;

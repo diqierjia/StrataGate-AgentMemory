@@ -145,7 +145,7 @@ describe('vector write path', () => {
       await requested
       const db = new DatabaseSync(join(root, 'memory.db'))
       try {
-        db.prepare('DELETE FROM agent_events WHERE id = ?').run(event.eventId!)
+        db.prepare('DELETE FROM memory_items WHERE id = ?').run(event.eventId!)
         release()
         await backfill
         expect(db.prepare('SELECT event_id FROM event_vectors WHERE event_id = ?').all(event.eventId!)).toEqual([])
