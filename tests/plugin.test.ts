@@ -90,7 +90,7 @@ describe('DSH plugin composition', () => {
     const writing = plugin.memoryProtocol(daily, 3, true, true, agent).split('Memory writing:\n\n')[1]!.split('\n\nDaily notes:')[0]
     expect(writing).toBe(`- Storage layers and tools:
   - memory_profile_update: updates a Persistent Profile field automatically injected into every conversation without retrieval (names, languages, locations, responsePreferences, standingInstructions, userBackground, longTermGoals, persistentNotes).
-  - ${agent ? `memory_event create: stores a durable Event (one self-contained fact, decision, topic/project-specific preference, or correction) surfaced only via retrieval when relevant; omit speculation, secrets, credentials, and ${daily ? 'ongoing work progress' : 'transient task state'}.` : 'Active agent recording (memory_event create) is disabled.'}
+  - ${agent ? `memory_event create: stores a durable Event (one cohesive decision, conclusion, topic/project-specific preference, correction, or reusable fact) surfaced only via retrieval when relevant; omit speculation, secrets, credentials, and ${daily ? 'ongoing work progress' : 'transient task state'}.` : 'Active agent recording (memory_event create) is disabled.'}
   - memory_event update / forget: edit, replace, or forget existing Events.${daily ? '\n  - memory_daily(action=write): records dated cross-workspace logs for ongoing work across sessions.' : ''}
 - Authorization boundary: updating Profile fields (memory_profile_update) or modifying, replacing, or forgetting existing memories (${agent ? 'memory_event create with replacement target IDs, ' : ''}memory_event update or forget) requires explicit user authorization (a direct user request or explicit confirmation of a proposed change)${agent ? '; do not use memory_event create to bypass Profile authorization' : ''}.
 - Profile fields (preferredLanguage, reasoningLanguage, defaultLocation, homeCity, currentCity, etc.) are independent and persist until updated or cleared. Each piece of information normally belongs in one layer; single-turn details need no durable storage.`)
@@ -569,7 +569,7 @@ Memory writing:
 
 - Storage layers and tools:
   - memory_profile_update: updates a Persistent Profile field automatically injected into every conversation without retrieval (names, languages, locations, responsePreferences, standingInstructions, userBackground, longTermGoals, persistentNotes).
-  - memory_event create: stores a durable Event (one self-contained fact, decision, topic/project-specific preference, or correction) surfaced only via retrieval when relevant; omit speculation, secrets, credentials, and transient task state.
+  - memory_event create: stores a durable Event (one cohesive decision, conclusion, topic/project-specific preference, correction, or reusable fact) surfaced only via retrieval when relevant; omit speculation, secrets, credentials, and transient task state.
   - memory_event update / forget: edit, replace, or forget existing Events.
 - Authorization boundary: updating Profile fields (memory_profile_update) or modifying, replacing, or forgetting existing memories (memory_event create with replacement target IDs, memory_event update or forget) requires explicit user authorization (a direct user request or explicit confirmation of a proposed change); do not use memory_event create to bypass Profile authorization.
 - Profile fields (preferredLanguage, reasoningLanguage, defaultLocation, homeCity, currentCity, etc.) are independent and persist until updated or cleared. Each piece of information normally belongs in one layer; single-turn details need no durable storage.`
@@ -674,7 +674,7 @@ Memory writing:
       if (AGENT_FEEDBACK_ENABLED) expect(feedbackPrepare).toBeDefined()
       else expect(feedbackPrepare).toBeUndefined()
       expect(recordUse).toBeDefined()
-      expect(eventTool.description).toContain('create: save one durable fact')
+      expect(eventTool.description).toContain('create: save one cohesive durable event')
       expect(eventTool.description).toContain('user_authorized=true')
       expect(eventTool.description).toContain('Original messages are preserved')
       const remembered = await eventTool.execute({
