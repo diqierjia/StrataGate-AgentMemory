@@ -701,17 +701,6 @@ CREATE TABLE IF NOT EXISTS dreaming_reports (
 ) STRICT;
 CREATE INDEX IF NOT EXISTS dreaming_reports_date_idx ON dreaming_reports(namespace, finished_at);
 
-CREATE TABLE IF NOT EXISTS dreaming_letter_jobs (
-  namespace TEXT NOT NULL,
-  date TEXT NOT NULL,
-  time_zone TEXT NOT NULL,
-  run_id TEXT NOT NULL,
-  finished_at INTEGER NOT NULL,
-  changes_json TEXT,
-  PRIMARY KEY (namespace, date),
-  FOREIGN KEY (namespace) REFERENCES memory_spaces(namespace) ON DELETE CASCADE
-) STRICT;
-
 CREATE TABLE IF NOT EXISTS usage_receipts (
   namespace TEXT NOT NULL,
   receipt_id TEXT NOT NULL,
@@ -947,6 +936,13 @@ export class SqliteStorage implements StorageAdapter {
       this.closed = true;
       throw error;
     }
+  }
+
+  listDreamingReports(namespace: string): import('./dreaming.js').DreamingReport[] {
+    this.assertOpen();
+    if (!this.database.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'dreaming_reports'").get()) return [];
+    const rows = this.database.prepare('SELECT run_id, finished_at, changes_json FROM dreaming_reports WHERE namespace = ? ORDER BY finished_at DESC').all(namespace) as unknown as Array<{ run_id: string; finished_at: number; changes_json: string }>;
+    return rows.map(row => ({ id: row.run_id, finishedAt: row.finished_at, changes: JSON.parse(row.changes_json) }));
   }
 
   hasNamespace(namespace: string): boolean {
@@ -2595,19 +2591,10 @@ export class SqliteStorage implements StorageAdapter {
     }
 
     const dreaming = snapshot.memoryTopicState?.dreaming;
-    if ((!changes || changes.topics) && dreaming?.status === 'completed' && dreaming.letterJob) {
-      // Capture the first eligible completion in the same transaction as the
-      // memory writes. Later rounds cannot change its report or retry state.
-      this.database.prepare(`
-        INSERT INTO dreaming_letter_jobs (namespace, date, time_zone, run_id, finished_at, changes_json) VALUES (?, ?, ?, ?, ?, ?)
-        ON CONFLICT (namespace, date) DO NOTHING
-      `).run(namespace, dreaming.letterJob.date, dreaming.letterJob.timeZone, dreaming.id, dreaming.letterJob.finishedAt,
-        dreaming.changes?.items.length ? JSON.stringify(dreaming.changes) : null);
-    }
     if ((!changes || changes.topics) && dreaming?.changes && ['completed', 'terminated'].includes(dreaming.status)) {
       const { editedEvents, deletedEvents, experiences } = dreaming.changes;
       const finishedAt = Date.parse(dreaming.updatedAt);
-      if ((editedEvents || deletedEvents || experiences) && Number.isFinite(finishedAt)) {
+      if ((editedEvents || deletedEvents || experiences || (dreaming.changes.items?.length ?? 0) > 0 || Boolean(dreaming.changes.summary || dreaming.summary)) && Number.isFinite(finishedAt)) {
         this.database.prepare(`
           INSERT INTO dreaming_reports (namespace, run_id, finished_at, changes_json) VALUES (?, ?, ?, ?)
           ON CONFLICT (namespace, run_id) DO NOTHING

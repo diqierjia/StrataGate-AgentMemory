@@ -3,6 +3,7 @@ import { readFileSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { resolve, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { createServer } from 'node:http'
+import { DatabaseSync } from 'node:sqlite'
 import { build } from 'esbuild'
 import { chromium } from 'playwright-core'
 import { Context } from '@deepseek-ai/cordis'
@@ -19,7 +20,7 @@ import ToolRuntime from '@deepseek-ai/dsh-tools'
 // No production DSH Home or network model is used.
 const root = resolve('.')
 const output = resolve('release-candidates/dreaming-development/browser')
-const react = resolve('release-candidates/first-login-browser-fixture/node_modules')
+const react = resolve(process.env.STRATAGATE_TEST_REACT_ROOT || 'release-candidates/first-login-browser-fixture/node_modules')
 mkdirSync(output, { recursive: true })
 const modulePath = join(output, 'fixture.mjs')
 await build({ stdin: { resolveDir: root, contents: `export { StrataGate } from './packages/core/src/index.ts'; export { SqliteStorage } from './packages/core/src/sqlite.ts'; export { StrataGateRuntime } from './src/runtime.ts'; export { handleAdminRequest } from './src/web.ts'; export { DshDreamingSessions } from './src/dreaming-session.ts';` },
@@ -53,6 +54,12 @@ snapshot.memoryTopicState.dreaming = { ...run, status: 'completed', leaseUntil: 
 const storage = new SqliteStorage({ filename: database })
 try { await storage.save(namespace, snapshot, memory.storageRevision) } finally { await storage.close() }
 await memory.close()
+const db = new DatabaseSync(database)
+db.exec('CREATE TABLE IF NOT EXISTS stratagate_dsh_letters (namespace TEXT, date TEXT, status TEXT, finished INTEGER, letter_json TEXT)')
+db.prepare('DELETE FROM dreaming_reports WHERE namespace = ?').run(namespace)
+db.prepare('INSERT INTO stratagate_dsh_letters VALUES (?, ?, ?, ?, ?)').run(namespace, '2026-11-18', 'completed', 1, JSON.stringify({ date: '2026-11-18', title: '把书页摊开', signature: '小墨', paragraphs: ['今天重新看了目录纸面的排法，最后把左右两页留了下来。'], createdAt: '2026-11-18T12:00:00+08:00', reports: [] }))
+db.prepare('INSERT INTO dreaming_reports (namespace, run_id, finished_at, changes_json) VALUES (?, ?, ?, ?)').run(namespace, 'browser-report', Date.parse('2026-11-19T12:00:00+08:00'), JSON.stringify({ ...snapshot.memoryTopicState.dreaming.changes, summary: '目录整理完成，保留来源。' }))
+db.close()
 const ctx = new Context()
 await ctx.plugin(LlmRuntime); await ctx.plugin(SystemPrompt, {}); await ctx.plugin(ToolRuntime, { mode: 'native' })
 await ctx.plugin(SessionStore); await ctx.plugin(SessionProjections); await ctx.plugin(AgentRegistry)
@@ -79,18 +86,12 @@ ctx.on('llm/stream', async function* (options) {
 const models = {
   isReady: () => false, onAdaptersUpdated: () => () => {},
   runDetached: (_id, callback) => callback(),
-  writeDailyLetter: async ({ date }) => date === '2026-11-19' ? {
-    title: '总算给目录腾了个地方', signature: '小墨',
-    paragraphs: ['差点把目录挤得连书脊都找不着。你提醒我，整理动的是整个工作区，我才看明白：既然谁都用得上，入口就该放在总览。', '目录还是原来的两页。以后翻回来，也能记得我们为什么舍得把那块面板挪走。'],
-  } : { title: '把书页摊开', signature: '小墨', paragraphs: ['今天重新看了目录纸面的排法，最后把左右两页留了下来。'] },
 }
 const runtime = new StrataGateRuntime({ database, namespaceMode: 'project', namespacePrefix: 'dsh', globalNamespace: 'global', blockTurnSize: 1,
   blockDecayLambda: .3, ingestSubagents: false, maxOutputTokens: 2048 }, models)
 runtime.setDreamingHost(new DshDreamingSessions(ctx, runtime, () => ({ provider: 'fixture', model: 'fixture', maxTokens: 32768 })), 'directory')
 runtime.applyLiveDailyNotes(undefined, 'Asia/Shanghai', undefined)
 await runtime.dailyNotes.write(namespace, { date: fixtureDate, title: '目录工作记录', content: '保留目录的双页排版。' })
-await runtime.writeClosedDayLetters(Date.parse('2026-11-19T00:05:00+08:00'))
-await runtime.writeClosedDayLetters(Date.parse('2026-11-20T00:05:00+08:00'))
 const source = readFileSync(join(root, 'src/client.js'), 'utf8').replace("exports.name = 'stratagate-dsh'", "exports.__browserTest = { MemoryPage }; exports.name = 'stratagate-dsh'")
 const app = await build({ stdin: { resolveDir: root, contents: `
 import React from ${JSON.stringify(join(react, 'react/index.js'))};
@@ -119,26 +120,30 @@ try {
   page.on('pageerror', error => errors.push(error.message))
   await page.goto(`http://127.0.0.1:${server.address().port}`)
   const panel = page.getByTestId('overview-dreaming')
-  const start = panel.getByRole('button', { name: '整理记忆', exact: true })
+  const start = panel.getByRole('button', { name: '启动 Dreaming', exact: true })
   await start.waitFor()
   assert.equal(await page.getByTestId('overview-runtime-status').count(), 0)
   await page.getByTestId('overview-workspace-dot').waitFor()
   await page.screenshot({ path: join(output, 'overview.png') })
   await panel.getByRole('button', { name: '读来信', exact: true }).click()
   const letter = page.getByRole('dialog')
-  await letter.getByText('总算给目录腾了个地方', { exact: true }).waitFor()
+  await letter.getByText('记忆整理简报', { exact: true }).waitFor()
+  await letter.getByText('整理简报', { exact: true }).waitFor()
+  await letter.getByText('目录整理完成，保留来源。', { exact: true }).waitFor()
   await page.screenshot({ path: join(output, 'letter-paper.png'), animations: 'disabled' })
-  await letter.getByText('修改 1 个事件 · 删除 1 个事件 · 提取 1 条经验').click()
+  await letter.getByText('修改 1 个事件 · 删除 1 个事件 · 提炼 1 条经验').click()
   await letter.getByText('合并到「目录整理入口」。', { exact: true }).waitFor()
   await page.screenshot({ path: join(output, 'letter.png') })
   await letter.getByText('往期来信', { exact: true }).click()
   await letter.getByRole('button', { name: '2026.11.18', exact: true }).click()
   await letter.getByText('把书页摊开', { exact: true }).waitFor()
+  await letter.getByText('历史来信', { exact: true }).waitFor()
+  await letter.getByText('今天重新看了目录纸面的排法，最后把左右两页留了下来。', { exact: true }).waitFor()
   await page.keyboard.press('Escape')
   await letter.waitFor({ state: 'hidden' })
   await page.getByRole('button', { name: '短期记忆', exact: true }).click()
   await page.getByText('目录工作记录', { exact: true }).first().waitFor()
-  assert.equal(await page.getByText('总算给目录腾了个地方', { exact: true }).count(), 0)
+  assert.equal(await page.getByText('记忆整理简报', { exact: true }).count(), 0)
   checks.push('archive renders persisted letters, changes and older dates; daily notes retain independent content')
   await page.getByRole('button', { name: '长期记忆', exact: true }).click()
   await page.getByRole('button', { name: 'AI 会看到的目录' }).click()
@@ -149,15 +154,15 @@ try {
   await page.screenshot({ path: join(output, 'context-desktop.png') })
   await page.keyboard.press('Escape')
   await preview.waitFor({ state: 'hidden' })
-  assert.equal(await page.getByRole('button', { name: '整理记忆', exact: true }).count(), 0)
+  assert.equal(await page.getByRole('button', { name: '启动 Dreaming', exact: true }).count(), 0)
   await page.getByRole('button', { name: '总览', exact: true }).click()
   await start.click()
-  await panel.getByText('正在整理', { exact: true }).waitFor()
+  await panel.getByRole('button', { name: '暂停 Dreaming', exact: true }).waitFor()
   assert.equal(await panel.locator('progress').count(), 0)
   await page.screenshot({ path: join(output, 'running-desktop.png') })
-  await panel.getByRole('button', { name: '暂停整理', exact: true }).click()
-  await panel.getByText('已暂停', { exact: true }).waitFor()
-  await panel.getByRole('button', { name: '已暂停', exact: true }).click()
+  await panel.getByRole('button', { name: '暂停 Dreaming', exact: true }).click()
+  await panel.getByRole('button', { name: 'Dreaming 已暂停', exact: true }).waitFor()
+  await panel.getByRole('button', { name: 'Dreaming 已暂停', exact: true }).click()
   await page.waitForFunction(() => typeof window.__openedSession === 'string')
   const opened = await page.evaluate(() => window.__openedSession)
   assert.ok(ctx.agents.get(opened))
@@ -165,11 +170,11 @@ try {
   await page.screenshot({ path: join(output, 'paused-desktop.png') })
   checks.push('native DSH Agent -> real progress -> pause; open-session returns its real session ID')
   await page.reload()
-  await panel.getByText('已暂停', { exact: true }).waitFor()
+  await panel.getByRole('button', { name: 'Dreaming 已暂停', exact: true }).waitFor()
   await page.setViewportSize({ width: 360, height: 800 })
   assert.equal(await panel.evaluate(element => element.scrollWidth <= element.clientWidth), true)
   await page.screenshot({ path: join(output, 'paused-mobile.png') })
-  await panel.getByRole('button', { name: '继续整理', exact: true }).click()
+  await panel.getByRole('button', { name: '继续 Dreaming', exact: true }).click()
   await start.waitFor()
   assert.equal(await page.locator('dialog[open]').count(), 0)
   assert.equal((await runtime.adminDreamingStatus(namespace)).run.status, 'completed')
@@ -178,16 +183,17 @@ try {
   const section = page.getByRole('button', { name: /沟通与协作/ })
   await section.waitFor()
   if (await section.getAttribute('aria-expanded') === 'false') await section.click()
-  await page.locator('.sg-topic-event-title').filter({ hasText: /^保留来源$/ }).waitFor()
   await page.screenshot({ path: join(output, 'directory.png'), animations: 'disabled' })
+  await page.getByRole('button', { name: '时间线', exact: true }).click()
+  await page.locator('.sg-timeline .sg-t').filter({ hasText: /^保留来源$/ }).waitFor()
   await page.setViewportSize({ width: 360, height: 800 })
   checks.push('reload retains checkpoint; resume commits directory; completion refreshes view')
   await page.getByRole('button', { name: '总览', exact: true }).click()
   await start.click()
-  await panel.getByRole('button', { name: '终止整理', exact: true }).click()
+  await panel.getByRole('button', { name: '终止 Dreaming', exact: true }).click()
   await page.getByRole('alertdialog').getByRole('button', { name: '终止', exact: true }).click()
   await start.waitFor()
-  assert.equal(await panel.getByRole('button', { name: '继续整理', exact: true }).count(), 0)
+  assert.equal(await panel.getByRole('button', { name: '继续 Dreaming', exact: true }).count(), 0)
   await page.screenshot({ path: join(output, 'terminated-mobile.png') })
   checks.push('terminate cancels outstanding call and mobile controls fit')
   await page.getByRole('button', { name: '长期记忆', exact: true }).click()

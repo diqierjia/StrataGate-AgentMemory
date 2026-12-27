@@ -23,7 +23,7 @@ import { applyElementChanges, elementViewAt } from './elements.js';
 import { EVENT_DUPLICATE_AUTO_CONFIDENCE, eventDuplicateCompatible, eventDuplicateMergeCompatible, eventDuplicateStructuralCompatible, eventDuplicateManualMergeBlockReason, eventDuplicateFingerprint, eventDuplicateSimilarity, isExactEventDuplicate, validEventMergeDraft, type EventMergeDraft, type EventDuplicatePair, type EventDuplicateDecider } from './event-duplicates.js';
 import { normalizeEventMetadata, normalizeEventTemporal, normalizeStandardEventType, previewMemoryTitle } from './events.js';
 import { dreamingTopicVersion, type DreamingEventRollbackRecord, type DreamingEventSnapshotEntry, type DreamingRun } from './dreaming.js';
-import { discoverDreaming, dreamingEventVersion, dreamingPhaseActivity, recordDreamingChange, DREAMING_AUTO_INTERVAL, type DreamingClaim, type DreamingEditResult,
+import { discoverDreaming, dreamingEventVersion, dreamingPhaseActivity, recordDreamingChange, DREAMING_AUTO_INTERVAL, hasEnoughChangesForAutomaticDreaming, type DreamingClaim, type DreamingEditResult,
   type DreamingEventEdit, type DreamingExperienceEdit } from './dreaming-v2.js';
 import { externalMemoryJsonExtractor, parseExternalMemoryExport } from './external-memory.js';
 import { findBestVerbatimQuote } from './event-quotes.js';
@@ -496,6 +496,7 @@ export class StrataGate {
   private readonly maxHydratedMessagePayloads: number;
   private mutationDepth = 0;
   private currentTurn = 0;
+  private readonly inMemoryDreamingReports = new Map<string, import('./dreaming.js').DreamingReport>();
   private storage: StorageAdapter | undefined;
   private namespace: string | undefined;
   private revision = 0;
@@ -1270,7 +1271,7 @@ export class StrataGate {
   }
 
   async startMemoryDreaming(owner: string, trigger: 'manual' | 'automatic', notes: Record<string, string>,
-    includeAgentEvents = true, options?: { bypassAutoInterval?: boolean }): Promise<DreamingRun | null> {
+    includeAgentEvents = true, options?: { bypassAutoInterval?: boolean; minAutoEvents?: number; terminalFailedJobs?: number; directoryNeedsInitOrReview?: boolean }): Promise<DreamingRun | null> {
     const current = this.topicDirectory.peekState();
     const now = this.now();
     if (trigger === 'automatic' && (current.dreaming && ['running', 'pausing', 'paused'].includes(current.dreaming.status)
@@ -1280,19 +1281,24 @@ export class StrataGate {
     const events = (includeAgentEvents ? this.listAllEvents() : this.events).filter(event => event.status !== 'forgotten' && event.status !== 'archived');
     const reviewIds = this.listExperiences(true).filter(item => item.status === 'needs-review').map(item => item.id);
     const discovery = discoverDreaming(blocks, this.openTail.filter(message => messages.has(message.id)), events, current.dreamingWatermark, notes, reviewIds, current.projectedVersions);
-    if (trigger === 'automatic' && !discovery.units.length) return null;
+    if (trigger === 'automatic') {
+      if (!options?.bypassAutoInterval && !hasEnoughChangesForAutomaticDreaming(discovery.units[0], { minEvents: options?.minAutoEvents, terminalFailedJobs: options?.terminalFailedJobs, directoryNeedsInitOrReview: options?.directoryNeedsInitOrReview })) return null;
+      if (!discovery.units.length && !options?.bypassAutoInterval && ((options?.terminalFailedJobs ?? 0) > 0 || options?.directoryNeedsInitOrReview)) discovery.units.push({ topicId: '', eventIds: [] });
+      if (!discovery.units.length) return null;
+    }
     return this.dreaming({ kind: 'start', owner, trigger, discovery, ...(includeAgentEvents ? {} : { allowedEventIds: events.map(event => event.id) }) });
   }
 
-  canStartAutomaticMemoryDreaming(notes: Record<string, string>, includeAgentEvents = true): boolean {
+  canStartAutomaticMemoryDreaming(notes: Record<string, string>, includeAgentEvents = true, options?: { bypassAutoInterval?: boolean; minAutoEvents?: number; terminalFailedJobs?: number; directoryNeedsInitOrReview?: boolean }): boolean {
     const current = this.topicDirectory.peekState();
     if (current.dreaming && ['running', 'pausing', 'paused'].includes(current.dreaming.status)
-      || Date.parse(current.lastAutoDreamingAt ?? '') + DREAMING_AUTO_INTERVAL > this.now().getTime()) return false;
+      || (!options?.bypassAutoInterval && Date.parse(current.lastAutoDreamingAt ?? '') + DREAMING_AUTO_INTERVAL > this.now().getTime())) return false;
     const messages = new Set(this.dreamingMessages().map(message => message.id));
     const blocks = this.blocks.filter(block => block.l5Raw.some(message => messages.has(message.id)));
     const events = (includeAgentEvents ? this.listAllEvents() : this.events).filter(event => event.status !== 'forgotten' && event.status !== 'archived');
     const reviewIds = this.listExperiences(true).filter(item => item.status === 'needs-review').map(item => item.id);
-    return discoverDreaming(blocks, this.openTail.filter(message => messages.has(message.id)), events, current.dreamingWatermark, notes, reviewIds, current.projectedVersions).units.length > 0;
+    const discovery = discoverDreaming(blocks, this.openTail.filter(message => messages.has(message.id)), events, current.dreamingWatermark, notes, reviewIds, current.projectedVersions);
+    return options?.bypassAutoInterval ? discovery.units.length > 0 : hasEnoughChangesForAutomaticDreaming(discovery.units[0], { minEvents: options?.minAutoEvents, terminalFailedJobs: options?.terminalFailedJobs, directoryNeedsInitOrReview: options?.directoryNeedsInitOrReview });
   }
 
   getDreamingTopicVersion(id: string): string | undefined {
@@ -1321,6 +1327,10 @@ export class StrataGate {
     });
   }
 
+  listDreamingReports(namespace = this.namespace ?? ''): import('./dreaming.js').DreamingReport[] {
+    return this.storage?.listDreamingReports?.(namespace) ?? [...this.inMemoryDreamingReports.values()].sort((a, b) => b.finishedAt - a.finishedAt).map(report => structuredClone(report));
+  }
+
   async dreaming(command: import('./dreaming.js').DreamingCommand): Promise<import('./dreaming.js').DreamingRun> {
     if (command.kind === 'prepare') {
       // Waiting polls observe other connections and lease-only projection heartbeats.
@@ -1334,7 +1344,12 @@ export class StrataGate {
         && run.waitingForProjection && state.jobs.some(job => job.status === 'running'
           && Date.parse(job.leaseUntil ?? job.updatedAt) > now)) return structuredClone(run);
     }
-    return this.commitMutation(() => this.topicDirectory.dreaming(command, this.listAllEvents(), toUtc8Iso(this.now())));
+    const run = await this.commitMutation(() => this.topicDirectory.dreaming(command, this.listAllEvents(), toUtc8Iso(this.now())));
+    const changes = run.changes;
+    if (!this.storage && changes && ['completed', 'terminated'].includes(run.status) && (changes.editedEvents || changes.deletedEvents || changes.experiences || changes.items?.length || changes.summary || run.summary)) {
+      this.inMemoryDreamingReports.set(run.id, { id: run.id, finishedAt: Date.parse(run.updatedAt), changes: structuredClone(changes) });
+    }
+    return run;
   }
 
   private async editDreaming(claim: DreamingClaim, operation: unknown, write: (run: DreamingRun, now: string) => DreamingEditResult): Promise<DreamingEditResult> {

@@ -451,6 +451,9 @@ describe('runtime, Dreaming tools, schedule, diagnostics, and admin HTTP integra
       const ctx = await runtime.dreamingContext(namespace, started.run.id) as { payload: { directoryMd: { exists: boolean }; warehouse: { total: number } } }
       expect(ctx.payload.directoryMd.exists).toBe(false)
       expect(ctx.payload.warehouse.total).toBe(3)
+      expect((ctx.payload as any).existingExperiences).toEqual([])
+      expect((ctx.payload as any).warehouse.preview.every((event: any) => typeof event.summaryPreview === 'string')).toBe(true)
+      expect(ctx.payload).not.toHaveProperty('failedJobs')
 
       // 3) dreaming_search(kind: "warehouse") paginates unsorted warehouse events
       const whRes = await runtime.dreamingExecute(namespace, started.run.id, {
@@ -503,6 +506,9 @@ describe('runtime, Dreaming tools, schedule, diagnostics, and admin HTTP integra
       }, started.run.epoch) as { saved: boolean; snapshotId: string | null }
       expect(edited).toMatchObject({ saved: true })
       expect(edited.snapshotId).toBeTruthy()
+      const updatedContext = await runtime.dreamingContext(namespace, started.run.id) as any
+      expect(updatedContext.payload.directoryMd).toMatchObject({ exists: true, version: expect.any(String), content: expect.stringContaining('正式上线') })
+      expect(updatedContext.payload).not.toHaveProperty('directoryOverview')
 
       // 7) HTTP API: /topics, /topic-events, /topics/open-file, /topics/revert-md, and /dashboard ETag invalidation
       const topicsRes = await adminCall(runtime, 'GET', `/api/stratagate/topics?namespace=${encodeURIComponent(namespace)}`)
@@ -585,6 +591,33 @@ describe('runtime, Dreaming tools, schedule, diagnostics, and admin HTTP integra
       expect(reverted.status).toBe(200)
       expect(reverted.body.reverted.saved).toBe(true)
       expect(reverted.body.topicDirectory.context).toContain('切换为单一 directory.md')
+      const batch = await runtime.dreamingExecute(namespace, started.run.id, { tool: 'dreaming_write', args: { target: 'batch', actions: [
+        { target: 'directory', kind: 'write', content: '# 批量保存的地图\n\n保留成功写入。\n' },
+        { target: 'invalid', kind: 'write' },
+      ] } }, started.run.epoch) as any
+      expect(batch).toMatchObject({ total: 2, succeeded: 1, failed: 1 })
+      expect((await runtime.topicDirectoryMd.read(namespace)).content).toContain('保留成功写入')
+      const originalExecute = runtime.dreamingExecute.bind(runtime)
+      const executeSpy = vi.spyOn(runtime, 'dreamingExecute').mockImplementation(async (...args) => {
+        const result = await originalExecute(...args)
+        if (args[2].args.target === 'directory') {
+          const current = await (runtime as any).dreamingRun(namespace, started.run.id)
+          await (runtime as any).dreamingMutate(namespace, current, { kind: 'suspend', reason: '用户暂停', pauseReason: 'user' })
+        }
+        return result
+      })
+      const stopped = await originalExecute(namespace, started.run.id, { tool: 'dreaming_write', args: { target: 'batch', actions: [
+        { target: 'directory', kind: 'write', content: '# 暂停前已保存\n' },
+        { target: 'directory', kind: 'write', content: '# 暂停后不应保存\n' },
+      ] } }, started.run.epoch) as any
+      executeSpy.mockRestore()
+      expect(stopped).toMatchObject({ succeeded: 1, stoppedEarly: true })
+      expect((await runtime.topicDirectoryMd.read(namespace)).content).toContain('暂停前已保存')
+      const resumed = await runtime.adminDreamingControl(namespace, 'resume', started.run.id) as { run: { epoch: number } }
+      await runtime.dreamingExecute(namespace, started.run.id, { tool: 'dreaming_finish', args: { summary: '整理了长期记忆地图。' } }, resumed.run.epoch)
+      const finished = await runtime.adminDreamingStatus(namespace) as any
+      const letter = await runtime.adminDailyLetterView(namespace, finished.letterDates[0])
+      expect(letter).toMatchObject({ source: 'briefing', paragraphs: ['整理了长期记忆地图。'], reports: [{ id: started.run.id, changes: { items: expect.arrayContaining([expect.objectContaining({ kind: 'directory-md' })]) } }] })
     } finally {
       await runtime.close()
     }

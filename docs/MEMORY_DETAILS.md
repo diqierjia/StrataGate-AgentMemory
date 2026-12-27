@@ -115,9 +115,11 @@ Records also need an appropriate scope: for example, “Align the arrows in this
 ## 3b. Dreaming controls & Daily Letters
 
 - **Multiple entry points:** Start, pause, resume, or open the live Dreaming session from the **Overview**, **Topic directory**, or **More → Advanced settings**.
-- **Persistent switches & daily token budget:** Under **More → Advanced settings**, you can persistently enable or disable automatic Dreaming and Daily Letters, set a **daily token budget** (default 5,000,000 tokens/day; `0` for unlimited), and inspect today's usage progress bar. Disabling automatic Dreaming or reaching the daily budget immediately halts active automatic runs across workspaces without interrupting manually triggered runs.
+- **Automatic runs and daily budget:** Control automatic Dreaming per workspace. The default daily budget is 5,000,000 tokens with cache reads weighted at 0.1; `0` means unlimited. The former letter setting remains for compatibility.
 - **Unread source reminder:** When Dreaming creates or updates an Event referencing source messages whose full body has not yet been read, the write succeeds while returning `unreadSourceMessageIds` and a warning reminding the agent to verify facts if needed.
-- **Daily Letters:** Separate from daily notes, the assistant archives at most one handwritten-style letter per workspace after a day rolls over, reflecting on concrete progress from that day's sessions. Letters open from the **Overview** page and include an expandable footer summarizing Events and reusable experiences organized by Dreaming that day (including which Events were kept after merges). Built-in per-day backoff and a 24-hour circuit breaker prevent repeated retry spend on failures.
+- **Low-frequency automatic runs:** After the idle and cooldown conditions, Dreaming starts for at least five new Events, experiences needing review, terminal failed jobs, or an existing map needing review. Manual runs have no minimum Event count.
+- **First view and batch writes:** The first task includes the map content and version, existing experiences, and Event summary previews. The agent can read details on demand and submit batch writes with per-item results.
+- **Dreaming briefings:** Daily briefings are generated deterministically from reports and finish summaries, with no extra model call. Historical letters and reversible change records remain available.
 
 See [Dreaming maintenance details (Chinese)](dreaming-agent.md).
 

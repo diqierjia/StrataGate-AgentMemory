@@ -2112,33 +2112,6 @@ describe('structured memory operation accounting', () => {
     expect(result.topics[0]!.overview[0]!.title).toBeUndefined()
   })
 
-  it('Issue #190: trims oversized dailyLetter input, uses 4096 output budget, and breaks immediately on max-tokens', async () => {
-    const hugeMessages = Array.from({ length: 40 }, (_, index) => ({
-      role: index % 2 === 0 ? 'user' : 'assistant',
-      text: `第 ${index} 条长消息：` + '这是一段重复的长文本用于触发每日来信上下文裁剪。'.repeat(30),
-    }))
-    const { bridge, session, calls } = modelBridge(
-      [{ text: '{"title":"截断', finish: 'max-tokens' }, { tool: { title: '不应重试', paragraphs: ['x'], signature: 's' } }],
-      { resolveModelInfo: async () => ({ context: { contextWindow: 8_000 } }) },
-    )
-    const recorder = new DiagnosticsRecorder(':memory:')
-    bridge.setDiagnostics(recorder, () => 'test:letter')
-    try {
-      await expect(bridge.run(session, () => bridge.writeDailyLetter({ date: '2026-11-23', messages: hugeMessages }, '')))
-        .rejects.toThrow()
-      // Must break on first max-tokens instead of retrying 2-3 times.
-      expect(calls).toHaveBeenCalledTimes(1)
-      const sentPayload = JSON.parse(calls.mock.calls[0]![0].messages[0].content[0].text)
-      expect(sentPayload.messages.length).toBeLessThan(40)
-      expect(calls.mock.calls[0]![0].maxTokens).toBeGreaterThanOrEqual(1024)
-      expect(calls.mock.calls[0]![0].maxTokens).toBeLessThanOrEqual(4096)
-      // Failed call with missing adapter usage must still record estimated tokens for accounting.
-      const diag = recorder.snapshot('test:letter').stages.dailyLetter!
-      expect(diag.estimatedUsageCalls).toBe(1)
-      expect(diag.estimatedInputTokens).toBeGreaterThan(0)
-    } finally { recorder.close() }
-  })
-
   it('Issue #190: compacts oversized summarizer messages to fit context window and uses 4096 output budget for default config', async () => {
     const { bridge, session, calls } = modelBridge(
       [{ tool: { l0Title: '长对话摘要', l0Tags: ['长对话'], l1Summary: '已压缩处理。', l2Keypoints: ['要点'], shouldExtract: false } }],

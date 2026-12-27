@@ -461,7 +461,7 @@
             h('option', { value: 'current' }, '仅当前工作区'))),
         h('li', { key: 'graph', className: 'sg-more-embed' }, h(GraphSettingsPanel, { state: graphSettings, refresh })),
         ...renderParamRows(longTermParams, longTermChangedKeys),
-        goRow('dreaming', 'Dreaming', '自动 Dreaming 开关、每日来信与 Token 上限', 'dreaming'),
+        goRow('dreaming', 'Dreaming', '自动 Dreaming 开关与 Token 上限', 'dreaming'),
       ]
       return h(React.Fragment, null,
         h('div', { className: 'sg-pg-head' }, h('h2', null, '更多')),

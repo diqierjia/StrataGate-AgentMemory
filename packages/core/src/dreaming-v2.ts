@@ -34,6 +34,11 @@ export type DreamingEditResult = {
   warning?: string;
 };
 export type DreamingClaim = { id: string; owner: string; epoch: number };
+export const DREAMING_AUTO_MIN_EVENTS = 5;
+export function hasEnoughChangesForAutomaticDreaming(unit: DreamingUnit | undefined, options?: { minEvents?: number | undefined; terminalFailedJobs?: number | undefined; directoryNeedsInitOrReview?: boolean | undefined }): boolean {
+  return (unit?.eventIds.length ?? 0) >= (options?.minEvents ?? DREAMING_AUTO_MIN_EVENTS)
+    || (unit?.experienceIds?.length ?? 0) > 0 || (options?.terminalFailedJobs ?? 0) > 0 || Boolean(options?.directoryNeedsInitOrReview);
+}
 export const DREAMING_AUTO_INTERVAL = 24 * 60 * 60_000;
 export const DREAMING_IDLE_TIME = 30 * 60_000;
 
@@ -186,6 +191,10 @@ export function updateDreamingMemory(state: MemoryTopicState, run: DreamingRun, 
       run.status = 'paused'; run.leaseUntil = null; run.activity = '已暂停';
       return structuredClone(run);
     }
+    if (typeof command.summary === 'string' && command.summary.trim()) {
+      run.summary = command.summary.trim().slice(0, 1500);
+      (run.changes ??= { editedEvents: 0, deletedEvents: 0, experiences: 0, items: [] }).summary = run.summary;
+    }
     run.cursor++; run.idleCalls = 0; run.idleModelSteps = 0;
     delete run.lastToolSignature;
     if (run.cursor >= run.units.length) {
@@ -193,14 +202,7 @@ export function updateDreamingMemory(state: MemoryTopicState, run: DreamingRun, 
       run.status = 'completed'; delete run.pauseReason; run.leaseUntil = null; run.activity = '本轮整理完成';
       state.dreamingWatermark = { ...run.discoveryVersions };
       pruneSettledDreamingRun(run);
-      if (run.trigger === 'automatic' && command.letterTimeZone) {
-        const finishedAt = Date.parse(run.updatedAt);
-        const parts = new Intl.DateTimeFormat('en-CA', {
-          timeZone: command.letterTimeZone, year: 'numeric', month: '2-digit', day: '2-digit',
-        }).formatToParts(finishedAt);
-        const date = ['year', 'month', 'day'].map(type => parts.find(part => part.type === type)!.value).join('-');
-        run.letterJob = { date, timeZone: command.letterTimeZone, finishedAt };
-      }
+
     } else {
       run.phase = 'orient';
       run.activity = dreamingPhaseActivity('orient');

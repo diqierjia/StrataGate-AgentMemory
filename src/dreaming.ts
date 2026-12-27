@@ -34,7 +34,7 @@ function page<T>(items: T[], args: Record<string, unknown>): unknown {
 const DREAMING_DIRECTORY_OVERVIEW_MAX_CHAPTERS = 25
 const DREAMING_DIRECTORY_OVERVIEW_MAX_CHARS = 4500
 const DREAMING_SECTION_EVENTS_PREVIEW_LIMIT = 40
-const DREAMING_CHANGE_PREVIEW_LIMIT = 16
+const DREAMING_CHANGE_PREVIEW_LIMIT = 25
 const DREAMING_BLOATED_OVERVIEW_COUNT = 5
 const DREAMING_BLOATED_OVERVIEW_CHARS = 1500
 
@@ -42,7 +42,7 @@ function isBloatedSectionOverview(overviewCount: number, overviewChars: number):
   return overviewCount >= DREAMING_BLOATED_OVERVIEW_COUNT || overviewChars >= DREAMING_BLOATED_OVERVIEW_CHARS
 }
 
-function safeSlice(value: string, maxUnits: number): string {
+export function safeSlice(value: string, maxUnits: number): string {
   const maybeWellFormed = (value as string & { toWellFormed?: () => string }).toWellFormed
   const wellFormed = typeof maybeWellFormed === 'function' ? maybeWellFormed.call(value) : value
   if (wellFormed.length <= maxUnits) return wellFormed
@@ -187,6 +187,9 @@ export function listDreamingFailedJobs(memory: StrataGate, version = STRATAGATE_
 
 export interface DreamingDirectoryMdOrientInfo {
   exists: boolean
+  version: string
+  content?: string
+  truncated?: boolean
   estimatedTokens: number
   targetBudget: number
   overBudget: boolean
@@ -195,7 +198,7 @@ export interface DreamingDirectoryMdOrientInfo {
   chapterCount: number
   updatedAt: string | null
   warehouseTotal: number
-  warehousePreview: Array<{ id: string; title: string; createdAt: string; status: EventCard['status'] }>
+  warehousePreview: Array<{ id: string; title: string; createdAt: string; status: EventCard['status']; summaryPreview: string; truncated?: boolean }>
 }
 
 /** Deliberately bypasses Runtime's chat evidence batches and record-use hooks. */
@@ -610,20 +613,20 @@ export function dreamingPayload(
         || event.sourceMessageIds.some(id => batchMessageIds.has(id))
       ))
       .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt) || right.id.localeCompare(left.id))
-      .slice(0, 100)
+      .slice(0, 30)
       .map(eventPath)
     const otherBlocks = memory.listBlocks()
       .filter(block => !batchBlockIds.has(block.id)
         && block.l5Raw.some(message => visible.has(message.id))
         && (runBlockIds.has(block.id) || sameDay(block.createdAt)))
       .sort((left, right) => right.createdAt.localeCompare(left.createdAt) || right.id.localeCompare(left.id))
-      .slice(0, 60)
+      .slice(0, 20)
       .map(blockPath)
     const otherOpenMessages = memory.listOpenTail()
       .filter(message => !batchMessageIds.has(message.id)
         && visible.has(message.id)
         && (runMessageIds.has(message.id) || sameDay(message.createdAt)))
-      .slice(0, 60)
+      .slice(0, 20)
       .map(({ id, threadId, createdAt, role }) => ({ id, threadId, createdAt, role }))
     const otherNoteDates = [...runNoteDates].filter(date => !batchNoteDates.has(date))
     const todayAndChanged = {
@@ -633,7 +636,7 @@ export function dreamingPayload(
       ...(otherNoteDates.length ? { noteDates: otherNoteDates } : {}),
     }
     const visibleTopics = memory.listMemoryTopics(visibleEvents.map(event => event.id)).filter(topic => !topic.isFallback)
-    const directoryOverview = visibleTopics.length ? buildDreamingDirectoryOverview(visibleTopics) : null
+    const directoryOverview = !directoryMdInfo?.exists && visibleTopics.length ? buildDreamingDirectoryOverview(visibleTopics) : null
     const externalImportBlockIds = new Set(
       memory.listBlocks()
         .filter(block => block.threadId?.startsWith('external-import:') || block.l0Tags?.includes('external-memory-import'))
@@ -644,7 +647,11 @@ export function dreamingPayload(
       ? batchEvents.filter(event => (event.sourceBlockId !== undefined && externalImportBlockIds.has(event.sourceBlockId))
         || (event.sourceBlockIds?.some(id => externalImportBlockIds.has(id)) ?? false)).length
       : 0
+    const existingExperiences = memory.listExperiences(true).filter(item => item.status === 'active' || item.status === 'needs-review')
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
     return {
+      existingExperiences: existingExperiences.slice(0, 40).map(item => ({ id: item.id, title: item.title, scope: item.scope, status: item.status, contentPreview: safeSlice(item.content, 120) })),
+      ...(existingExperiences.length > 40 ? { existingExperiencesTotal: existingExperiences.length } : {}),
       scope: 'memory', phase: run.phase ?? 'orient', trigger: run.trigger,
       currentDate: today, timeZone,
       recentSessions,
@@ -665,6 +672,9 @@ export function dreamingPayload(
         ? {
             directoryMd: {
               exists: directoryMdInfo.exists,
+              version: directoryMdInfo.version,
+              ...(directoryMdInfo.content !== undefined ? { content: directoryMdInfo.content } : {}),
+              ...(directoryMdInfo.truncated ? { truncated: true } : {}),
               estimatedTokens: directoryMdInfo.estimatedTokens,
               targetBudget: directoryMdInfo.targetBudget,
               overBudget: directoryMdInfo.overBudget,
