@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { DatabaseSync } from 'node:sqlite'
 import type { GenerateOptions, StreamChunk, TokenUsage } from '@deepseek-ai/dsh-llm'
-import { estimateTokens } from '@diqier/stratagate'
+import { estimateTokens, ExtractionPausedError } from '@diqier/stratagate'
 
 const DAY = 86_400_000
 export const DREAMING_CACHE_READ_WEIGHT = 0.1
@@ -78,8 +78,9 @@ function isAbortError(error: unknown): boolean {
 }
 
 export function diagnosticCategory(error: unknown): string {
-  if (isAbortError(error)) return 'cancelled'
   const text = String(error instanceof Error ? error.message : error ?? '')
+  if (error instanceof ExtractionPausedError || /Event extraction shared (?:call\/time|token) budget exhausted/i.test(text)) return 'budget-paused'
+  if (isAbortError(error)) return 'cancelled'
   if (/timeout|timed out|超时/i.test(text)) return 'timeout'
   if (/429|rate.?limit/i.test(text)) return 'rate-limit'
   if (/401|403|unauthori|forbidden|credential/i.test(text)) return 'authentication'
@@ -344,36 +345,20 @@ export class DiagnosticsRecorder {
 
 /** Pass every chunk through unchanged; only final usage counters are retained. */
 export async function* observeModelStream(recorder: DiagnosticsRecorder, scope: DiagnosticScope,
-  options: Pick<GenerateOptions, 'provider' | 'model'>, next: () => AsyncIterable<StreamChunk>): AsyncIterable<StreamChunk> {
+  options: Pick<GenerateOptions, 'provider' | 'model'>, next: () => AsyncIterable<StreamChunk>,
+  abandonSignal?: AbortSignal): AsyncIterable<StreamChunk> {
   const start = Date.now()
   let usage: TokenUsage | undefined
   let finished = false
   let failure: unknown
   let cancelled = false
+  let recorded = false
   let streamedOutput = ''
   let overflowOutputChars = 0
   scope.calls = (scope.calls ?? 0) + 1
-  try {
-    for await (const chunk of next()) {
-      if (chunk.type === 'usage') usage = chunk.usage
-      else if (chunk.type === 'text-delta' || chunk.type === 'reasoning-delta' || chunk.type === 'tool-call-delta') {
-        const delta = chunk.type === 'tool-call-delta' ? chunk.argumentsDelta ?? '' : chunk.text
-        if (delta) {
-          if (streamedOutput.length < 400_000) streamedOutput += delta
-          else overflowOutputChars += delta.length
-        }
-      }
-      if (chunk.type === 'finish') {
-        finished = true
-        if (chunk.reason.kind === 'error' || chunk.reason.kind === 'aborted') {
-          cancelled = chunk.reason.kind === 'aborted'
-          failure = cancelled ? Object.assign(new Error(chunk.reason.failure?.message ?? 'aborted'), { name: 'AbortError' }) : chunk.reason.failure.message
-        } else if (chunk.reason.kind === 'max-tokens') failure = 'max-tokens'
-      }
-      yield chunk
-    }
-  } catch (error) { failure = error; cancelled = isAbortError(error); throw error }
-  finally {
+  const recordOnce = () => {
+    if (recorded) return
+    recorded = true
     const valid = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n) && n >= 0
     const known = usage && valid(usage.inputTokens) && valid(usage.outputTokens)
     const counters: Counters = { modelCalls: 1, modelFailed: failure !== undefined && !cancelled ? 1 : 0,
@@ -414,5 +399,37 @@ export async function* observeModelStream(recorder: DiagnosticsRecorder, scope: 
       }
     }
     recorder.record(scope, counters, { model: `${options.provider}/${options.model}`, ...(failure !== undefined ? { error: failure } : {}) })
+  }
+  const onAbandon = () => {
+    if (recorded || finished) return
+    const reason = abandonSignal?.reason
+    failure = reason !== undefined ? reason : Object.assign(new Error('aborted'), { name: 'AbortError' })
+    cancelled = isAbortError(failure) || failure instanceof ExtractionPausedError
+    recordOnce()
+  }
+  abandonSignal?.addEventListener('abort', onAbandon, { once: true })
+  try {
+    for await (const chunk of next()) {
+      if (chunk.type === 'usage') usage = chunk.usage
+      else if (chunk.type === 'text-delta' || chunk.type === 'reasoning-delta' || chunk.type === 'tool-call-delta') {
+        const delta = chunk.type === 'tool-call-delta' ? chunk.argumentsDelta ?? '' : chunk.text
+        if (delta) {
+          if (streamedOutput.length < 400_000) streamedOutput += delta
+          else overflowOutputChars += delta.length
+        }
+      }
+      if (chunk.type === 'finish') {
+        finished = true
+        if (chunk.reason.kind === 'error' || chunk.reason.kind === 'aborted') {
+          cancelled = chunk.reason.kind === 'aborted'
+          failure = cancelled ? Object.assign(new Error(chunk.reason.failure?.message ?? 'aborted'), { name: 'AbortError' }) : chunk.reason.failure.message
+        } else if (chunk.reason.kind === 'max-tokens') failure = 'max-tokens'
+      }
+      yield chunk
+    }
+  } catch (error) { failure = error; cancelled = isAbortError(error) || error instanceof ExtractionPausedError; throw error }
+  finally {
+    abandonSignal?.removeEventListener('abort', onAbandon)
+    recordOnce()
   }
 }
