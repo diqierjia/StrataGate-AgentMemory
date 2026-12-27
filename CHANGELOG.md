@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.49
+
+- 修复后台 Event 提取进行中撞上共享波次 deadline（360s）时被误报为单次模型超时（如 `timed out after 1857ms`）并错扣重试次数的问题（Refs #290，PR #296）：
+  - **解耦共享波次超时与单次调用超时**：`consumeStructuredStream` 区分 `structuredTaskTimeoutMs` 与共享波次剩余时间；当共享 deadline 先到期时确定性抛出 `ExtractionPausedError`（消除 `controller.abort` 引发的 `AbortError` / `finish: aborted` 竞态），在 `finally` 完成真实 token 核销后重建准确 checkpoint，并仅在流实际启动后计入调用数；
+  - **清晰区分诊断分类**：`diagnosticCategory` 新增 `budget-paused` 分类，将共享预算暂停从普通 `timeout`、用户取消与 provider 故障中剥离；`observeModelStream` 新增可选 `abandonSignal` 与一次性 `recordOnce()`，确保即使适配器忽略 abort 挂起也能立即记为 `modelCancelled: 1, modelFailed: 0, category: 'budget-paused'` 且不污染 `operationsFailed`。
+
 ## 0.4.48
 
 - 重构 Dreaming 效率机制并将每日来信升级为零成本整理简报，保留模型全局自主权与现有每日预算体系（PR #293）：
