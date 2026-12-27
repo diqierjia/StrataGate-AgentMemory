@@ -38,6 +38,8 @@ describe('Issue #265 P0: event_vectors binary BLOB storage and Float32Array cach
     const filename = await tempDb('sg-vec-blob-');
     const storage = new SqliteStorage({ filename });
     try {
+      const seed = await StrataGate.openWithStorage({ storage, namespace: 'ns', idFactory: () => 'evt_1' });
+      await seed.recordAgentEvent({ content: 'vector fixture' });
       const vec = Array.from({ length: 128 }, (_, i) => (i % 2 === 0 ? 0.5 : -0.25));
       storage.setEventVector('ns', 'evt_1', 'embed-a', 128, vec, 'hash-1');
 
@@ -138,6 +140,11 @@ describe('Issue #265 P0: event_vectors binary BLOB storage and Float32Array cach
     const a = new SqliteStorage({ filename });
     const b = new SqliteStorage({ filename });
     try {
+      const seed = await StrataGate.openWithStorage({ storage: a, namespace: 'ns', idFactory: () => 'evt_1' });
+      await seed.recordAgentEvent({ content: 'first preference' });
+      const loaded = (await a.load('ns'))!;
+      loaded.snapshot.agentEvents.push(...['evt_2', 'evt_3'].map(id => ({ ...structuredClone(loaded.snapshot.agentEvents[0]!), id })));
+      await a.save('ns', loaded.snapshot, loaded.revision);
       a.setEventVector('ns', 'evt_1', 'm', 3, [1, 0, 0], 'h1');
       const first = a.listEventFloat32Vectors('ns', 'm');
       const second = a.listEventFloat32Vectors('ns', 'm');

@@ -90,11 +90,18 @@ function card(overrides: Record<string, unknown> = {}): EventCard {
   } as unknown as EventCard
 }
 
+async function seedCard(storage: SqliteStorage): Promise<void> {
+  const memory = await StrataGate.openWithStorage({ storage, namespace: 'ns', idFactory: () => 'card-1' })
+  const event = await memory.recordAgentEvent({ content: 'the team uses pnpm' })
+  expect(event.eventId).toBe('card-1')
+}
+
 describe('① rewritten card body invalidates its vector', () => {
   it('stores and returns the content fingerprint', async () => {
     const root = await workspace('stratagate-vector-hash-')
     const storage = new SqliteStorage({ filename: join(root, 'memory.db') })
     try {
+      await seedCard(storage)
       const before = eventContentHash(card())
       storage.setEventVector('ns', 'card-1', MODEL, 2, [1, 0], before)
       expect(storage.getEventVector('ns', 'card-1', MODEL)?.contentHash).toBe(before)
@@ -116,6 +123,7 @@ describe('① rewritten card body invalidates its vector', () => {
     const file = join(root, 'memory.db')
     const storage = new SqliteStorage({ filename: file })
     try {
+      await seedCard(storage)
       storage.setEventVector('ns', 'card-1', MODEL, 2, [1, 0])
       expect(storage.getEventVector('ns', 'card-1', MODEL)?.contentHash).toBeNull()
       // Re-writing with a fingerprint is what the read path triggers.
@@ -132,6 +140,7 @@ describe('① rewritten card body invalidates its vector', () => {
     const root = await workspace('stratagate-vector-drop-')
     const storage = new SqliteStorage({ filename: join(root, 'memory.db') })
     try {
+      await seedCard(storage)
       storage.setEventVector('ns', 'card-1', MODEL, 2, [1, 0], eventContentHash(card()))
       expect(storage.deleteEventVector('ns', 'card-1')).toBe(1)
       expect(storage.getEventVector('ns', 'card-1', MODEL)).toBeNull()

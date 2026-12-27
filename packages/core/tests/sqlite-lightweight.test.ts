@@ -81,33 +81,35 @@ describe('lightweight SQLite access', () => {
     } finally { db.close(); }
   });
 
-  it('migrates existing orphans once and sweeps only dirty namespaces after inserts and event deletion', async () => {
+  it('migrates legacy dirty namespaces and filters external deletes on readonly and writable connections', async () => {
     const { filename, memory } = await fixture();
     const event = await memory.recordAgentEvent({ content: 'A real vector event' });
     memory.setEventVector(event.eventId!, 'model', 2, [1, 0]);
     await memory.close();
     let db = new Database(filename);
-    db.exec('DROP TRIGGER event_vectors_orphan_insert; DROP TRIGGER events_orphan_delete; DROP TRIGGER agent_events_orphan_delete; DROP TABLE event_vectors_orphan_dirty');
+    db.exec(`CREATE TABLE event_vectors_orphan_dirty (namespace TEXT PRIMARY KEY) STRICT;
+      CREATE TRIGGER event_vectors_orphan_insert AFTER INSERT ON event_vectors BEGIN INSERT OR IGNORE INTO event_vectors_orphan_dirty VALUES (new.namespace); END;
+      CREATE TRIGGER event_vectors_orphan_update AFTER UPDATE ON event_vectors BEGIN INSERT OR IGNORE INTO event_vectors_orphan_dirty VALUES (new.namespace); END;
+      CREATE TRIGGER events_orphan_delete AFTER DELETE ON events BEGIN INSERT OR IGNORE INTO event_vectors_orphan_dirty VALUES (old.namespace); END;
+      CREATE TRIGGER agent_events_orphan_delete AFTER DELETE ON agent_events BEGIN INSERT OR IGNORE INTO event_vectors_orphan_dirty VALUES (old.namespace); END;`);
     db.prepare('INSERT INTO event_vectors(namespace,event_id,model,dimension,vector_json,created_at) VALUES (?,?,?,?,?,?)').run('old', 'orphan', 'model', 2, '[1,0]', 'now');
     db.close();
-    let storage = new SqliteStorage({ filename }); storage.close();
+    const storage = new SqliteStorage({ filename });
     db = new Database(filename);
-    expect(db.prepare('SELECT * FROM event_vectors_orphan_dirty').all()).toEqual([]);
+    expect(db.prepare("SELECT name FROM sqlite_master WHERE name IN ('event_vectors_orphan_dirty','event_vectors_orphan_insert','event_vectors_orphan_update','events_orphan_delete','agent_events_orphan_delete')").all()).toEqual([]);
     expect(db.prepare('SELECT * FROM event_vectors WHERE namespace = ?').all('old')).toEqual([]);
-    db.prepare('INSERT INTO event_vectors(namespace,event_id,model,dimension,vector_json,created_at) VALUES (?,?,?,?,?,?)').run('other', 'orphan', 'model', 2, '[1,0]', 'now');
+    const readonly = new SqliteStorage({ filename, readonly: true });
+    expect(readonly.listEventVectorIds('ns', 'model').has(event.eventId!)).toBe(true);
+    expect(storage.listEventVectorIds('ns', 'model').has(event.eventId!)).toBe(true);
     db.prepare('DELETE FROM agent_events WHERE namespace = ? AND id = ?').run('ns', event.eventId);
-    expect(db.prepare('SELECT namespace FROM event_vectors_orphan_dirty ORDER BY namespace').all()).toEqual([{ namespace: 'ns' }, { namespace: 'other' }]);
-    db.close(); storage = new SqliteStorage({ filename }); storage.close();
-    db = new Database(filename);
-    expect(db.prepare('SELECT * FROM event_vectors_orphan_dirty').all()).toEqual([]);
-    expect(db.prepare('SELECT * FROM event_vectors').all()).toEqual([]); db.close();
-    const prepare = vi.spyOn(DatabaseSync.prototype, 'prepare');
-    try {
-      storage = new SqliteStorage({ filename }); storage.close();
-      const statements = prepare.mock.calls.map(([sql]) => sql);
-      expect(statements.some(sql => /DELETE FROM event_vectors WHERE namespace/i.test(sql))).toBe(false);
-    } finally { prepare.mockRestore(); }
-    db = new Database(filename); expect(db.prepare('SELECT * FROM event_vectors_orphan_dirty').all()).toEqual([]); db.close();
+    expect(readonly.listEventVectorIds('ns', 'model').size).toBe(0);
+    expect(readonly.getEventVector('ns', event.eventId!, 'model')).toBeNull();
+    expect(db.prepare('SELECT * FROM event_vectors WHERE namespace = ?').all('ns')).toHaveLength(1);
+    expect(storage.listEventVectorIds('ns', 'model').size).toBe(0);
+    expect(db.prepare('SELECT * FROM event_vectors WHERE namespace = ?').all('ns')).toEqual([]);
+    storage.setEventVector('ns', event.eventId!, 'model', 2, [1, 0]);
+    expect(db.prepare('SELECT * FROM event_vectors WHERE namespace = ?').all('ns')).toEqual([]);
+    readonly.close(); storage.close(); db.close();
   });
 
   it('reads metadata on readonly connections and updates only changed settings with a revision bump', async () => {
