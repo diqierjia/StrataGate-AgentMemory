@@ -70,6 +70,7 @@ function loadSupportHelpers(stateValues: unknown[] = [], globals: Record<string,
     useRef: (initial: unknown) => ({ current: initial }),
   }
   const plugin = definition.factory((name: string) => {
+    if (name === '@deepseek-ai/dsh-client-ui-primitives' && globals.primitives) return globals.primitives
     if (name !== 'react') throw new Error(`unexpected client dependency: ${name}`)
     return React
   })
@@ -123,7 +124,7 @@ describe('StrataGate Web client contract', () => {
     stateValues.push(feed.snapshot)
     const rendered = MemoryCitationTail({ matched: { turn: 7, citations: [], retrievalGroups: [] }, sessionId: 'session-1', useSession: (select: any) => select({ turnEnds: new Map([[7, true]]), running: false }) })
     expect(JSON.stringify(rendered)).toContain('本回答引用了 1 条记忆')
-    expect(JSON.stringify(rendered)).toContain('M1')
+    expect(JSON.stringify(rendered)).toContain('[1]')
     const session = (select: any) => select({ turnEnds: new Map([[7, true]]), running: false })
     const emptyFeed = { turns: new Map([[7, { ...snapshot, adoptedCites: [] }]]), loaded: true }
     const emptyTail = loadSupportHelpers([emptyFeed], { AbortController }).MemoryCitationTail({ matched: { turn: 7, citations: [], retrievalGroups: [] }, sessionId: 'empty', useSession: session })
@@ -138,6 +139,29 @@ describe('StrataGate Web client contract', () => {
       expect(JSON.stringify(tree)).toContain(label)
     }
   })
+  it('renumbers adopted citations and hides duplicate expand groups', () => {
+    const { normalizeInlineTurnSnapshot } = loadSupportHelpers()
+    const item = (cite: string) => ({ cite, target: { citation: { id: cite, kind: 'event' } } })
+    const result = normalizeInlineTurnSnapshot({ turn: 1, items: [item('[M1]'), item('[M5]')], adoptedCites: ['[M5]', '[M1]'], retrievalGroups: [
+      { origin: 'search', cites: ['[M5]'] }, { origin: 'expand', cites: ['[M5]'] }, { origin: 'expand', cites: ['[M1]'] },
+    ] })
+    expect(result.citations.map((citation: any) => [citation.cite, citation.displayIndex])).toEqual([['[M5]', 1], ['[M1]', 2]])
+    expect(result.retrievalGroups.map((group: any) => group.origin)).toEqual(['search', 'expand'])
+    expect(result.retrievalGroups[1].memories[0].cite).toBe('[M1]')
+  })
+
+  it('uses native Pill and Tag for entity and citation status', () => {
+    const Pill = function Pill() {}
+    const Tag = function Tag() {}
+    const selected = { id: 'e', kind: 'event', title: 'Event', cite: '[M5]', displayIndex: 1, adopted: true, inlineMode: true }
+    const helpers = loadSupportHelpers([null, false, selected], { primitives: { Pill, Tag }, AbortController })
+    expect(helpers.NodePill({ node: { id: 'n', name: 'Node', type: 'project' }, onClick: () => {} })[0]).toBe(Pill)
+    expect(helpers.StaticEntityPill({ name: 'Alice' })[0]).toBe(Tag)
+    const tree = helpers.MemoryCitationTail({ matched: { turn: 1, citations: [selected], retrievalGroups: [] } })
+    const hasTag = (value: any): boolean => Array.isArray(value) && (value[0] === Tag || value.some(hasTag))
+    expect(hasTag(tree)).toBe(true)
+  })
+
   it('uses the session-resolved namespace for chat and authoritative project titles', async () => {
     const fetch = vi.fn(async (_url: string) => ({ ok: true, json: async () => ({ namespace: 'dsh:workspace:B', activeThreadId: 'session-b', items: [], total: 0 }) }))
     const { shortTermFeed, refreshShortTermFeed, projectName } = loadSupportHelpers([], { fetch, AbortController, DOMException })

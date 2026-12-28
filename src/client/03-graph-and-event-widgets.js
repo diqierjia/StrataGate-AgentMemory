@@ -302,16 +302,19 @@
 
     function NodePill({ node, onClick }) {
       const meta = NODE_META[node.type] || ['实体', '#64748b', '•']
-      return h('button', {
-        type: 'button',
+      const props = {
         className: 'sg-entity-pill',
         onPointerDown: (event) => event.stopPropagation(),
         onClick: (event) => { event.stopPropagation(); onClick?.(event) },
         title: '在知识图谱中查看 ' + node.name,
-      }, h('span', { style: { color: meta[1] }, 'aria-hidden': 'true' }, meta[2]), node.name)
+      }
+      const icon = h('span', { style: { color: meta[1] }, 'aria-hidden': 'true' }, meta[2])
+      if (DshPill) return h(DshPill, props, icon, node.name)
+      return h('button', { type: 'button', ...props }, icon, node.name)
     }
 
     function StaticEntityPill({ name }) {
+      if (DshTag) return h(DshTag, { tone: 'neutral', className: 'sg-entity-pill sg-entity-pill-static' }, name)
       return h('span', { className: 'sg-entity-pill sg-entity-pill-static' }, name)
     }
 

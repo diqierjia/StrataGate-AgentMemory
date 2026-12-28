@@ -798,28 +798,42 @@
       return String(cite || '').replace(/^\[|\]$/g, '')
     }
 
+    function citationDisplayLabel(citation) {
+      if (Number.isInteger(citation?.displayIndex) && citation.displayIndex > 0) return '[' + citation.displayIndex + ']'
+      return citation?.cite ? citeBadgeText(citation.cite) : ''
+    }
+
     function normalizeInlineTurnSnapshot(snapshot) {
       if (!snapshot || !Array.isArray(snapshot.items) || snapshot.items.length === 0) return null
-      const adoptedSet = new Set(Array.isArray(snapshot.adoptedCites) ? snapshot.adoptedCites : [])
+      const adoptedList = Array.isArray(snapshot.adoptedCites) ? snapshot.adoptedCites : []
+      const adoptedOrder = new Map()
+      for (const cite of adoptedList) {
+        if (!adoptedOrder.has(cite)) adoptedOrder.set(cite, adoptedOrder.size + 1)
+      }
       const itemByCite = new Map()
       const allMemories = []
       for (const item of snapshot.items) {
         const raw = item?.target?.citation
         if (!raw) continue
+        const displayIndex = adoptedOrder.get(item.cite) || null
         const memory = {
           ...raw,
           namespace: item.target?.namespace || raw.namespace || snapshot.namespace,
           workspace: item.target?.workspace || raw.workspace,
           cite: item.cite,
+          displayIndex,
           origin: item.origin || 'search',
           batchId: 'turn:' + snapshot.turn + ':' + (item.cite || raw.id),
         }
         itemByCite.set(item.cite, memory)
         allMemories.push(memory)
       }
-      const citations = allMemories.filter((memory) => adoptedSet.has(memory.cite))
+      const citations = allMemories
+        .filter((memory) => memory.displayIndex !== null)
+        .sort((left, right) => left.displayIndex - right.displayIndex)
       const rawGroups = Array.isArray(snapshot.retrievalGroups) ? snapshot.retrievalGroups : []
       let searchRound = 0
+      const seenBeforeExpand = new Set()
       const retrievalGroups = []
       for (let index = 0; index < rawGroups.length; index++) {
         const group = rawGroups[index]
@@ -828,6 +842,8 @@
           .map((cite) => itemByCite.get(cite))
           .filter(Boolean)
         if (memories.length === 0) continue
+        if (origin === 'expand' && memories.every((memory) => seenBeforeExpand.has(memory.cite))) continue
+        for (const memory of memories) seenBeforeExpand.add(memory.cite)
         if (origin === 'search') searchRound += 1
         const title = origin === 'auto'
           ? '自动召回 · 提供 ' + memories.length + ' 条'
@@ -866,6 +882,122 @@
       }
     }
 
+    function decorateInlineCitationsInRoot(root, citeMap, onOpen, restorers) {
+      if (!root || typeof document === 'undefined' || typeof document.createTreeWalker !== 'function') return
+      const skipSelector = 'code, pre, a, button, textarea, input, script, style, [data-sg-inline-cite-host], [data-sg-inline-cite]'
+      const walker = document.createTreeWalker(root, 4)
+      const textNodes = []
+      let current = walker.nextNode()
+      while (current) {
+        const value = current.nodeValue || ''
+        if (value.includes('[M') || value.includes('[ M')) {
+          const parent = current.parentElement
+          if (parent && !parent.closest(skipSelector)) textNodes.push(current)
+        }
+        current = walker.nextNode()
+      }
+      const pattern = /\[\s*(M[1-9]\d*(?:\s*[,，、]\s*M[1-9]\d*)*)\s*\]/gu
+      for (const node of textNodes) {
+        const text = node.nodeValue || ''
+        pattern.lastIndex = 0
+        let lastIndex = 0
+        let matchedAny = false
+        const fragment = document.createDocumentFragment()
+        let match = pattern.exec(text)
+        while (match) {
+          const codes = [...match[1].matchAll(/M[1-9]\d*/gu)].map((item) => '[' + item[0] + ']')
+          const resolvedItems = codes.map((code) => ({ code, citation: citeMap.get(code) || null }))
+          if (resolvedItems.some((item) => item.citation)) {
+            if (match.index > lastIndex) fragment.appendChild(document.createTextNode(text.slice(lastIndex, match.index)))
+            for (const entry of resolvedItems) {
+              if (!entry.citation) {
+                fragment.appendChild(document.createTextNode(entry.code))
+                continue
+              }
+              const citation = entry.citation
+              const label = citationDisplayLabel(citation)
+              const button = document.createElement('button')
+              button.type = 'button'
+              button.className = 'sg-inline-cite'
+              button.dataset.sgInlineCite = String(citation.displayIndex || '')
+              button.dataset.sgCiteKey = citation.cite
+              button.textContent = label
+              button.title = '引用 ' + label + '：' + (citation.title || citationKindLabel(citation))
+              button.setAttribute('aria-label', '查看记忆引用 ' + label + '：' + (citation.title || ''))
+              button.addEventListener('click', (event) => {
+                event.preventDefault()
+                event.stopPropagation()
+                onOpen(citation)
+              })
+              fragment.appendChild(button)
+            }
+            matchedAny = true
+            lastIndex = match.index + match[0].length
+          }
+          match = pattern.exec(text)
+        }
+        if (!matchedAny || !node.parentNode) continue
+        if (lastIndex < text.length) fragment.appendChild(document.createTextNode(text.slice(lastIndex)))
+        const host = document.createElement('span')
+        host.className = 'sg-inline-cite-host'
+        host.dataset.sgInlineCiteHost = 'true'
+        host.appendChild(fragment)
+        node.parentNode.replaceChild(host, node)
+        restorers.push({ host, original: node })
+      }
+    }
+
+    function useInlineProseCitations(tailRef, turnNumber, citations, enabled, openRef) {
+      const signature = enabled && Array.isArray(citations) && citations.length
+        ? citations.map((item) => item.cite + '=' + item.displayIndex + ':' + (item.title || '')).join('|')
+        : ''
+      React.useEffect(() => {
+        if (!signature || typeof document === 'undefined') return undefined
+        const tailEl = tailRef.current
+        if (!tailEl || typeof tailEl.closest !== 'function') return undefined
+        const turnText = String(turnNumber)
+        const citeMap = new Map(citations.map((item) => [item.cite, item]))
+        const restorers = []
+        const applyPass = () => {
+          try {
+            const seat = tailEl.closest('[data-chat-turn]')
+            const list = seat?.parentElement || document
+            const targets = Array.from(list.querySelectorAll('[data-chat-turn="' + turnText + '"][data-chat-flow-kind="assistant-step"]'))
+            for (const target of targets) {
+              decorateInlineCitationsInRoot(target, citeMap, (citation) => openRef.current?.(citation, true), restorers)
+            }
+          } catch {}
+        }
+        applyPass()
+        let observer = null
+        try {
+          const seat = tailEl.closest('[data-chat-turn]')
+          const list = seat?.parentElement
+          if (list && typeof MutationObserver === 'function') {
+            let scheduled = false
+            observer = new MutationObserver(() => {
+              if (scheduled) return
+              scheduled = true
+              window.requestAnimationFrame(() => {
+                scheduled = false
+                applyPass()
+              })
+            })
+            observer.observe(list, { childList: true, subtree: true, characterData: true })
+          }
+        } catch {}
+        return () => {
+          observer?.disconnect()
+          for (let index = restorers.length - 1; index >= 0; index--) {
+            const entry = restorers[index]
+            try {
+              if (entry.host.parentNode) entry.host.parentNode.replaceChild(entry.original, entry.host)
+            } catch {}
+          }
+        }
+      }, [signature, turnNumber])
+    }
+
     function inlineReferenceToggleLabel(matched) {
       const total = Number(matched.retrievedCount || 0)
       const autoCount = Number(matched.autoCount || 0)
@@ -880,11 +1012,14 @@
     function RetrievalProcessPanel({ retrievalGroups, retrievedCount, citations, open, mode = 'legacy' }) {
       const isInline = mode === 'inline'
       const adoptedRefs = new Set(citations.map((citation) => isInline && citation.cite ? citation.cite : citation.evidenceRef))
+      const inlineCountText = retrievalGroups.length > 1
+        ? retrievalGroups.length + ' 步 · 共参考 ' + retrievedCount + ' 条'
+        : '共参考 ' + retrievedCount + ' 条'
       return h('section', { className: 'sg-retrieved-panel', 'aria-label': isInline ? '本轮参考记忆' : '本次记忆检索过程' },
         h('div', { className: 'sg-retrieved-heading' },
           h('strong', null, isInline ? '本轮参考记忆' : '检索过程'),
           h('span', null, isInline
-            ? retrievalGroups.length + ' 组 · 共提供 ' + retrievedCount + ' 条'
+            ? inlineCountText
             : retrievalGroups.length + ' 轮 · 共返回 ' + retrievedCount + ' 条')),
         retrievalGroups.map((group, groupIndex) => {
           const gateLabel = isInline ? '' : evidenceGateLabel(group)
@@ -901,8 +1036,10 @@
                 ? adopted ? '回答引用' : (memory.origin === 'auto' ? '自动召回 · 未引用' : '检索参考 · 未引用')
                 : adopted ? '最终采用' : '检索到 · 未采用'
               return h('li', { key: (memory.batchId || group.batchId) + ':' + (memory.cite || memory.evidenceRef) }, h('button', { type: 'button', className: 'sg-retrieved-memory', title: memory.evidenceRef, onClick: () => open(memory, adopted) },
-                isInline && memory.cite
-                  ? h('span', { className: 'sg-retrieved-cite' + (adopted ? ' adopted' : '') }, citeBadgeText(memory.cite))
+                isInline
+                  ? (adopted && memory.displayIndex
+                    ? h('span', { className: 'sg-retrieved-cite adopted' }, citationDisplayLabel(memory))
+                    : h('span', { className: 'sg-retrieved-index', 'aria-hidden': 'true' }, '•'))
                   : h('span', { className: 'sg-retrieved-index', 'aria-hidden': 'true' }, memoryIndex + 1 + '.'),
                 h('span', { className: 'sg-retrieved-memory-kind' }, citationKindLabel(memory)),
                 h('span', { className: 'sg-retrieved-memory-title' }, memory.title),
@@ -932,6 +1069,8 @@
       const [detail, setDetail] = React.useState(null)
       const [loading, setLoading] = React.useState(false)
       const [error, setError] = React.useState('')
+      const tailRef = typeof React.useRef === 'function' ? React.useRef(null) : { current: null }
+      const openRef = typeof React.useRef === 'function' ? React.useRef(null) : { current: null }
       const close = () => { setSelected(null); setDetail(null); setError(''); setLoading(false) }
       const openGraphNode = (nodeId, event) => {
         event?.stopPropagation?.()
@@ -959,6 +1098,8 @@
           .catch((reason) => setError(String(reason?.message || reason)))
           .finally(() => setLoading(false))
       }
+      openRef.current = open
+      useInlineProseCitations(tailRef, resolved.turn, citations, showRetrieval && isInline && citations.length > 0, openRef)
       React.useEffect(() => {
         if (!selected) return undefined
         const onKeyDown = (event) => {
@@ -974,11 +1115,14 @@
           ? (selected.adopted ? '回答已引用' : (selected.origin === 'auto' ? '自动召回 · 未引用' : '检索参考 · 未引用'))
           : (selected.adopted ? '已用于回答' : '检索候选 · 未采用')
         : ''
+      const selectedKicker = selected
+        ? (selected.inlineMode && selected.displayIndex ? '引用 ' + citationDisplayLabel(selected) + ' · ' : '') + citationKindLabel(selected)
+        : ''
       return h(React.Fragment, null,
         shortTermStatusVisible(pluginSettings)
           ? h(ShortTermMemoryTurnStatus, { matched: legacyMatched, sessionId, useSession, useSessions, useWorkspaces })
           : null,
-        showRetrieval && citations.length ? h('div', { className: 'sg-answer-citations', 'data-testid': 'stratagate-answer-citations' },
+        showRetrieval && citations.length ? h('div', { ref: tailRef, className: 'sg-answer-citations', 'data-testid': 'stratagate-answer-citations' },
           h('div', { className: 'sg-answer-citations-head' },
             h('span', { className: 'sg-answer-citations-label' }, isInline ? '本回答引用了 ' + citations.length + ' 条记忆' : '本回答采用了 ' + citations.length + ' 条记忆'),
             retrievalGroups.length ? h('button', { type: 'button', className: 'sg-answer-process-link', 'aria-expanded': showRetrieved, onClick: () => setShowRetrieved((value) => !value) },
@@ -986,11 +1130,22 @@
               h('span', { className: 'sg-answer-retrieval-chevron ' + (showRetrieved ? 'open' : ''), 'aria-hidden': 'true' }, '›')) : null),
           h('div', { className: 'sg-answer-citations-list' }, citations.map((citation) => {
             const action = citationActionLabel(citation) || (isInline && citation.origin === 'auto' ? '自动召回' : '')
-            return h('button', { key: citation.batchId + ':' + (citation.cite || citation.evidenceRef), type: 'button', className: 'sg-answer-citation', title: citation.evidenceRef, onClick: () => open(citation, true) },
-              isInline && citation.cite ? h('span', { className: 'sg-answer-citation-cite' }, citeBadgeText(citation.cite)) : null,
-              h('span', { className: 'sg-answer-citation-kind' }, citationKindLabel(citation)),
-              h('span', { className: 'sg-answer-citation-title' }, citation.title),
-              action ? h('span', { className: 'sg-answer-citation-action' }, action) : null)
+            const badge = isInline ? citationDisplayLabel(citation) : ''
+            const chipProps = {
+              key: citation.batchId + ':' + (citation.cite || citation.evidenceRef),
+              className: 'sg-answer-citation',
+              title: citation.evidenceRef,
+              onClick: () => open(citation, true),
+            }
+            const chipBody = [
+              badge ? h('span', { key: 'cite', className: 'sg-answer-citation-cite' }, badge) : null,
+              h('span', { key: 'kind', className: 'sg-answer-citation-kind' }, citationKindLabel(citation)),
+              h('span', { key: 'title', className: 'sg-answer-citation-title' }, citation.title),
+              action ? h('span', { key: 'action', className: 'sg-answer-citation-action' }, action) : null,
+            ]
+            return DshPill
+              ? h(DshPill, chipProps, ...chipBody)
+              : h('button', { type: 'button', ...chipProps }, ...chipBody)
           })),
           showRetrieved && retrievalGroups.length ? h(RetrievalProcessPanel, { retrievalGroups, retrievedCount, citations, open, mode: resolved.mode }) : null) : null,
         showRetrieval && citations.length === 0 && retrievalGroups.length > 0 ? h('div', { className: 'sg-answer-retrieval', 'data-testid': 'stratagate-answer-retrieval-note' },
@@ -1001,9 +1156,11 @@
         showRetrieval && selected ? h('div', { className: 'sg-citation-overlay', onMouseDown: (event) => { if (event.target === event.currentTarget) close() } },
           h(InfoPopoverGroup, null, h('section', { className: 'sg-citation-dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': citationKindLabel(selected) + ' 详情' },
             h('header', { className: 'sg-citation-dialog-head' },
-              h('div', { className: 'sg-citation-dialog-heading' }, h('div', { className: 'sg-citation-dialog-kicker' }, (selected.inlineMode && selected.cite ? citeBadgeText(selected.cite) + ' · ' : '') + citationKindLabel(selected)), h('h3', { className: 'sg-citation-dialog-title' }, (selected.kind === 'event' ? detail?.events?.find((item) => item.id === selected.id)?.title || detail?.events?.[0]?.title : '') || selected.title), selected.kind === 'event' ? h(EventMetadata, { event: detail?.events?.find((item) => item.id === selected.id) || detail?.events?.[0], nodes: detail?.relatedNodes || [], onNode: openGraphNode }) : null),
+              h('div', { className: 'sg-citation-dialog-heading' }, h('div', { className: 'sg-citation-dialog-kicker' }, selectedKicker), h('h3', { className: 'sg-citation-dialog-title' }, (selected.kind === 'event' ? detail?.events?.find((item) => item.id === selected.id)?.title || detail?.events?.[0]?.title : '') || selected.title), selected.kind === 'event' ? h(EventMetadata, { event: detail?.events?.find((item) => item.id === selected.id) || detail?.events?.[0], nodes: detail?.relatedNodes || [], onNode: openGraphNode }) : null),
               h('div', { className: 'sg-citation-dialog-actions' },
-                h('span', { className: 'sg-citation-status ' + (selected.adopted ? 'adopted' : 'retrieved') }, selectedStatusLabel),
+                DshTag
+                  ? h(DshTag, { tone: selected.adopted ? 'info' : 'neutral', className: 'sg-citation-status ' + (selected.adopted ? 'adopted' : 'retrieved') }, selectedStatusLabel)
+                  : h('span', { className: 'sg-citation-status ' + (selected.adopted ? 'adopted' : 'retrieved') }, selectedStatusLabel),
                 selected.adopted ? h(InfoPopover, { label: '本次采用说明', className: 'sg-status-info' }, h('p', null, selected.inlineMode ? '回答通过编号显式引用了该记忆并已强化；关联信息和原文仅供核对。' : '只有标记为本次采用的记忆内容参与了本次回答；关联信息和来源内容仅用于查看与追溯依据。')) : null,
                 h('button', { type: 'button', className: 'sg-citation-close', onClick: close, 'aria-label': '关闭记忆详情' }, '×'))),
             h('div', { className: 'sg-citation-dialog-body' }, loading ? h('div', { className: 'sg-citation-loading' }, '正在读取来源…') : error ? h('div', { className: 'sg-citation-error' }, error) : h(CitationDetail, { citation: selected, detail, adopted: selected.adopted, onNode: openGraphNode }))))) : null)

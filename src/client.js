@@ -7,6 +7,10 @@ window.__ModuleLoader__.load({
     Object.defineProperty(exports, Symbol.toStringTag, { value: 'Module' })
     const React = require('react')
     const h = React.createElement
+    let dshPrimitives = null
+    try { dshPrimitives = require('@deepseek-ai/dsh-client-ui-primitives') } catch {}
+    const DshPill = typeof dshPrimitives?.Pill === 'function' ? dshPrimitives.Pill : null
+    const DshTag = typeof dshPrimitives?.Tag === 'function' ? dshPrimitives.Tag : null
     const cytoscape = globalThis.__StrataGateGraphLibraries?.cytoscape
     // Local AI feedback drafts stay available while GitHub navigation is dormant.
     // The client build checks Agent/client parity independently of the GitHub gate.
@@ -340,12 +344,12 @@ window.__ModuleLoader__.load({
     }
 
     const eventDetailCss = `
-      .sg-event-metadata{display:flex;align-items:center;gap:7px 16px;flex-wrap:wrap;margin-top:8px;color:var(--sg-muted);font-size:12px;line-height:1.45}.sg-event-metadata-item{display:inline-flex;align-items:center;gap:5px;min-width:0}.sg-event-metadata b{color:var(--sg-muted);font-weight:620}.sg-event-participants{display:inline-flex;align-items:center;gap:5px;flex-wrap:wrap}.sg-event-metadata .sg-entity-pill{padding:2px 7px}.sg-entity-pill-static{cursor:default;opacity:.82}.sg-entity-pill-static:hover{transform:none!important;background:transparent!important}.sg-event-section{display:grid;gap:9px;padding:17px 0;border-bottom:1px solid var(--sg-border)}.sg-event-section-title{margin:0;color:var(--sg-text);font-size:14px;font-weight:730}.sg-event-memory-copy{max-width:65ch;margin:0;color:var(--sg-text);font-size:14px;line-height:1.72;white-space:pre-wrap;overflow-wrap:anywhere;text-wrap:pretty}.sg-event-weight-section{gap:0}
+      .sg-event-metadata{display:flex;align-items:center;gap:7px 14px;flex-wrap:wrap;margin-top:8px;color:var(--sg-muted);font-size:12px;line-height:1.45}.sg-event-metadata-item{display:inline-flex;align-items:center;gap:5px;min-width:0}.sg-event-metadata b{color:var(--sg-muted);font-weight:600}.sg-event-participants{display:inline-flex;align-items:center;gap:5px;flex-wrap:wrap}.sg-citation-dialog .sg-entity-pill{display:inline-flex;align-items:center;gap:4px;padding:2px 9px;border:1px solid color-mix(in srgb,var(--sg-border) 88%,transparent);border-radius:999px;background:color-mix(in srgb,var(--sg-soft) 72%,transparent);color:var(--sg-text);font:inherit;font-size:11px;line-height:18px;cursor:pointer;transition:border-color 140ms ease,background-color 140ms ease,color 140ms ease}.sg-citation-dialog .sg-entity-pill:hover{border-color:color-mix(in srgb,var(--sg-accent) 45%,var(--sg-border));background:color-mix(in srgb,var(--sg-accent) 8%,var(--sg-page));color:var(--sg-accent)}.sg-citation-dialog .sg-entity-pill-static{border-color:transparent;background:color-mix(in srgb,var(--sg-soft) 80%,transparent);color:var(--sg-muted);cursor:default;opacity:1}.sg-citation-dialog .sg-entity-pill-static:hover{border-color:transparent;background:color-mix(in srgb,var(--sg-soft) 80%,transparent);color:var(--sg-muted);transform:none!important}.sg-entity-pill-static{cursor:default;opacity:.85}.sg-entity-pill-static:hover{transform:none!important;background:transparent!important}.sg-event-section{display:grid;gap:9px;padding:17px 0;border-bottom:1px solid var(--sg-border)}.sg-event-section-title{margin:0;color:var(--sg-text);font-size:14px;font-weight:730}.sg-event-memory-copy{max-width:65ch;margin:0;color:var(--sg-text);font-size:14px;line-height:1.72;white-space:pre-wrap;overflow-wrap:anywhere;text-wrap:pretty}.sg-event-weight-section{gap:0}
       .sg-weight-header{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin-bottom:9px}.sg-weight-header .sg-section-title,.sg-long-detail .sg-weight-header h3{margin:0}.sg-weight-metrics{display:grid!important;grid-template-columns:1fr!important;gap:0!important;margin:0 0 13px!important}.sg-weight-metric{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:14px;min-width:0;padding:7px 2px!important;border-bottom:1px solid color-mix(in srgb,var(--sg-border) 72%,transparent);border-radius:0!important;background:transparent!important}.sg-weight-metric:last-child{border-bottom:0}.sg-weight-metric>span:first-child{color:var(--sg-muted);font-size:12px}.sg-weight-metric strong{margin:0!important;color:var(--sg-text);font-size:15px!important;font-weight:740;font-variant-numeric:tabular-nums;white-space:nowrap}.sg-weight-value{display:inline-flex!important;align-items:center;justify-content:flex-end;gap:6px;color:var(--sg-text)!important}
       .sg-info-disclosure{position:relative;display:inline-flex}.sg-info-trigger{display:grid;place-items:center;width:19px;height:19px;padding:0;border:0;border-radius:50%;background:transparent;color:var(--sg-muted);font-size:13px;line-height:1;cursor:pointer}.sg-info-trigger:hover,.sg-info-trigger[aria-expanded="true"]{background:var(--sg-soft);color:var(--sg-text)}.sg-info-popover{position:absolute;right:0;top:calc(100% + 7px);z-index:20;width:min(320px,calc(100vw - 40px));padding:13px 14px;border:1px solid color-mix(in srgb,var(--sg-accent) 20%,var(--sg-border));border-radius:9px;background:var(--sg-page);color:var(--sg-text);box-shadow:0 14px 36px color-mix(in srgb,var(--sg-text) 18%,transparent);font-size:12px;line-height:1.58;text-align:left}.sg-info-title{display:block;margin-bottom:7px;font-size:13px}.sg-info-popover p{margin:0;color:var(--sg-muted)}.sg-info-popover p+p{margin-top:7px}.sg-adoption-history{display:grid;gap:10px;margin:0;padding:0;list-style:none;counter-reset:history}.sg-adoption-history li{display:grid;gap:1px;padding-bottom:9px;border-bottom:1px solid var(--sg-border)}.sg-adoption-history li:last-child{padding-bottom:0;border-bottom:0}.sg-adoption-history time,.sg-adoption-history span{color:var(--sg-muted)}.sg-floor-table{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 14px;margin:10px 0 0;padding-top:9px;border-top:1px solid var(--sg-border)}.sg-floor-table dt,.sg-floor-table dd{margin:0;color:var(--sg-muted)}.sg-floor-table .current{color:var(--sg-accent);font-weight:720}
       .sg-weight-chart{position:relative;padding:10px 9px 3px!important;border:1px solid var(--sg-border);border-radius:9px;background:color-mix(in srgb,var(--sg-surface) 72%,transparent)}.sg-weight-chart svg{display:block;width:100%;height:auto;min-height:190px!important}.sg-weight-grid{stroke:var(--sg-border);stroke-width:1}.sg-weight-tick{stroke:var(--sg-border);stroke-width:1}.sg-weight-axis-label{fill:var(--sg-muted);font-size:11px}.sg-weight-line{fill:none;stroke:var(--sg-accent);stroke-width:3.2;stroke-linecap:round;stroke-linejoin:round}.sg-weight-line.incomplete{stroke:var(--sg-muted);stroke-width:2.4;opacity:.52}.sg-weight-line-hit{fill:none;stroke:transparent;stroke-width:16;pointer-events:stroke;cursor:help}.sg-weight-tooltip{position:absolute;z-index:4;max-width:250px;padding:8px 10px;border:1px solid color-mix(in srgb,var(--sg-accent) 22%,var(--sg-border));border-radius:7px;background:var(--sg-page);color:var(--sg-text);box-shadow:0 8px 24px color-mix(in srgb,var(--sg-text) 16%,transparent);font-size:11px;line-height:1.5;pointer-events:none;transform:translate(-50%,calc(-100% - 8px));white-space:normal}.sg-weight-tooltip.below{transform:translate(-50%,8px)}.sg-weight-tooltip small{display:block;color:var(--sg-muted);font-size:10px}.sg-weight-floor{stroke:color-mix(in srgb,var(--sg-accent) 58%,var(--sg-muted));stroke-width:1.5;stroke-dasharray:7 5}.sg-weight-floor-label{fill:var(--sg-muted);font-size:11px;font-weight:650}.sg-weight-node{fill:var(--sg-page);stroke:var(--sg-accent);stroke-width:2.5}.sg-weight-node.adoption{fill:var(--sg-accent);stroke:var(--sg-page);stroke-width:3}.sg-weight-node.current{fill:var(--sg-text);stroke:var(--sg-page);stroke-width:2.5}.sg-weight-node-label{fill:var(--sg-text);font-size:11px;font-weight:700}
       .sg-citation-disclosure{border-top:1px solid var(--sg-border)}.sg-citation-disclosure:last-child{border-bottom:1px solid var(--sg-border)}.sg-citation-disclosure summary{padding:11px 2px;color:var(--sg-muted);cursor:pointer;font-weight:650}.sg-citation-disclosure[open] summary{color:var(--sg-text)}.sg-citation-disclosure-body{padding:1px 2px 13px}.sg-provenance-note{margin:0 0 10px;color:var(--sg-muted);font-size:12px}.sg-citation-messages{display:grid;gap:8px}.sg-citation-message{padding:9px 10px;border-left:3px solid var(--sg-border);background:color-mix(in srgb,var(--sg-soft) 72%,transparent);white-space:pre-wrap;overflow-wrap:anywhere}.sg-citation-message-role{display:block;margin-bottom:3px;color:var(--sg-muted);font-size:11px;text-transform:uppercase}.sg-event-technical{display:grid;grid-template-columns:92px minmax(0,1fr);gap:8px 12px;margin:0;font-size:12px}.sg-event-technical dt{color:var(--sg-muted)}.sg-event-technical dd{display:flex;align-items:flex-start;gap:8px;min-width:0;margin:0}.sg-event-technical code{min-width:0;overflow-wrap:anywhere;color:var(--sg-muted);font:12px/1.55 ui-monospace,SFMono-Regular,Consolas,monospace}.sg-copy-id{flex:0 0 auto;padding:1px 6px;border:1px solid var(--sg-border);border-radius:5px;background:transparent;color:var(--sg-muted);font-size:11px;cursor:pointer}.sg-copy-id:hover{border-color:var(--sg-accent);color:var(--sg-accent)}
-      .sg-citation-dialog-heading{min-width:0;flex:1}.sg-citation-dialog-actions{display:flex;align-items:center;gap:5px;flex:0 0 auto}.sg-citation-status{display:inline-flex;align-items:center;padding:3px 8px;border:1px solid var(--sg-border);border-radius:6px;color:var(--sg-muted);font-size:11px;font-weight:690;white-space:nowrap}.sg-citation-status.adopted{border-color:color-mix(in srgb,var(--sg-accent) 25%,var(--sg-border));background:color-mix(in srgb,var(--sg-accent) 9%,var(--sg-page));color:var(--sg-accent)}.sg-status-info .sg-info-popover{right:-35px}.sg-event-detail-kicker{display:block;margin-bottom:3px;color:var(--sg-accent);font-size:11px;font-weight:720}.sg-event-detail-head h2{margin:0;font-size:16px;line-height:1.4}.sg-event-page-header .sg-event-detail-kicker{margin-bottom:4px}
+      .sg-citation-dialog-heading{min-width:0;flex:1}.sg-citation-dialog-actions{display:flex;align-items:center;gap:6px;flex:0 0 auto}.sg-citation-status{display:inline-flex;align-items:center;padding:2px 9px;border:1px solid var(--sg-border);border-radius:999px;background:color-mix(in srgb,var(--sg-soft) 72%,transparent);color:var(--sg-muted);font-size:11px;font-weight:620;line-height:18px;white-space:nowrap}.sg-citation-status.adopted{border-color:color-mix(in srgb,var(--sg-accent) 26%,transparent);background:color-mix(in srgb,var(--sg-accent) 10%,var(--sg-page));color:var(--sg-accent)}.sg-status-info .sg-info-popover{right:-35px}.sg-event-detail-kicker{display:block;margin-bottom:3px;color:var(--sg-accent);font-size:11px;font-weight:720}.sg-event-detail-head h2{margin:0;font-size:16px;line-height:1.4}.sg-event-page-header .sg-event-detail-kicker{margin-bottom:4px}
       @media(max-width:560px){.sg-citation-dialog-head{align-items:flex-start}.sg-citation-dialog-actions{gap:2px}.sg-citation-status{font-size:10px}.sg-info-popover{position:fixed;left:12px;right:12px;top:auto;bottom:16px;width:auto}.sg-event-technical{grid-template-columns:1fr}.sg-weight-chart svg{min-height:170px!important}}
     `
 
@@ -580,11 +584,15 @@ window.__ModuleLoader__.load({
       .sg-answer-citations-label{color:var(--dsw-alias-label-secondary,#61666b);font-weight:620;white-space:nowrap}
       .sg-answer-process-link{display:inline-flex;align-items:center;gap:4px;padding:1px 3px;border:0;border-radius:4px;background:transparent;color:var(--dsw-alias-label-tertiary,#8a8f98);font:inherit;cursor:pointer}
       .sg-answer-process-link:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(0,0,0,.04));color:var(--dsw-alias-label-secondary,#61666b)}
+      .sg-inline-cite-host{display:inline}
+      .sg-inline-cite{display:inline-flex;align-items:center;justify-content:center;vertical-align:0.18em;margin:0 2px;padding:0 5px;min-height:18px;border:1px solid color-mix(in srgb,var(--dsw-alias-state-business-primary,#4176e6) 24%,transparent);border-radius:999px;background:color-mix(in srgb,var(--dsw-alias-state-business-primary,#4176e6) 10%,transparent);color:var(--dsw-alias-state-business-primary,#4176e6);font-family:inherit;font-size:11px;font-weight:680;line-height:16px;font-variant-numeric:tabular-nums;cursor:pointer;transition:background-color 140ms ease,border-color 140ms ease,color 140ms ease}
+      .sg-inline-cite:hover{border-color:color-mix(in srgb,var(--dsw-alias-state-business-primary,#4176e6) 55%,transparent);background:color-mix(in srgb,var(--dsw-alias-state-business-primary,#4176e6) 18%,transparent)}
+      .sg-inline-cite:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary,#4176e6);outline-offset:1px}
       .sg-answer-citations-list{display:flex;flex-wrap:wrap;gap:7px;min-width:0;margin-top:7px}
-      .sg-answer-citation{display:inline-flex;align-items:center;gap:6px;max-width:min(100%,440px);min-width:0;padding:3px 9px;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.1));border-radius:8px;background:var(--dsw-alias-interactive-bg-hover,rgba(0,0,0,.04));color:var(--dsw-alias-label-secondary,#61666b);font:inherit;cursor:pointer;transition:border-color 140ms ease,background-color 140ms ease,color 140ms ease}
+      .sg-answer-citation{display:inline-flex;align-items:center;gap:6px;max-width:min(100%,440px);min-width:0;padding:3px 10px;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.1));border-radius:999px;background:var(--dsw-alias-interactive-bg-hover,rgba(0,0,0,.04));color:var(--dsw-alias-label-secondary,#61666b);font:inherit;cursor:pointer;transition:border-color 140ms ease,background-color 140ms ease,color 140ms ease}
       .sg-answer-citation:hover{border-color:color-mix(in srgb,var(--dsw-alias-state-business-primary,#4176e6) 65%,transparent);background:color-mix(in srgb,var(--dsw-alias-state-business-primary,#4176e6) 6%,transparent);color:var(--dsw-alias-label-primary,#0f1115)}
       .sg-answer-citation:focus-visible,.sg-answer-process-link:focus-visible,.sg-answer-retrieval-toggle:focus-visible,.sg-retrieved-memory:focus-visible,.sg-retrieved-group>summary:focus-visible,.sg-citation-close:focus-visible,.sg-citation-disclosure summary:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary,#4176e6);outline-offset:2px}
-      .sg-answer-citation-cite{flex:0 0 auto;display:inline-flex;align-items:center;padding:0 5px;border-radius:4px;background:color-mix(in srgb,var(--dsw-alias-state-business-primary,#4176e6) 12%,transparent);color:var(--dsw-alias-state-business-primary,#4176e6);font-size:11px;font-weight:720;line-height:18px;letter-spacing:.01em;font-variant-numeric:tabular-nums}
+      .sg-answer-citation-cite{flex:0 0 auto;display:inline-flex;align-items:center;padding:0 5px;border-radius:999px;background:color-mix(in srgb,var(--dsw-alias-state-business-primary,#4176e6) 12%,transparent);color:var(--dsw-alias-state-business-primary,#4176e6);font-size:11px;font-weight:700;line-height:17px;letter-spacing:.01em;font-variant-numeric:tabular-nums}
       .sg-answer-citation-kind{flex:0 0 auto;color:var(--dsw-alias-state-business-primary,#4176e6);font-weight:680}
       .sg-answer-citation-title{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
       .sg-answer-citation-action{flex:0 0 auto;color:var(--dsw-alias-label-tertiary,#8a8f98);font-size:11px}
@@ -2711,28 +2719,42 @@ window.__ModuleLoader__.load({
       return String(cite || '').replace(/^\[|\]$/g, '')
     }
 
+    function citationDisplayLabel(citation) {
+      if (Number.isInteger(citation?.displayIndex) && citation.displayIndex > 0) return '[' + citation.displayIndex + ']'
+      return citation?.cite ? citeBadgeText(citation.cite) : ''
+    }
+
     function normalizeInlineTurnSnapshot(snapshot) {
       if (!snapshot || !Array.isArray(snapshot.items) || snapshot.items.length === 0) return null
-      const adoptedSet = new Set(Array.isArray(snapshot.adoptedCites) ? snapshot.adoptedCites : [])
+      const adoptedList = Array.isArray(snapshot.adoptedCites) ? snapshot.adoptedCites : []
+      const adoptedOrder = new Map()
+      for (const cite of adoptedList) {
+        if (!adoptedOrder.has(cite)) adoptedOrder.set(cite, adoptedOrder.size + 1)
+      }
       const itemByCite = new Map()
       const allMemories = []
       for (const item of snapshot.items) {
         const raw = item?.target?.citation
         if (!raw) continue
+        const displayIndex = adoptedOrder.get(item.cite) || null
         const memory = {
           ...raw,
           namespace: item.target?.namespace || raw.namespace || snapshot.namespace,
           workspace: item.target?.workspace || raw.workspace,
           cite: item.cite,
+          displayIndex,
           origin: item.origin || 'search',
           batchId: 'turn:' + snapshot.turn + ':' + (item.cite || raw.id),
         }
         itemByCite.set(item.cite, memory)
         allMemories.push(memory)
       }
-      const citations = allMemories.filter((memory) => adoptedSet.has(memory.cite))
+      const citations = allMemories
+        .filter((memory) => memory.displayIndex !== null)
+        .sort((left, right) => left.displayIndex - right.displayIndex)
       const rawGroups = Array.isArray(snapshot.retrievalGroups) ? snapshot.retrievalGroups : []
       let searchRound = 0
+      const seenBeforeExpand = new Set()
       const retrievalGroups = []
       for (let index = 0; index < rawGroups.length; index++) {
         const group = rawGroups[index]
@@ -2741,6 +2763,8 @@ window.__ModuleLoader__.load({
           .map((cite) => itemByCite.get(cite))
           .filter(Boolean)
         if (memories.length === 0) continue
+        if (origin === 'expand' && memories.every((memory) => seenBeforeExpand.has(memory.cite))) continue
+        for (const memory of memories) seenBeforeExpand.add(memory.cite)
         if (origin === 'search') searchRound += 1
         const title = origin === 'auto'
           ? '自动召回 · 提供 ' + memories.length + ' 条'
@@ -2779,6 +2803,122 @@ window.__ModuleLoader__.load({
       }
     }
 
+    function decorateInlineCitationsInRoot(root, citeMap, onOpen, restorers) {
+      if (!root || typeof document === 'undefined' || typeof document.createTreeWalker !== 'function') return
+      const skipSelector = 'code, pre, a, button, textarea, input, script, style, [data-sg-inline-cite-host], [data-sg-inline-cite]'
+      const walker = document.createTreeWalker(root, 4)
+      const textNodes = []
+      let current = walker.nextNode()
+      while (current) {
+        const value = current.nodeValue || ''
+        if (value.includes('[M') || value.includes('[ M')) {
+          const parent = current.parentElement
+          if (parent && !parent.closest(skipSelector)) textNodes.push(current)
+        }
+        current = walker.nextNode()
+      }
+      const pattern = /\[\s*(M[1-9]\d*(?:\s*[,，、]\s*M[1-9]\d*)*)\s*\]/gu
+      for (const node of textNodes) {
+        const text = node.nodeValue || ''
+        pattern.lastIndex = 0
+        let lastIndex = 0
+        let matchedAny = false
+        const fragment = document.createDocumentFragment()
+        let match = pattern.exec(text)
+        while (match) {
+          const codes = [...match[1].matchAll(/M[1-9]\d*/gu)].map((item) => '[' + item[0] + ']')
+          const resolvedItems = codes.map((code) => ({ code, citation: citeMap.get(code) || null }))
+          if (resolvedItems.some((item) => item.citation)) {
+            if (match.index > lastIndex) fragment.appendChild(document.createTextNode(text.slice(lastIndex, match.index)))
+            for (const entry of resolvedItems) {
+              if (!entry.citation) {
+                fragment.appendChild(document.createTextNode(entry.code))
+                continue
+              }
+              const citation = entry.citation
+              const label = citationDisplayLabel(citation)
+              const button = document.createElement('button')
+              button.type = 'button'
+              button.className = 'sg-inline-cite'
+              button.dataset.sgInlineCite = String(citation.displayIndex || '')
+              button.dataset.sgCiteKey = citation.cite
+              button.textContent = label
+              button.title = '引用 ' + label + '：' + (citation.title || citationKindLabel(citation))
+              button.setAttribute('aria-label', '查看记忆引用 ' + label + '：' + (citation.title || ''))
+              button.addEventListener('click', (event) => {
+                event.preventDefault()
+                event.stopPropagation()
+                onOpen(citation)
+              })
+              fragment.appendChild(button)
+            }
+            matchedAny = true
+            lastIndex = match.index + match[0].length
+          }
+          match = pattern.exec(text)
+        }
+        if (!matchedAny || !node.parentNode) continue
+        if (lastIndex < text.length) fragment.appendChild(document.createTextNode(text.slice(lastIndex)))
+        const host = document.createElement('span')
+        host.className = 'sg-inline-cite-host'
+        host.dataset.sgInlineCiteHost = 'true'
+        host.appendChild(fragment)
+        node.parentNode.replaceChild(host, node)
+        restorers.push({ host, original: node })
+      }
+    }
+
+    function useInlineProseCitations(tailRef, turnNumber, citations, enabled, openRef) {
+      const signature = enabled && Array.isArray(citations) && citations.length
+        ? citations.map((item) => item.cite + '=' + item.displayIndex + ':' + (item.title || '')).join('|')
+        : ''
+      React.useEffect(() => {
+        if (!signature || typeof document === 'undefined') return undefined
+        const tailEl = tailRef.current
+        if (!tailEl || typeof tailEl.closest !== 'function') return undefined
+        const turnText = String(turnNumber)
+        const citeMap = new Map(citations.map((item) => [item.cite, item]))
+        const restorers = []
+        const applyPass = () => {
+          try {
+            const seat = tailEl.closest('[data-chat-turn]')
+            const list = seat?.parentElement || document
+            const targets = Array.from(list.querySelectorAll('[data-chat-turn="' + turnText + '"][data-chat-flow-kind="assistant-step"]'))
+            for (const target of targets) {
+              decorateInlineCitationsInRoot(target, citeMap, (citation) => openRef.current?.(citation, true), restorers)
+            }
+          } catch {}
+        }
+        applyPass()
+        let observer = null
+        try {
+          const seat = tailEl.closest('[data-chat-turn]')
+          const list = seat?.parentElement
+          if (list && typeof MutationObserver === 'function') {
+            let scheduled = false
+            observer = new MutationObserver(() => {
+              if (scheduled) return
+              scheduled = true
+              window.requestAnimationFrame(() => {
+                scheduled = false
+                applyPass()
+              })
+            })
+            observer.observe(list, { childList: true, subtree: true, characterData: true })
+          }
+        } catch {}
+        return () => {
+          observer?.disconnect()
+          for (let index = restorers.length - 1; index >= 0; index--) {
+            const entry = restorers[index]
+            try {
+              if (entry.host.parentNode) entry.host.parentNode.replaceChild(entry.original, entry.host)
+            } catch {}
+          }
+        }
+      }, [signature, turnNumber])
+    }
+
     function inlineReferenceToggleLabel(matched) {
       const total = Number(matched.retrievedCount || 0)
       const autoCount = Number(matched.autoCount || 0)
@@ -2793,11 +2933,14 @@ window.__ModuleLoader__.load({
     function RetrievalProcessPanel({ retrievalGroups, retrievedCount, citations, open, mode = 'legacy' }) {
       const isInline = mode === 'inline'
       const adoptedRefs = new Set(citations.map((citation) => isInline && citation.cite ? citation.cite : citation.evidenceRef))
+      const inlineCountText = retrievalGroups.length > 1
+        ? retrievalGroups.length + ' 步 · 共参考 ' + retrievedCount + ' 条'
+        : '共参考 ' + retrievedCount + ' 条'
       return h('section', { className: 'sg-retrieved-panel', 'aria-label': isInline ? '本轮参考记忆' : '本次记忆检索过程' },
         h('div', { className: 'sg-retrieved-heading' },
           h('strong', null, isInline ? '本轮参考记忆' : '检索过程'),
           h('span', null, isInline
-            ? retrievalGroups.length + ' 组 · 共提供 ' + retrievedCount + ' 条'
+            ? inlineCountText
             : retrievalGroups.length + ' 轮 · 共返回 ' + retrievedCount + ' 条')),
         retrievalGroups.map((group, groupIndex) => {
           const gateLabel = isInline ? '' : evidenceGateLabel(group)
@@ -2814,8 +2957,10 @@ window.__ModuleLoader__.load({
                 ? adopted ? '回答引用' : (memory.origin === 'auto' ? '自动召回 · 未引用' : '检索参考 · 未引用')
                 : adopted ? '最终采用' : '检索到 · 未采用'
               return h('li', { key: (memory.batchId || group.batchId) + ':' + (memory.cite || memory.evidenceRef) }, h('button', { type: 'button', className: 'sg-retrieved-memory', title: memory.evidenceRef, onClick: () => open(memory, adopted) },
-                isInline && memory.cite
-                  ? h('span', { className: 'sg-retrieved-cite' + (adopted ? ' adopted' : '') }, citeBadgeText(memory.cite))
+                isInline
+                  ? (adopted && memory.displayIndex
+                    ? h('span', { className: 'sg-retrieved-cite adopted' }, citationDisplayLabel(memory))
+                    : h('span', { className: 'sg-retrieved-index', 'aria-hidden': 'true' }, '•'))
                   : h('span', { className: 'sg-retrieved-index', 'aria-hidden': 'true' }, memoryIndex + 1 + '.'),
                 h('span', { className: 'sg-retrieved-memory-kind' }, citationKindLabel(memory)),
                 h('span', { className: 'sg-retrieved-memory-title' }, memory.title),
@@ -2845,6 +2990,8 @@ window.__ModuleLoader__.load({
       const [detail, setDetail] = React.useState(null)
       const [loading, setLoading] = React.useState(false)
       const [error, setError] = React.useState('')
+      const tailRef = typeof React.useRef === 'function' ? React.useRef(null) : { current: null }
+      const openRef = typeof React.useRef === 'function' ? React.useRef(null) : { current: null }
       const close = () => { setSelected(null); setDetail(null); setError(''); setLoading(false) }
       const openGraphNode = (nodeId, event) => {
         event?.stopPropagation?.()
@@ -2872,6 +3019,8 @@ window.__ModuleLoader__.load({
           .catch((reason) => setError(String(reason?.message || reason)))
           .finally(() => setLoading(false))
       }
+      openRef.current = open
+      useInlineProseCitations(tailRef, resolved.turn, citations, showRetrieval && isInline && citations.length > 0, openRef)
       React.useEffect(() => {
         if (!selected) return undefined
         const onKeyDown = (event) => {
@@ -2887,11 +3036,14 @@ window.__ModuleLoader__.load({
           ? (selected.adopted ? '回答已引用' : (selected.origin === 'auto' ? '自动召回 · 未引用' : '检索参考 · 未引用'))
           : (selected.adopted ? '已用于回答' : '检索候选 · 未采用')
         : ''
+      const selectedKicker = selected
+        ? (selected.inlineMode && selected.displayIndex ? '引用 ' + citationDisplayLabel(selected) + ' · ' : '') + citationKindLabel(selected)
+        : ''
       return h(React.Fragment, null,
         shortTermStatusVisible(pluginSettings)
           ? h(ShortTermMemoryTurnStatus, { matched: legacyMatched, sessionId, useSession, useSessions, useWorkspaces })
           : null,
-        showRetrieval && citations.length ? h('div', { className: 'sg-answer-citations', 'data-testid': 'stratagate-answer-citations' },
+        showRetrieval && citations.length ? h('div', { ref: tailRef, className: 'sg-answer-citations', 'data-testid': 'stratagate-answer-citations' },
           h('div', { className: 'sg-answer-citations-head' },
             h('span', { className: 'sg-answer-citations-label' }, isInline ? '本回答引用了 ' + citations.length + ' 条记忆' : '本回答采用了 ' + citations.length + ' 条记忆'),
             retrievalGroups.length ? h('button', { type: 'button', className: 'sg-answer-process-link', 'aria-expanded': showRetrieved, onClick: () => setShowRetrieved((value) => !value) },
@@ -2899,11 +3051,22 @@ window.__ModuleLoader__.load({
               h('span', { className: 'sg-answer-retrieval-chevron ' + (showRetrieved ? 'open' : ''), 'aria-hidden': 'true' }, '›')) : null),
           h('div', { className: 'sg-answer-citations-list' }, citations.map((citation) => {
             const action = citationActionLabel(citation) || (isInline && citation.origin === 'auto' ? '自动召回' : '')
-            return h('button', { key: citation.batchId + ':' + (citation.cite || citation.evidenceRef), type: 'button', className: 'sg-answer-citation', title: citation.evidenceRef, onClick: () => open(citation, true) },
-              isInline && citation.cite ? h('span', { className: 'sg-answer-citation-cite' }, citeBadgeText(citation.cite)) : null,
-              h('span', { className: 'sg-answer-citation-kind' }, citationKindLabel(citation)),
-              h('span', { className: 'sg-answer-citation-title' }, citation.title),
-              action ? h('span', { className: 'sg-answer-citation-action' }, action) : null)
+            const badge = isInline ? citationDisplayLabel(citation) : ''
+            const chipProps = {
+              key: citation.batchId + ':' + (citation.cite || citation.evidenceRef),
+              className: 'sg-answer-citation',
+              title: citation.evidenceRef,
+              onClick: () => open(citation, true),
+            }
+            const chipBody = [
+              badge ? h('span', { key: 'cite', className: 'sg-answer-citation-cite' }, badge) : null,
+              h('span', { key: 'kind', className: 'sg-answer-citation-kind' }, citationKindLabel(citation)),
+              h('span', { key: 'title', className: 'sg-answer-citation-title' }, citation.title),
+              action ? h('span', { key: 'action', className: 'sg-answer-citation-action' }, action) : null,
+            ]
+            return DshPill
+              ? h(DshPill, chipProps, ...chipBody)
+              : h('button', { type: 'button', ...chipProps }, ...chipBody)
           })),
           showRetrieved && retrievalGroups.length ? h(RetrievalProcessPanel, { retrievalGroups, retrievedCount, citations, open, mode: resolved.mode }) : null) : null,
         showRetrieval && citations.length === 0 && retrievalGroups.length > 0 ? h('div', { className: 'sg-answer-retrieval', 'data-testid': 'stratagate-answer-retrieval-note' },
@@ -2914,9 +3077,11 @@ window.__ModuleLoader__.load({
         showRetrieval && selected ? h('div', { className: 'sg-citation-overlay', onMouseDown: (event) => { if (event.target === event.currentTarget) close() } },
           h(InfoPopoverGroup, null, h('section', { className: 'sg-citation-dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': citationKindLabel(selected) + ' 详情' },
             h('header', { className: 'sg-citation-dialog-head' },
-              h('div', { className: 'sg-citation-dialog-heading' }, h('div', { className: 'sg-citation-dialog-kicker' }, (selected.inlineMode && selected.cite ? citeBadgeText(selected.cite) + ' · ' : '') + citationKindLabel(selected)), h('h3', { className: 'sg-citation-dialog-title' }, (selected.kind === 'event' ? detail?.events?.find((item) => item.id === selected.id)?.title || detail?.events?.[0]?.title : '') || selected.title), selected.kind === 'event' ? h(EventMetadata, { event: detail?.events?.find((item) => item.id === selected.id) || detail?.events?.[0], nodes: detail?.relatedNodes || [], onNode: openGraphNode }) : null),
+              h('div', { className: 'sg-citation-dialog-heading' }, h('div', { className: 'sg-citation-dialog-kicker' }, selectedKicker), h('h3', { className: 'sg-citation-dialog-title' }, (selected.kind === 'event' ? detail?.events?.find((item) => item.id === selected.id)?.title || detail?.events?.[0]?.title : '') || selected.title), selected.kind === 'event' ? h(EventMetadata, { event: detail?.events?.find((item) => item.id === selected.id) || detail?.events?.[0], nodes: detail?.relatedNodes || [], onNode: openGraphNode }) : null),
               h('div', { className: 'sg-citation-dialog-actions' },
-                h('span', { className: 'sg-citation-status ' + (selected.adopted ? 'adopted' : 'retrieved') }, selectedStatusLabel),
+                DshTag
+                  ? h(DshTag, { tone: selected.adopted ? 'info' : 'neutral', className: 'sg-citation-status ' + (selected.adopted ? 'adopted' : 'retrieved') }, selectedStatusLabel)
+                  : h('span', { className: 'sg-citation-status ' + (selected.adopted ? 'adopted' : 'retrieved') }, selectedStatusLabel),
                 selected.adopted ? h(InfoPopover, { label: '本次采用说明', className: 'sg-status-info' }, h('p', null, selected.inlineMode ? '回答通过编号显式引用了该记忆并已强化；关联信息和原文仅供核对。' : '只有标记为本次采用的记忆内容参与了本次回答；关联信息和来源内容仅用于查看与追溯依据。')) : null,
                 h('button', { type: 'button', className: 'sg-citation-close', onClick: close, 'aria-label': '关闭记忆详情' }, '×'))),
             h('div', { className: 'sg-citation-dialog-body' }, loading ? h('div', { className: 'sg-citation-loading' }, '正在读取来源…') : error ? h('div', { className: 'sg-citation-error' }, error) : h(CitationDetail, { citation: selected, detail, adopted: selected.adopted, onNode: openGraphNode }))))) : null)
@@ -3226,16 +3391,19 @@ window.__ModuleLoader__.load({
 
     function NodePill({ node, onClick }) {
       const meta = NODE_META[node.type] || ['实体', '#64748b', '•']
-      return h('button', {
-        type: 'button',
+      const props = {
         className: 'sg-entity-pill',
         onPointerDown: (event) => event.stopPropagation(),
         onClick: (event) => { event.stopPropagation(); onClick?.(event) },
         title: '在知识图谱中查看 ' + node.name,
-      }, h('span', { style: { color: meta[1] }, 'aria-hidden': 'true' }, meta[2]), node.name)
+      }
+      const icon = h('span', { style: { color: meta[1] }, 'aria-hidden': 'true' }, meta[2])
+      if (DshPill) return h(DshPill, props, icon, node.name)
+      return h('button', { type: 'button', ...props }, icon, node.name)
     }
 
     function StaticEntityPill({ name }) {
+      if (DshTag) return h(DshTag, { tone: 'neutral', className: 'sg-entity-pill sg-entity-pill-static' }, name)
       return h('span', { className: 'sg-entity-pill sg-entity-pill-static' }, name)
     }
 
