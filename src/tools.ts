@@ -123,7 +123,7 @@ export function registerMemoryTools(ctx: Context, runtime: StrataGateRuntime): v
     execute: async (args, exec) => runtime.expandGraphNode(sessionOf(exec), args.id, args.workspace) as never,
   }), defineTool({
     name: 'memory_expand_element',
-    description: 'This tool is provided by the StrataGate plugin. Expand an Element card, optionally as it was at an ISO date. The result is a new evidence batch and must be assessed.',
+    description: 'This tool is provided by the StrataGate plugin. Expand an Element card, optionally as it was at an ISO date.',
     parameters: {
       workspace: { type: 'string', description: '工作区名称或 namespace。' },
       id: { type: 'string', required: true },
@@ -134,8 +134,6 @@ export function registerMemoryTools(ctx: Context, runtime: StrataGateRuntime): v
   })]
   let graphDisposers: Array<() => void> = []
   let graphSearchScope: DefaultSearchScope | undefined
-  let assessmentDisposer: (() => void) | undefined
-  let assessmentGraphEnabled: boolean | undefined
   const syncGraphTools = () => {
     const scope: DefaultSearchScope = runtime.defaultSearchScope ?? 'all'
     if (runtime.graphEnabled === false) {
@@ -147,11 +145,6 @@ export function registerMemoryTools(ctx: Context, runtime: StrataGateRuntime): v
       graphDisposers = createGraphDefinitions(scope).map(definition => ctx.tools.register(definition))
       graphSearchScope = scope
     }
-    const enabled = runtime.graphEnabled !== false
-    if (assessmentGraphEnabled === enabled) return
-    assessmentDisposer?.()
-    assessmentDisposer = registerEvidenceTool(ctx, runtime, enabled)
-    assessmentGraphEnabled = enabled
   }
   syncGraphTools()
   runtime.onGraphAvailabilityChanged?.(syncGraphTools)
@@ -201,8 +194,8 @@ function registerRetrievalTools(ctx: Context, runtime: StrataGateRuntime): () =>
   const registerSearchTool = (searchScope: DefaultSearchScope) => ctx.tools.register(defineTool({
     name: 'memory_search',
     description: (searchScope === 'current'
-      ? 'This tool is provided by the StrataGate plugin. Search the current workspace by default; use scope=all or workspace to search other workspaces. events: facts and decisions, topic and time filters. unmatchedFilters identifies unmet conditions; participants are actual participants. temporalIntent orders by sourceTime (see sourceTimeBasis); rankScore is relevance only. experiences: proven methods, verify applicability. raw: archived messages, supports session and namespace, no offset. Evidence Gate applies to each batchId, even with no refs.'
-      : 'This tool is provided by the StrataGate plugin. Search across workspaces by default. events: facts and decisions, topic and time filters. unmatchedFilters identifies unmet conditions; participants are actual participants. temporalIntent orders by sourceTime (see sourceTimeBasis); rankScore is relevance only. experiences: proven methods, verify applicability. raw: archived messages, supports session and namespace, no offset. Evidence Gate applies to each batchId, even with no refs.') + ' Markdown chapter topic_id limits events to cited anchors; omit topic_id to search all events by keyword.' + SEARCH_RESULT_GUIDANCE,
+      ? 'This tool is provided by the StrataGate plugin. Search the current workspace by default; use scope=all or workspace to search other workspaces. events: facts and decisions, topic and time filters. unmatchedFilters identifies unmet conditions; participants are actual participants. temporalIntent orders by sourceTime (see sourceTimeBasis); rankScore is relevance only. experiences: proven methods, verify applicability. raw: archived messages, supports session and namespace, no offset.'
+      : 'This tool is provided by the StrataGate plugin. Search across workspaces by default. events: facts and decisions, topic and time filters. unmatchedFilters identifies unmet conditions; participants are actual participants. temporalIntent orders by sourceTime (see sourceTimeBasis); rankScore is relevance only. experiences: proven methods, verify applicability. raw: archived messages, supports session and namespace, no offset.') + ' Markdown chapter topic_id limits events to cited anchors; omit topic_id to search all events by keyword.' + SEARCH_RESULT_GUIDANCE,
     parameters: {
       kind: { type: 'string', enum: ['events', 'experiences', 'raw'] as const, required: true },
       query: { type: 'string', required: true, description: 'Use names, versions, decisions or outcomes. May be empty to browse topic_id.' },
@@ -248,7 +241,7 @@ function registerRetrievalTools(ctx: Context, runtime: StrataGateRuntime): () =>
   syncSearch()
   ctx.tools.register(defineTool({
     name: 'memory_read',
-    description: 'This tool is provided by the StrataGate plugin. blocks: list conversation Blocks (default session, oldest first). block: expand id to target. event: read Event id with excerpts and sourceHint. Each batchId requires Evidence Gate.',
+    description: 'This tool is provided by the StrataGate plugin. blocks: list conversation Blocks (default session, oldest first). block: expand id to target. event: read Event id with excerpts and sourceHint.',
     parameters: {
       action: { type: 'string', enum: ['blocks', 'block', 'event'] as const, required: true },
       workspace: { type: 'string' },
@@ -272,45 +265,6 @@ function registerRetrievalTools(ctx: Context, runtime: StrataGateRuntime): () =>
     },
   }))
   return syncSearch
-}
-
-function registerEvidenceTool(ctx: Context, runtime: StrataGateRuntime, graph: boolean) {
-  return ctx.tools.register(defineTool({
-    name: 'memory_evidence',
-    description: 'This tool is provided by the StrataGate plugin. assess requires verdict, fit, missing, next_strategy and evidence_refs. Include used_refs to close now, omit to decide later. close takes actual selections in evidence_refs. Only sufficiently assessed refs can be used. [] closes unused. Host renders citations.',
-    parameters: {
-      action: { type: 'string', enum: ['assess', 'close'] as const, required: true },
-      batch_id: { type: 'string', description: 'Defaults to latest batch. Specify for parallel retrievals.' },
-      evidence_refs: { oneOf: [{ type: 'array', items: { type: 'string' } }, { type: 'null' }], required: true },
-      used_refs: { type: 'array', items: { type: 'string' } },
-      verdict: { type: 'string', enum: ['sufficient', 'partial', 'wrong'] as const },
-      fit: { type: 'string' },
-      missing: { type: 'string' },
-      next_strategy: {
-        type: 'string',
-        enum: graph
-          ? ['answer', 'search_events', 'expand_event', 'search_graph', 'expand_graph_node', 'expand_element', 'search_raw_memory', 'expand_block'] as const
-          : ['answer', 'search_events', 'expand_event', 'search_raw_memory', 'expand_block'] as const,
-      },
-    },
-    output: jsonOutput,
-    execute: async ({ action, batch_id, evidence_refs, ...args }, exec) => {
-      const session = sessionOf(exec)
-      if (action === 'close') {
-        checkFields(args, [])
-        return runtime.recordUse(session, String(exec.callId), evidence_refs ?? [], batch_id) as never
-      }
-      const assessment = await runtime.assess(session, {
-        verdict: requireField(args.verdict, 'verdict'),
-        fit: requireField(args.fit, 'fit'),
-        missing: requireField(args.missing, 'missing'),
-        next_strategy: requireField(args.next_strategy, 'next_strategy'),
-        evidence_refs: evidence_refs ?? [],
-      }, batch_id)
-      if (args.used_refs === undefined) return assessment as never
-      return runtime.recordUse(session, String(exec.callId), args.used_refs, assessment.batchId) as never
-    },
-  }))
 }
 
 function registerWritingTools(ctx: Context, runtime: StrataGateRuntime): () => void {
@@ -343,8 +297,8 @@ function registerDailyTool(ctx: Context, runtime: StrataGateRuntime, scope: Dail
   return ctx.tools.register(defineTool({
     name: 'memory_daily',
     description: scope === 'namespace'
-      ? 'This tool is provided by the StrataGate plugin. Workspace-scoped notes outside Evidence Gate. read by date, search by query or list recent items. write needs title and content. To edit, supply unique exact old_text from a fresh read or tool result, empty replacement deletes. On conflict merge against returned text.'
-      : 'This tool is provided by the StrataGate plugin. Shared notes outside Evidence Gate. read by date, search by query or list recent items. write needs title and content. To edit, supply unique exact old_text from a fresh read or tool result, empty replacement deletes. On conflict merge against returned text. Include workspace in notes.',
+      ? 'This tool is provided by the StrataGate plugin. Workspace-scoped notes. read by date, search by query or list recent items. write needs title and content. To edit, supply unique exact old_text from a fresh read or tool result, empty replacement deletes. On conflict merge against returned text.'
+      : 'This tool is provided by the StrataGate plugin. Shared notes. read by date, search by query or list recent items. write needs title and content. To edit, supply unique exact old_text from a fresh read or tool result, empty replacement deletes. On conflict merge against returned text. Include workspace in notes.',
     parameters: {
       action: { type: 'string', enum: ['read', 'write'] as const, required: true },
       date: { type: 'string', description: 'YYYY-MM-DD, defaults to today for writes.' },

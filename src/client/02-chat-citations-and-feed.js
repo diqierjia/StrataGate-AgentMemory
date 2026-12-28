@@ -701,39 +701,232 @@
         expanded ? h(ShortTermMemoryBlockDetail, { namespace: feed.payload.namespace, block }) : null)
     }
 
-    function RetrievalProcessPanel({ retrievalGroups, retrievedCount, citations, open }) {
-      const adoptedRefs = new Set(citations.map((citation) => citation.evidenceRef))
-      return h('section', { className: 'sg-retrieved-panel', 'aria-label': '本次记忆检索过程' },
+    const turnCitationsFeeds = new Map()
+
+    function turnCitationsFeed(sessionId) {
+      let feed = turnCitationsFeeds.get(sessionId)
+      if (feed) return feed
+      feed = {
+        sessionId,
+        snapshot: { turns: new Map(), loaded: false },
+        listeners: new Set(),
+        request: null,
+        controller: null,
+        signal: '',
+        queuedSignal: '',
+        settleTimer: null,
+      }
+      turnCitationsFeeds.set(sessionId, feed)
+      return feed
+    }
+
+    function publishTurnCitationsFeed(feed, turnsList) {
+      const turns = new Map()
+      for (const entry of Array.isArray(turnsList) ? turnsList : []) {
+        if (Number.isInteger(Number(entry?.turn))) turns.set(Number(entry.turn), entry)
+      }
+      feed.snapshot = { turns, loaded: true }
+      for (const listener of feed.listeners) listener(feed.snapshot)
+    }
+
+    function refreshTurnCitationsFeed(feed, signal, force = false) {
+      if (!force && feed.signal === signal && feed.snapshot.loaded) return feed.request || Promise.resolve()
+      if (feed.request) {
+        if (feed.signal !== signal) feed.queuedSignal = signal
+        return feed.request
+      }
+      feed.signal = signal
+      const controller = new AbortController()
+      feed.controller = controller
+      const run = api('turn-citations', { sessionId: feed.sessionId }, { signal: controller.signal })
+        .then((data) => publishTurnCitationsFeed(feed, data?.turns))
+        .catch(() => {})
+        .finally(() => {
+          if (feed.controller === controller) feed.controller = null
+          if (feed.request === run) feed.request = null
+          const queued = feed.queuedSignal
+          feed.queuedSignal = ''
+          if (queued && queued !== feed.signal) void refreshTurnCitationsFeed(feed, queued, true)
+        })
+      feed.request = run
+      return run
+    }
+
+    function useTurnCitationsSnapshot(sessionId, turnNumber, useSession, enabled) {
+      const hasSession = Boolean(enabled && sessionId && typeof useSession === 'function')
+      const sessionSignal = typeof useSession === 'function' ? useSession((state) => {
+        let latestTurn = 0
+        for (const t of state.turnEnds?.keys?.() || []) latestTurn = Math.max(latestTurn, Number(t) || 0)
+        return String(latestTurn) + ':' + (state.running ? 'running' : 'idle')
+      }) : ''
+      const feed = hasSession ? turnCitationsFeed(sessionId) : null
+      const [snapshot, setSnapshot] = React.useState(() => (feed ? feed.snapshot : null))
+      React.useEffect(() => {
+        if (!feed) return undefined
+        feed.listeners.add(setSnapshot)
+        setSnapshot(feed.snapshot)
+        return () => {
+          feed.listeners.delete(setSnapshot)
+          if (feed.listeners.size === 0) {
+            if (feed.settleTimer !== null) {
+              window.clearTimeout(feed.settleTimer)
+              feed.settleTimer = null
+            }
+            feed.controller?.abort()
+            feed.controller = null
+            feed.queuedSignal = ''
+          }
+        }
+      }, [feed])
+      React.useEffect(() => {
+        if (!feed) return undefined
+        void refreshTurnCitationsFeed(feed, sessionSignal, true)
+        if (sessionSignal.endsWith(':idle')) {
+          if (feed.settleTimer !== null) window.clearTimeout(feed.settleTimer)
+          feed.settleTimer = window.setTimeout(() => {
+            feed.settleTimer = null
+            void refreshTurnCitationsFeed(feed, sessionSignal, true)
+          }, 380)
+        }
+        return undefined
+      }, [feed, sessionSignal])
+      if (!hasSession || !snapshot) return null
+      return snapshot.turns.get(Number(turnNumber)) || null
+    }
+
+    function citeBadgeText(cite) {
+      return String(cite || '').replace(/^\[|\]$/g, '')
+    }
+
+    function normalizeInlineTurnSnapshot(snapshot) {
+      if (!snapshot || !Array.isArray(snapshot.items) || snapshot.items.length === 0) return null
+      const adoptedSet = new Set(Array.isArray(snapshot.adoptedCites) ? snapshot.adoptedCites : [])
+      const itemByCite = new Map()
+      const allMemories = []
+      for (const item of snapshot.items) {
+        const raw = item?.target?.citation
+        if (!raw) continue
+        const memory = {
+          ...raw,
+          namespace: item.target?.namespace || raw.namespace || snapshot.namespace,
+          workspace: item.target?.workspace || raw.workspace,
+          cite: item.cite,
+          origin: item.origin || 'search',
+          batchId: 'turn:' + snapshot.turn + ':' + (item.cite || raw.id),
+        }
+        itemByCite.set(item.cite, memory)
+        allMemories.push(memory)
+      }
+      const citations = allMemories.filter((memory) => adoptedSet.has(memory.cite))
+      const rawGroups = Array.isArray(snapshot.retrievalGroups) ? snapshot.retrievalGroups : []
+      let searchRound = 0
+      const retrievalGroups = []
+      for (let index = 0; index < rawGroups.length; index++) {
+        const group = rawGroups[index]
+        const origin = group?.origin || 'search'
+        const memories = (Array.isArray(group?.cites) ? group.cites : [])
+          .map((cite) => itemByCite.get(cite))
+          .filter(Boolean)
+        if (memories.length === 0) continue
+        if (origin === 'search') searchRound += 1
+        const title = origin === 'auto'
+          ? '自动召回 · 提供 ' + memories.length + ' 条'
+          : origin === 'expand'
+            ? '展开记忆详情 · ' + memories.length + ' 条'
+            : '第 ' + searchRound + ' 轮主动检索 · 返回 ' + memories.length + ' 条'
+        retrievalGroups.push({
+          batchId: 'inline:' + snapshot.turn + ':' + index + ':' + origin,
+          seq: index,
+          origin,
+          title,
+          count: memories.length,
+          memories,
+        })
+      }
+      if (retrievalGroups.length === 0 && allMemories.length > 0) {
+        retrievalGroups.push({
+          batchId: 'inline:' + snapshot.turn + ':all',
+          seq: 0,
+          origin: 'search',
+          title: '本轮参考记忆 · ' + allMemories.length + ' 条',
+          count: allMemories.length,
+          memories: allMemories,
+        })
+      }
+      const autoCount = allMemories.filter((memory) => memory.origin === 'auto').length
+      const searchCount = allMemories.length - autoCount
+      return {
+        mode: 'inline',
+        turn: snapshot.turn,
+        citations,
+        retrievedCount: allMemories.length,
+        autoCount,
+        searchCount,
+        retrievalGroups,
+      }
+    }
+
+    function inlineReferenceToggleLabel(matched) {
+      const total = Number(matched.retrievedCount || 0)
+      const autoCount = Number(matched.autoCount || 0)
+      const searchCount = Number(matched.searchCount || 0)
+      if (autoCount > 0 && searchCount > 0) {
+        return '本轮参考 ' + total + ' 条记忆（自动召回 ' + autoCount + ' · 主动检索 ' + searchCount + '）· 未引用'
+      }
+      if (autoCount > 0) return '自动召回 ' + autoCount + ' 条参考记忆 · 未引用'
+      return '主动检索 ' + total + ' 条参考记忆 · 未引用'
+    }
+
+    function RetrievalProcessPanel({ retrievalGroups, retrievedCount, citations, open, mode = 'legacy' }) {
+      const isInline = mode === 'inline'
+      const adoptedRefs = new Set(citations.map((citation) => isInline && citation.cite ? citation.cite : citation.evidenceRef))
+      return h('section', { className: 'sg-retrieved-panel', 'aria-label': isInline ? '本轮参考记忆' : '本次记忆检索过程' },
         h('div', { className: 'sg-retrieved-heading' },
-          h('strong', null, '检索过程'),
-          h('span', null, retrievalGroups.length + ' 轮 · 共返回 ' + retrievedCount + ' 条')),
+          h('strong', null, isInline ? '本轮参考记忆' : '检索过程'),
+          h('span', null, isInline
+            ? retrievalGroups.length + ' 组 · 共提供 ' + retrievedCount + ' 条'
+            : retrievalGroups.length + ' 轮 · 共返回 ' + retrievedCount + ' 条')),
         retrievalGroups.map((group, groupIndex) => {
-          const gateLabel = evidenceGateLabel(group)
-          return h('details', { key: group.batchId || group.seq, className: 'sg-retrieved-group' },
+          const gateLabel = isInline ? '' : evidenceGateLabel(group)
+          const groupTitle = group.title || (retrievalGroupLabel(groupIndex) + ' · 返回 ' + group.count + ' 条')
+          return h('details', { key: group.batchId || group.seq, className: 'sg-retrieved-group', open: isInline && retrievalGroups.length <= 2 ? true : undefined },
             h('summary', null,
-              h('span', { className: 'sg-retrieved-group-title' }, retrievalGroupLabel(groupIndex) + ' · 返回 ' + group.count + ' 条'),
+              h('span', { className: 'sg-retrieved-group-title' }, groupTitle),
               gateLabel ? h('span', { className: 'sg-retrieved-gate ' + (group.verdict === 'sufficient' ? 'sufficient' : '') }, gateLabel) : null),
             group.memories.length ? h('ol', { className: 'sg-retrieved-list' }, group.memories.map((memory, memoryIndex) => {
               const action = citationActionLabel(memory)
-              const adopted = adoptedRefs.has(memory.evidenceRef)
-              const state = adopted ? '最终采用' : '检索到 · 未采用'
-              return h('li', { key: memory.batchId + ':' + memory.evidenceRef }, h('button', { type: 'button', className: 'sg-retrieved-memory', title: memory.evidenceRef, onClick: () => open(memory, adopted) },
-                h('span', { className: 'sg-retrieved-index', 'aria-hidden': 'true' }, memoryIndex + 1 + '.'),
+              const adoptedKey = isInline && memory.cite ? memory.cite : memory.evidenceRef
+              const adopted = adoptedRefs.has(adoptedKey)
+              const state = isInline
+                ? adopted ? '回答引用' : (memory.origin === 'auto' ? '自动召回 · 未引用' : '检索参考 · 未引用')
+                : adopted ? '最终采用' : '检索到 · 未采用'
+              return h('li', { key: (memory.batchId || group.batchId) + ':' + (memory.cite || memory.evidenceRef) }, h('button', { type: 'button', className: 'sg-retrieved-memory', title: memory.evidenceRef, onClick: () => open(memory, adopted) },
+                isInline && memory.cite
+                  ? h('span', { className: 'sg-retrieved-cite' + (adopted ? ' adopted' : '') }, citeBadgeText(memory.cite))
+                  : h('span', { className: 'sg-retrieved-index', 'aria-hidden': 'true' }, memoryIndex + 1 + '.'),
                 h('span', { className: 'sg-retrieved-memory-kind' }, citationKindLabel(memory)),
                 h('span', { className: 'sg-retrieved-memory-title' }, memory.title),
-                h('span', { className: 'sg-retrieved-memory-state' }, action ? action + ' · ' + state : state)))
+                h('span', { className: 'sg-retrieved-memory-state' + (isInline && adopted ? ' adopted' : '') }, action ? action + ' · ' + state : state)))
             })) : h('div', { className: 'sg-retrieved-unavailable' }, group.count === 0 ? '本轮检索没有返回匹配记忆。' : '这条历史回执未保存候选摘要。'))
         }),
-        h('div', { className: 'sg-retrieved-final' }, h('span', null, '最终采用 ' + citations.length + ' 条'), h('span', null, '检索命中不会自动强化记忆')))
+        h('div', { className: 'sg-retrieved-final' },
+          h('span', null, isInline ? '回答引用 ' + citations.length + ' 条' : '最终采用 ' + citations.length + ' 条'),
+          h('span', null, isInline ? '仅回答引用的记忆会强化' : '检索命中不会自动强化记忆')))
     }
 
     function MemoryCitationTail({ matched, turn, seq, sessionId, useSession, useSessions, useWorkspaces, usePluginSettings, onOpenGraphNode }) {
       // DSH 0.1.7 renders this list slot with owner props; older chain slots supply matched.
-      matched = matched || selectMemoryCitations({ turn, seq })
-      const citations = matched.citations
-      const retrievedCount = matched.retrievedCount
-      const retrievalGroups = matched.retrievalGroups
+      const legacyMatched = matched || selectMemoryCitations({ turn, seq })
       const pluginSettings = usePluginSettings ? usePluginSettings((state) => state) : null
+      const showRetrieval = retrievalStatusVisible(pluginSettings)
+      const hasLegacyData = legacyMatched.citations.length > 0 || legacyMatched.retrievalGroups.length > 0
+      const inlineSnapshot = useTurnCitationsSnapshot(sessionId, legacyMatched.turn, useSession, showRetrieval && !hasLegacyData)
+      const inlineMatched = normalizeInlineTurnSnapshot(inlineSnapshot)
+      const resolved = hasLegacyData ? { ...legacyMatched, mode: 'legacy' } : (inlineMatched || { ...legacyMatched, mode: 'legacy' })
+      const isInline = resolved.mode === 'inline'
+      const citations = resolved.citations
+      const retrievedCount = resolved.retrievedCount
+      const retrievalGroups = resolved.retrievalGroups
       const [showRetrieved, setShowRetrieved] = React.useState(false)
       const [selected, setSelected] = React.useState(null)
       const [detail, setDetail] = React.useState(null)
@@ -757,7 +950,7 @@
         }).catch((reason) => setError('暂时无法打开对应的知识图谱节点：' + String(reason?.message || reason)))
       }
       const open = (citation, adopted = true) => {
-        setSelected({ ...citation, adopted })
+        setSelected({ ...citation, adopted, inlineMode: isInline })
         setDetail(null)
         setError('')
         setLoading(true)
@@ -776,36 +969,42 @@
         document.addEventListener('keydown', onKeyDown)
         return () => document.removeEventListener('keydown', onKeyDown)
       }, [selected])
+      const selectedStatusLabel = selected
+        ? selected.inlineMode
+          ? (selected.adopted ? '回答已引用' : (selected.origin === 'auto' ? '自动召回 · 未引用' : '检索参考 · 未引用'))
+          : (selected.adopted ? '已用于回答' : '检索候选 · 未采用')
+        : ''
       return h(React.Fragment, null,
         shortTermStatusVisible(pluginSettings)
-          ? h(ShortTermMemoryTurnStatus, { matched, sessionId, useSession, useSessions, useWorkspaces })
+          ? h(ShortTermMemoryTurnStatus, { matched: legacyMatched, sessionId, useSession, useSessions, useWorkspaces })
           : null,
-        retrievalStatusVisible(pluginSettings) && citations.length ? h('div', { className: 'sg-answer-citations', 'data-testid': 'stratagate-answer-citations' },
+        showRetrieval && citations.length ? h('div', { className: 'sg-answer-citations', 'data-testid': 'stratagate-answer-citations' },
           h('div', { className: 'sg-answer-citations-head' },
-            h('span', { className: 'sg-answer-citations-label' }, '本回答采用了 ' + citations.length + ' 条记忆'),
+            h('span', { className: 'sg-answer-citations-label' }, isInline ? '本回答引用了 ' + citations.length + ' 条记忆' : '本回答采用了 ' + citations.length + ' 条记忆'),
             retrievalGroups.length ? h('button', { type: 'button', className: 'sg-answer-process-link', 'aria-expanded': showRetrieved, onClick: () => setShowRetrieved((value) => !value) },
-              h('span', null, '· 查看检索过程'),
+              h('span', null, isInline ? '· 查看本轮参考记忆' : '· 查看检索过程'),
               h('span', { className: 'sg-answer-retrieval-chevron ' + (showRetrieved ? 'open' : ''), 'aria-hidden': 'true' }, '›')) : null),
           h('div', { className: 'sg-answer-citations-list' }, citations.map((citation) => {
-            const action = citationActionLabel(citation)
-            return h('button', { key: citation.batchId + ':' + citation.evidenceRef, type: 'button', className: 'sg-answer-citation', title: citation.evidenceRef, onClick: () => open(citation, true) },
+            const action = citationActionLabel(citation) || (isInline && citation.origin === 'auto' ? '自动召回' : '')
+            return h('button', { key: citation.batchId + ':' + (citation.cite || citation.evidenceRef), type: 'button', className: 'sg-answer-citation', title: citation.evidenceRef, onClick: () => open(citation, true) },
+              isInline && citation.cite ? h('span', { className: 'sg-answer-citation-cite' }, citeBadgeText(citation.cite)) : null,
               h('span', { className: 'sg-answer-citation-kind' }, citationKindLabel(citation)),
               h('span', { className: 'sg-answer-citation-title' }, citation.title),
               action ? h('span', { className: 'sg-answer-citation-action' }, action) : null)
           })),
-          showRetrieved && retrievalGroups.length ? h(RetrievalProcessPanel, { retrievalGroups, retrievedCount, citations, open }) : null) : null,
-        retrievalStatusVisible(pluginSettings) && citations.length === 0 && retrievalGroups.length > 0 ? h('div', { className: 'sg-answer-retrieval', 'data-testid': 'stratagate-answer-retrieval-note' },
+          showRetrieved && retrievalGroups.length ? h(RetrievalProcessPanel, { retrievalGroups, retrievedCount, citations, open, mode: resolved.mode }) : null) : null,
+        showRetrieval && citations.length === 0 && retrievalGroups.length > 0 ? h('div', { className: 'sg-answer-retrieval', 'data-testid': 'stratagate-answer-retrieval-note' },
           h('button', { type: 'button', className: 'sg-answer-retrieval-toggle', 'aria-expanded': showRetrieved, onClick: () => setShowRetrieved((value) => !value) },
-            h('span', null, '检索 ' + retrievalGroups.length + ' 轮 · 返回 ' + retrievedCount + ' 条 · 未采用'),
+            h('span', null, isInline ? inlineReferenceToggleLabel(resolved) : '检索 ' + retrievalGroups.length + ' 轮 · 返回 ' + retrievedCount + ' 条 · 未采用'),
             h('span', { className: 'sg-answer-retrieval-chevron ' + (showRetrieved ? 'open' : ''), 'aria-hidden': 'true' }, '›')),
-          showRetrieved ? h(RetrievalProcessPanel, { retrievalGroups, retrievedCount, citations, open }) : null) : null,
-        retrievalStatusVisible(pluginSettings) && selected ? h('div', { className: 'sg-citation-overlay', onMouseDown: (event) => { if (event.target === event.currentTarget) close() } },
+          showRetrieved ? h(RetrievalProcessPanel, { retrievalGroups, retrievedCount, citations, open, mode: resolved.mode }) : null) : null,
+        showRetrieval && selected ? h('div', { className: 'sg-citation-overlay', onMouseDown: (event) => { if (event.target === event.currentTarget) close() } },
           h(InfoPopoverGroup, null, h('section', { className: 'sg-citation-dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': citationKindLabel(selected) + ' 详情' },
             h('header', { className: 'sg-citation-dialog-head' },
-              h('div', { className: 'sg-citation-dialog-heading' }, h('div', { className: 'sg-citation-dialog-kicker' }, citationKindLabel(selected)), h('h3', { className: 'sg-citation-dialog-title' }, (selected.kind === 'event' ? detail?.events?.find((item) => item.id === selected.id)?.title || detail?.events?.[0]?.title : '') || selected.title), selected.kind === 'event' ? h(EventMetadata, { event: detail?.events?.find((item) => item.id === selected.id) || detail?.events?.[0], nodes: detail?.relatedNodes || [], onNode: openGraphNode }) : null),
+              h('div', { className: 'sg-citation-dialog-heading' }, h('div', { className: 'sg-citation-dialog-kicker' }, (selected.inlineMode && selected.cite ? citeBadgeText(selected.cite) + ' · ' : '') + citationKindLabel(selected)), h('h3', { className: 'sg-citation-dialog-title' }, (selected.kind === 'event' ? detail?.events?.find((item) => item.id === selected.id)?.title || detail?.events?.[0]?.title : '') || selected.title), selected.kind === 'event' ? h(EventMetadata, { event: detail?.events?.find((item) => item.id === selected.id) || detail?.events?.[0], nodes: detail?.relatedNodes || [], onNode: openGraphNode }) : null),
               h('div', { className: 'sg-citation-dialog-actions' },
-                h('span', { className: 'sg-citation-status ' + (selected.adopted ? 'adopted' : 'retrieved') }, selected.adopted ? '已用于回答' : '检索候选 · 未采用'),
-                selected.adopted ? h(InfoPopover, { label: '本次采用说明', className: 'sg-status-info' }, h('p', null, '只有标记为本次采用的记忆内容参与了本次回答；关联信息和来源内容仅用于查看与追溯依据。')) : null,
+                h('span', { className: 'sg-citation-status ' + (selected.adopted ? 'adopted' : 'retrieved') }, selectedStatusLabel),
+                selected.adopted ? h(InfoPopover, { label: '本次采用说明', className: 'sg-status-info' }, h('p', null, selected.inlineMode ? '回答通过编号显式引用了该记忆并已强化；关联信息和原文仅供核对。' : '只有标记为本次采用的记忆内容参与了本次回答；关联信息和来源内容仅用于查看与追溯依据。')) : null,
                 h('button', { type: 'button', className: 'sg-citation-close', onClick: close, 'aria-label': '关闭记忆详情' }, '×'))),
             h('div', { className: 'sg-citation-dialog-body' }, loading ? h('div', { className: 'sg-citation-loading' }, '正在读取来源…') : error ? h('div', { className: 'sg-citation-error' }, error) : h(CitationDetail, { citation: selected, detail, adopted: selected.adopted, onNode: openGraphNode }))))) : null)
     }

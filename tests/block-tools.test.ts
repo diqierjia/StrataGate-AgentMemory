@@ -11,8 +11,7 @@ import { StrataGateRuntime } from '../src/runtime.js'
 import { registerMemoryTools } from '../src/tools.js'
 
 type Page = {
-  batchId: string; evidenceRefs: string[]
-  results: Array<{ id: string; title: string; turnRange: [number, number]; level: number }>
+  results: Array<{ id: string; title: string; turnRange: [number, number]; level: number; cite: string; origin: string }>
   scope: string; total: number; blockCount: number; offset: number; limit: number; nextOffset: number | null
   emptyReason: string | null; openTailCount: number
 }
@@ -56,8 +55,7 @@ describe('block tools through the real DSH output boundary', () => {
     try {
       const tools = host.ctx.tools.schemas()
       expect(tools.map(({ name }) => name)).not.toContain('memory_search_elements')
-      expect(tools.find(({ name }) => name === 'memory_evidence')!.parameters)
-        .toMatchObject({ properties: { next_strategy: { enum: expect.not.arrayContaining(['search_elements']) } } })
+      expect(tools.map(({ name }) => name)).not.toContain('memory_evidence')
       expect(tools.find(({ name }) => name === 'memory_read')!.parameters.properties)
         .toMatchObject({ offset: { type: 'integer' }, limit: { type: 'integer' } })
     } finally { await host.close() }
@@ -76,8 +74,11 @@ describe('block tools through the real DSH output boundary', () => {
         const page = await host.call('memory_read', { action: 'blocks', offset })
         pages.push(page)
         expect(page).toMatchObject({ scope: 'session', total: 25, blockCount: 25, offset, limit: 12, emptyReason: null })
-        expect(page.evidenceRefs).toEqual(page.results.map(({ id, level }) => `block:${id}:level:${level}`))
-        for (const row of page.results) expect(Object.keys(row).sort()).toEqual(['id', 'level', 'targetLevel', 'title', 'turnRange'])
+        for (const row of page.results) {
+          expect(row.cite).toMatch(/^\[M\d+\]$/)
+          expect(row.origin).toBe('search')
+          expect(Object.keys(row).sort()).toEqual(['cite', 'id', 'level', 'origin', 'targetLevel', 'title', 'turnRange'])
+        }
         expect(Buffer.byteLength(JSON.stringify(page))).toBeLessThan(12_000)
         expect(JSON.stringify(page)).not.toContain('large-source-body')
         offset = page.nextOffset ?? 0
@@ -90,7 +91,7 @@ describe('block tools through the real DSH output boundary', () => {
       expect(expanded.results).toMatchObject({ id: ids.at(-1), level: 5, content: expect.stringContaining(largeText) })
       expect(Buffer.byteLength(JSON.stringify(expanded))).toBeGreaterThan(197_000)
       expect(await host.call('memory_read', { action: 'blocks', offset: 100, limit: 2 }))
-        .toMatchObject({ results: [], total: 25, offset: 100, limit: 2, nextOffset: null, emptyReason: null, evidenceRefs: [] })
+        .toMatchObject({ results: [], total: 25, offset: 100, limit: 2, nextOffset: null, emptyReason: null })
       expect(await host.call('memory_read', { action: 'blocks', offset: -10, limit: 0 }))
         .toMatchObject({ offset: 0, limit: 1, nextOffset: 1, results: [expect.objectContaining({ id: ids[0] })] })
       expect((await host.call('memory_read', { action: 'blocks', limit: 100 })).results).toHaveLength(20)

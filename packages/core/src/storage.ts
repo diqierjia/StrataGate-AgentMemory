@@ -135,6 +135,7 @@ export interface UsageReceipt {
 export interface UsageAudit {
   sessionId?: string;
   turn?: number;
+  source?: 'inline-cite';
   batchId?: string;
   evidenceRefs?: string[];
   citations?: MemoryCitation[];

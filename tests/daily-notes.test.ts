@@ -206,7 +206,7 @@ describe('daily DSH integration', () => {
       expect(Boolean(ctx.tools.get('memory_daily'))).toBe(enabled)
       const names = ctx.tools.schemas(agent).map(tool => tool.name).sort()
       expect(names).toEqual([
-        'memory_topics', 'memory_search', 'memory_read', 'memory_evidence', 'memory_event',
+        'memory_topics', 'memory_search', 'memory_read', 'memory_event',
         'memory_profile_update', 'feedback_prepare', 'stratagate_diagnostics', ...(enabled ? ['memory_daily'] : []),
       ].sort())
       expect(prompt.sections.some(section => section.name === 'stratagate:daily-notes')).toBe(enabled)
@@ -324,7 +324,7 @@ describe('daily DSH integration', () => {
       ;(ctx.emit as (name: string) => void)('loader/volatile-update')
       const promptGlobal = await assemble(agentA)
       expect(promptGlobal.sections.find(s => s.name === 'tool:stratagate-memory')!.text).toContain('shared cross-workspace')
-      expect(ctx.tools.get('memory_daily')!.description).toContain('Shared notes outside Evidence Gate')
+      expect(ctx.tools.get('memory_daily')!.description).toContain('Shared notes')
       const snapGlobal = promptGlobal.sections.find(s => s.name === 'stratagate:daily-notes')!.text
       expect(snapGlobal).toContain('No daily notes yet.')
       expect(snapGlobal).not.toContain('Updated A')

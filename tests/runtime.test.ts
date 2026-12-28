@@ -42,6 +42,12 @@ function groupedItems<T = Record<string, unknown>>(batch: unknown): T[] {
   return (batch as { groups: Array<{ items: T[] }> }).groups.flatMap((group) => group.items)
 }
 
+async function finishCitations(runtime: StrataGateRuntime, target: Session, text: string, turn = 0) {
+  runtime.acceptEvent(target, { type: 'assistant/message', data: { turn, step: 1, message: { content: [{ type: 'text', text }] } } } as never)
+  runtime.acceptEvent(target, { type: 'turn/end', data: { turn, reason: { kind: 'completed' } } } as never)
+  await runtime.flush()
+}
+
 function turnEvents(turn = 1): SessionEvent[] {
   const offset = (turn - 1) * 4
   const userText = turn === 1 ? 'remember pnpm' : `remember pnpm ${turn}`
@@ -66,38 +72,21 @@ function turnEvents(turn = 1): SessionEvent[] {
 }
 
 describe('DSH runtime ingestion', () => {
-  it('snapshots and abandons only unresolved batches without changing usage', async () => {
+  it('keeps unadopted citations isolated between sessions without changing usage', async () => {
     const runtime = new StrataGateRuntime({ database: ':memory:', namespaceMode: 'session', namespacePrefix: 'test', globalNamespace: 'global', blockTurnSize: 1, blockDecayLambda: 0.3, ingestSubagents: false, maxOutputTokens: 2048 }, fakeModels)
     const other = { ...session, id: 'other-session' } as Session
     try {
       const memory = await (runtime as unknown as { space(value: Session): Promise<StrataGate> }).space(session)
       const block = (await memory.appendTurn({ user: 'secret source text', assistant: 'done', threadId: 'old' })).sealedBlock!
       const event = await memory.addEvent({ title: 'test decision', summary: 'secret source text', sourceBlockId: block.id, sourceMessageIds: [block.l5Raw[0]!.id] })
-      type Batch = { batchId: string; evidenceRefs: string[] }
-      const recorded = await runtime.searchEvents(session, 'decision') as Batch
-      await runtime.recordUse(session, 'recorded', [], recorded.batchId)
-      const first = await runtime.searchEvents(session, 'decision') as Batch
-      const second = await runtime.searchEvents(session, 'decision') as Batch
-      const foreign = await runtime.searchEvents(other, 'decision') as Batch
-      await runtime.assess(session, { verdict: 'sufficient', evidence_refs: first.evidenceRefs, fit: 'match', missing: '', next_strategy: 'answer' }, first.batchId)
-      const snapshot = runtime.pendingBatches(session)
-      expect(snapshot).toEqual([
-        { batchId: first.batchId, evidenceRefs: first.evidenceRefs, assessment: { sufficiency: 'sufficient', adoptedRefs: first.evidenceRefs } },
-        { batchId: second.batchId, evidenceRefs: second.evidenceRefs, assessment: null },
-      ])
-      expect(JSON.stringify(snapshot)).not.toContain('secret source text')
-      const before = memory.exportSnapshot().usageReceipts
-      const weight = memory.listEvents().find(item => item.id === event.id)!.weight
-      expect(runtime.abandonPendingBatches(session)).toEqual([first.batchId, second.batchId])
-      expect(runtime.abandonPendingBatches(session)).toEqual([])
-      expect(runtime.pendingBatchIds(other)).toEqual([foreign.batchId])
-      expect(runtime.needsRecordUse(session)).toBe(false)
-      expect(memory.exportSnapshot().usageReceipts).toEqual(before)
-      expect(memory.listEvents().find(item => item.id === event.id)!.weight).toEqual(weight)
-      await expect(runtime.assess(session, { verdict: 'wrong', evidence_refs: [], fit: '', missing: '', next_strategy: 'answer' }, first.batchId)).rejects.toThrow('abandoned')
-      await expect(runtime.recordUse(session, 'old', [], second.batchId)).rejects.toThrow('abandoned')
-      await expect(runtime.recordUse(session, 'default', [])).rejects.toThrow('already recorded')
-      await expect(runtime.recordUse(session, 'unknown', [], 'missing')).rejects.toThrow(`Available batches: ${JSON.stringify([recorded.batchId])}.`)
+      await runtime.searchEvents(session, 'decision')
+      await runtime.searchEvents(other, 'decision')
+      const before = structuredClone(memory.listEvents().find(item => item.id === event.id)!.weight)
+      await finishCitations(runtime, session, 'No memory was used.')
+      expect(memory.exportSnapshot().usageReceipts).toEqual([])
+      expect(memory.listEvents().find(item => item.id === event.id)!.weight).toEqual(before)
+      expect(runtime.listTurnCitations(String(session.id))[0]!.adoptedCites).toEqual([])
+      expect(runtime.listTurnCitations(String(other.id)).flatMap(turn => turn.adoptedCites)).toEqual([])
     } finally { await runtime.close() }
   })
   it('lists history and exports immediately after undoing a lazy external import', async () => {
@@ -146,13 +135,12 @@ describe('DSH runtime ingestion', () => {
       await expect(runtime.forgetAgentMemory(a, 'duplicate', true)).rejects.toThrow(/Ambiguous ID/)
       await runtime.searchEvents(a, 'shared', { workspace: 'Beta' })
       expect((await runtime.expandEvent(a, 'duplicate') as any).results).toMatchObject({ namespace: runtime.namespaceFor(b) })
-      const search = await runtime.searchEvents(a, 'unique beta keyword') as { batchId: string; evidenceRefs: string[] }
-      expect(search.evidenceRefs).toContain(`event:${unique.id}`)
-      const expanded = await runtime.expandEvent(a, unique.id) as { batchId: string; evidenceRefs: string[]; results: { namespace: string } }
+      const search = await runtime.searchEvents(a, 'unique beta keyword')
+      expect(groupedItems<any>(search).map(item => item.id)).toContain(unique.id)
+      const expanded = await runtime.expandEvent(a, unique.id) as { results: { namespace: string; cite: string } }
       expect(expanded.results.namespace).toBe(runtime.namespaceFor(b))
       const before = mb.listAllEvents().find(e => e.id === unique.id)!.weight.mentionCount
-      await runtime.assess(a, { verdict: 'sufficient', evidence_refs: expanded.evidenceRefs, fit: 'matched', missing: '', next_strategy: 'answer' }, expanded.batchId)
-      await runtime.recordUse(a, 'cross-workspace', expanded.evidenceRefs, expanded.batchId)
+      await finishCitations(runtime, a, expanded.results.cite)
       expect(mb.listAllEvents().find(e => e.id === unique.id)!.weight.mentionCount).toBe(before + 1)
       await runtime.updateAgentMemoryEvent(a, { id: 'duplicate', title: 'Beta corrected', userAuthorized: true, workspace: 'Beta' })
       expect(mb.listAllEvents().find(e => e.id === 'duplicate')!.title).toBe('Beta corrected')
@@ -1009,7 +997,7 @@ describe('DSH runtime ingestion', () => {
         edges: [{ fromRef: 'project', toRef: 'tool', relation: 'memory plugin', sourceEventIds: [event.id] }],
       })
 
-      const eventBatch = await runtime.searchEvents(active, 'memory plugin') as { results: Array<Record<string, unknown>>; evidenceRefs: string[] }
+      const eventBatch = await runtime.searchEvents(active, 'memory plugin') as { results: Array<Record<string, unknown>> }
       expect(groupedItems<any>(eventBatch)[0]).toMatchObject({ id: event.id, title: event.title, summary: event.summary, rankScore: expect.any(Number) })
       expect(groupedItems<any>(eventBatch)[0]).not.toHaveProperty('narrative')
       expect(groupedItems<any>(eventBatch)[0]).not.toHaveProperty('quotes')
@@ -1110,7 +1098,7 @@ describe('DSH runtime ingestion', () => {
       })
 
       const batch = await runtime.searchGraph(active, 'B公司') as {
-        batchId: string; evidenceRefs: string[]; results: Array<Record<string, unknown>>
+        results: Array<Record<string, unknown>>
       }
       const result = groupedItems<any>(batch).find(({ id }) => id === 'node_runtime_person')!
       expect(result).toMatchObject({ matchType: 'historical', currentState: expect.stringContaining('A公司') })
@@ -1121,7 +1109,9 @@ describe('DSH runtime ingestion', () => {
         expect.objectContaining({ id: currentA.id, status: 'active' }),
       ])
 
-      const expanded = await runtime.expandGraphNode(active, 'node_runtime_person') as {
+      // Expansion is a separate turn: its broader source set must not change search-only attribution.
+      const expansionSession = { ...active, id: 'effective-graph-expansion', header: { ...active.header, id: 'effective-graph-expansion' } } as Session
+      const expanded = await runtime.expandGraphNode(expansionSession, 'node_runtime_person') as {
         results: { node: { currentState: string; facts: Array<{ id: string }> }; historicalFacts: Array<{ id: string }>; provenanceEventIds: string[] }
       }
       expect(expanded.results.node.currentState).toContain('A公司')
@@ -1139,13 +1129,8 @@ describe('DSH runtime ingestion', () => {
       expect(context).not.toContain('secret-forgotten')
 
       const before = new Map(memory.listEvents().map((event) => [event.id, event.weight.mentionCount]))
-      const graphRef = batch.evidenceRefs.find((ref) => ref === 'graph-node:node_runtime_person')!
-      await runtime.assess(active, {
-        verdict: 'sufficient', evidence_refs: [graphRef], fit: 'The matched historical fact answers the question.',
-        missing: '', next_strategy: 'answer',
-      }, batch.batchId)
-      const recorded = await runtime.recordUse(active, 'effective-graph-use', [graphRef], batch.batchId) as { eventIds: string[] }
-      expect(recorded.eventIds).toEqual([historicalB.id, currentA.id])
+      const graphCite = String(groupedItems<any>(batch).find(item => item.id === 'node_runtime_person')!.cite)
+      await finishCitations(runtime, active, graphCite)
       expect(memory.listEvents().find(({ id }) => id === historicalB.id)?.weight.mentionCount).toBe(before.get(historicalB.id)! + 1)
       expect(memory.listEvents().find(({ id }) => id === currentA.id)?.weight.mentionCount).toBe(before.get(currentA.id)! + 1)
       expect(memory.listEvents().find(({ id }) => id === unrelated.id)?.weight.mentionCount).toBe(before.get(unrelated.id))
@@ -1542,7 +1527,7 @@ describe('DSH runtime ingestion', () => {
 
       const blockBatch = await runtime.blocks(sessionB) as { results: unknown[] }
       expect(blockBatch.results).toEqual([])
-      await runtime.recordUse(sessionB, 'session-local-blocks', [])
+      await finishCitations(runtime, sessionB, 'No citation used.')
     } finally {
       await runtime.close()
       await rm(directory, { recursive: true, force: true })
@@ -2113,7 +2098,7 @@ describe('DSH runtime ingestion', () => {
     }
   })
 
-  it('persists the retrieval assessment as an answer-to-source usage audit', async () => {
+  it('persists inline citations as an answer-to-source usage audit', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'stratagate-dsh-audit-'))
     const database = join(directory, 'memory.db')
     const runtime = new StrataGateRuntime({
@@ -2163,137 +2148,51 @@ describe('DSH runtime ingestion', () => {
       })
       await seed.close()
 
-      const batch = await runtime.searchEvents(activeSession, 'pnpm') as { batchId: string; evidenceRefs: string[] }
-      expect(batch.evidenceRefs).toHaveLength(2)
-      await runtime.assess(activeSession, {
-        verdict: 'sufficient',
-        evidence_refs: batch.evidenceRefs,
-        fit: 'The event records the package-manager decision.',
-        missing: '',
-        next_strategy: 'answer',
-      })
-      expect(runtime.needsRecordUse(activeSession)).toBe(true)
-      const selectedRefs = [batch.evidenceRefs[0]!]
-      const recorded = await runtime.recordUse(activeSession, 'call-audit-1', selectedRefs) as Record<string, unknown>
-      expect(recorded).toMatchObject({ verdict: 'sufficient', missing: '', nextStrategy: 'answer' })
-      expect(runtime.needsRecordUse(activeSession)).toBe(false)
-
-      const audit = (await runtime.adminSnapshot(namespace))?.usageReceipts[0]
-      expect(audit).toMatchObject({
-        id: 'dsh:session-runtime:tool:call-audit-1',
-        audit: {
-          sessionId: 'session-runtime',
-          turn: 9,
-          batchId: batch.batchId,
-          evidenceRefs: selectedRefs,
-          citations: [expect.objectContaining({
-            kind: 'event',
-            evidenceRef: selectedRefs[0],
-            detailKind: 'eventId',
-          })],
-          verdict: 'sufficient',
-          nextStrategy: 'answer',
-        },
-      })
-
-      const afterSelected = await runtime.adminSnapshot(namespace)
-      const selectedEventId = selectedRefs[0]!.slice('event:'.length)
-      expect(afterSelected?.events.find(({ id }) => id === selectedEventId)?.weight.mentionCount).toBe(2)
-      expect(afterSelected?.events.find(({ id }) => id !== selectedEventId)?.weight.mentionCount).toBe(1)
-      const mentionCounts = new Map(afterSelected?.events.map((event) => [event.id, event.weight.mentionCount]))
-      await runtime.searchEvents(activeSession, 'pnpm')
-      expect(runtime.needsRecordUse(activeSession)).toBe(true)
-      const zeroUse = await runtime.recordUse(activeSession, 'call-audit-zero', []) as {
-        retrievalSequence: number
-        retrievedCount: number
-        retrievedMemories: Array<Record<string, unknown>>
-        evidenceRefs: string[]
-        citations: Array<Record<string, unknown>>
-      }
-      expect(zeroUse).toMatchObject({
-        retrievalSequence: expect.any(Number),
-        retrievedCount: batch.evidenceRefs.length,
-        evidenceRefs: [],
-        citations: [],
-      })
-      expect(zeroUse.retrievedMemories).toHaveLength(batch.evidenceRefs.length)
-      expect(zeroUse.retrievedMemories).toEqual(expect.arrayContaining([
-        expect.objectContaining({ batchId: expect.any(String), evidenceRef: expect.any(String), title: expect.any(String) }),
-      ]))
-      expect(runtime.needsRecordUse(activeSession)).toBe(false)
-      const afterZero = await runtime.adminSnapshot(namespace)
-      for (const event of afterZero?.events ?? []) {
-        expect(event.weight.mentionCount).toBe(mentionCounts.get(event.id))
-      }
-      expect(afterZero?.usageReceipts).toContainEqual(expect.objectContaining({
-        id: 'dsh:session-runtime:tool:call-audit-zero',
-        eventIds: [],
-        elementIds: [],
-      }))
+      const batch = await runtime.searchEvents(activeSession, 'pnpm')
+      const items = groupedItems<any>(batch)
+      expect(items).toHaveLength(2)
+      const selected = items[0]!
+      await finishCitations(runtime, activeSession, `${selected.cite} ${selected.cite} [M999]`, 9)
+      const snapshot = await runtime.adminSnapshot(namespace)
+      expect(snapshot?.usageReceipts).toMatchObject([{ audit: { sessionId: 'session-runtime', turn: 9, source: 'inline-cite', evidenceRefs: [`event:${selected.id}`] } }])
+      expect(snapshot?.events.find(({ id }) => id === selected.id)?.weight.mentionCount).toBe(2)
+      expect(snapshot?.events.find(({ id }) => id !== selected.id)?.weight.mentionCount).toBe(1)
+      expect(runtime.listTurnCitations(String(activeSession.id))[0]!.adoptedCites).toEqual([selected.cite])
     } finally {
       await runtime.close()
       await rm(directory, { recursive: true, force: true })
     }
   })
 
-  it.each(['normal', 'same ID', 'new ID'])('records adopted evidence once in its source namespace (%s)', async mode => {
-    const directory = await mkdtemp(join(tmpdir(), 'stratagate-source-batch-'))
-    const runtime = new StrataGateRuntime({
-      database: join(directory, 'memory.db'), namespaceMode: 'project', namespacePrefix: 'dsh',
-      globalNamespace: 'global', blockTurnSize: 1, blockDecayLambda: 0.3,
-      ingestSubagents: false, maxOutputTokens: 2048,
-    }, fakeModels)
+  it.each(['normal', 'partial failure'])('records cross-workspace citations in their source namespaces (%s)', async mode => {
+    const directory = await mkdtemp(join(tmpdir(), 'stratagate-source-turn-'))
+    const runtime = new StrataGateRuntime({ database: join(directory, 'memory.db'), namespaceMode: 'project', namespacePrefix: 'dsh', globalNamespace: 'global', blockTurnSize: 1, blockDecayLambda: 0.3, ingestSubagents: false, maxOutputTokens: 2048 }, fakeModels)
     const other = { ...session, id: 'other-session', header: { ...session.header, cwd: 'C:\\work\\other' } } as Session
     try {
-      const access = runtime as unknown as {
-        space: (s: Session) => Promise<StrataGate>
-        batch: (s: Session, evidence: unknown[], results: unknown) => { batchId: string; evidenceRefs: string[] }
-      }
-      const currentMemory = await access.space(session)
-      const otherMemory = await access.space(other)
+      const space = (target: Session) => (runtime as unknown as { space(s: Session): Promise<StrataGate> }).space(target)
+      const memories = [await space(session), await space(other)]
       const events: Awaited<ReturnType<StrataGate['addEvent']>>[] = []
-      for (const memory of [currentMemory, otherMemory]) {
-        await memory.appendTurn({ user: 'Remember this.', assistant: 'Recorded.', threadId: 'source' })
-        const block = memory.listBlocks()[0]!
+      for (const memory of memories) {
+        const block = (await memory.appendTurn({ user: 'Remember sourced evidence.', assistant: 'Recorded.', threadId: 'source' })).sealedBlock!
         events.push(await memory.addEvent({ title: 'Evidence', summary: 'A sourced event.', sourceMessageIds: [block.l5Raw[0]!.id], sourceBlockId: block.id }))
       }
       const namespaces = [runtime.namespaceFor(session), runtime.namespaceFor(other)]
       const before = await Promise.all(namespaces.map(namespace => runtime.adminSnapshot(namespace)))
-      const batch = access.batch(session, events.map((event, index) => {
-        const ref = `event:${index}:${event.id}`
-        return { ref, target: { namespace: namespaces[index], eventIds: [event.id], elementIds: [],
-          citation: { kind: 'event', id: event.id, title: event.title, evidenceRef: ref, detailKind: 'eventId' } } }
-      }), [])
-      await runtime.assess(session, { verdict: 'sufficient', evidence_refs: batch.evidenceRefs, fit: 'Both sources', missing: '', next_strategy: 'answer' }, batch.batchId)
-      if (mode !== 'normal') {
-        const db = new DatabaseSync(join(directory, 'memory.db'))
-        try {
-          db.exec(`CREATE TRIGGER fail_second BEFORE INSERT ON usage_receipts
-            WHEN (SELECT count(*) FROM usage_receipts) = 1
-            BEGIN SELECT RAISE(ABORT, 'second write failed'); END`)
-          await expect(runtime.recordUse(session, 'cross-source', batch.evidenceRefs, batch.batchId))
-            .rejects.toThrow('second write failed')
-          expect(runtime.pendingBatchIds(session)).toEqual([batch.batchId])
-          expect(db.prepare('SELECT namespace FROM usage_receipts').all()).toEqual([{ namespace: namespaces[0] }])
-          db.exec('DROP TRIGGER fail_second')
-        } finally {
-          db.close()
-        }
-      }
-      const callId = mode === 'new ID' ? 'cross-source-retry' : 'cross-source'
-      const receipt = await runtime.recordUse(session, callId, batch.evidenceRefs, batch.batchId) as { citations: Array<{ namespace: string }> }
-      expect(runtime.pendingBatchIds(session)).toEqual([])
-      expect(receipt.citations.map(c => c.namespace)).toEqual(namespaces)
-      for (const [index, namespace] of namespaces.entries()) {
-        const snapshot = await runtime.adminSnapshot(namespace)
-        expect(snapshot?.usageReceipts).toEqual([expect.objectContaining({ eventIds: [events[index]!.id] })])
-        expect(snapshot?.events.find(event => event.id === events[index]!.id)?.weight.mentionCount)
-          .toBe((before[index]?.events.find(event => event.id === events[index]!.id)?.weight.mentionCount ?? 0) + 1)
-      }
-    } finally {
-      await runtime.close()
-      await rm(directory, { recursive: true, force: true })
-    }
+      const result = await runtime.searchEvents(session, 'sourced evidence')
+      const items = groupedItems<any>(result)
+      expect(items).toHaveLength(2)
+      const db = new DatabaseSync(join(directory, 'memory.db'))
+      try {
+        if (mode === 'partial failure') db.exec(`CREATE TRIGGER fail_second BEFORE INSERT ON usage_receipts WHEN (SELECT count(*) FROM usage_receipts) = 1 BEGIN SELECT RAISE(ABORT, 'second write failed'); END`)
+        await finishCitations(runtime, session, items.map(item => item.cite).join(' '))
+        const first = await runtime.adminSnapshot(namespaces[0]!)
+        expect(first?.usageReceipts).toHaveLength(1)
+        expect(first?.events.find(event => event.id === events[0]!.id)?.weight.mentionCount).toBe(before[0]!.events.find(event => event.id === events[0]!.id)!.weight.mentionCount + 1)
+        const second = await runtime.adminSnapshot(namespaces[1]!)
+        expect(second?.usageReceipts).toHaveLength(mode === 'normal' ? 1 : 0)
+        expect(second?.events.find(event => event.id === events[1]!.id)?.weight.mentionCount).toBe(before[1]!.events.find(event => event.id === events[1]!.id)!.weight.mentionCount + (mode === 'normal' ? 1 : 0))
+      } finally { db.close() }
+    } finally { await runtime.close(); await rm(directory, { recursive: true, force: true }) }
   })
 
   it('isolates session experiences across sessions and workspaces even with colliding thread IDs', async () => {
@@ -2385,7 +2284,7 @@ describe('DSH runtime ingestion', () => {
           content: 'sqlite marker recovery method', scope: 'project', sourceEventIds: [event.id] })
         await memory.dreaming({ ...claim, kind: 'finish-unit' })
       }
-      type Grouped = { batchId: string; evidenceRefs: string[]; groups: Array<{ namespace: string; isCurrentWorkspace: boolean; items: Array<Record<string, unknown>> }> }
+      type Grouped = { groups: Array<{ namespace: string; isCurrentWorkspace: boolean; items: Array<Record<string, unknown>> }> }
       for (const result of [
         await runtime.searchEvents(session, 'sqlite marker', { limit: 20 }),
         await runtime.searchGraph(session, 'sqlite marker', 20),
@@ -2416,11 +2315,10 @@ describe('DSH runtime ingestion', () => {
       const current = await runtime.searchEvents(session, 'sqlite marker', { scope: 'current' }) as Grouped
       expect(current.groups.map((g) => g.namespace)).toEqual([namespaces[0]])
       const all = await runtime.searchEvents(session, 'sqlite marker') as Grouped
-      expect(new Set(all.evidenceRefs).size).toBe(2)
-      const ref = String(all.groups[1]!.items[0]!.evidenceRef)
+      expect(new Set(groupedItems<any>(all).map(item => item.cite)).size).toBe(2)
+      const ref = String(all.groups[1]!.items[0]!.cite)
       const before = memories.map((m) => m.listAllEvents()[0]!.weight.mentionCount)
-      await runtime.assess(session, { verdict: 'sufficient', evidence_refs: [ref], fit: 'source', missing: '', next_strategy: 'answer' }, all.batchId)
-      await runtime.recordUse(session, 'cross-real-search', [ref], all.batchId)
+      await finishCitations(runtime, session, ref)
       expect(memories.map((m) => m.listAllEvents()[0]!.weight.mentionCount)).toEqual([before[0], before[1]! + 1])
       const blocks = await runtime.blocks(session, 'all') as Grouped
       expect(blocks.groups.map((g) => g.namespace)).toEqual(namespaces)
@@ -2438,7 +2336,7 @@ describe('DSH runtime ingestion', () => {
     }
   })
 
-  it('keeps parallel retrieval batches independently assessable and recordable', async () => {
+  it('keeps parallel retrieval citations addressable and deduplicated', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'stratagate-dsh-parallel-batches-'))
     const database = join(directory, 'memory.db')
     const runtime = new StrataGateRuntime({
@@ -2500,159 +2398,26 @@ describe('DSH runtime ingestion', () => {
         sourceBlockId: sourceBlock.id,
       })
 
-      type Batch = { batchId: string; evidenceRefs: string[] }
       const [eventBatch, graphBatch, rawBatch, blockBatch] = await Promise.all([
-        runtime.searchEvents(activeSession, 'pnpm') as Promise<Batch>,
-        runtime.searchGraph(activeSession, 'pnpm') as Promise<Batch>,
-        runtime.searchRaw(activeSession, 'pnpm') as Promise<Batch>,
-        runtime.blocks(activeSession) as Promise<Batch>,
+        runtime.searchEvents(activeSession, 'pnpm'), runtime.searchGraph(activeSession, 'pnpm'),
+        runtime.searchRaw(activeSession, 'pnpm'), runtime.blocks(activeSession),
       ])
-      expect(new Set([eventBatch.batchId, graphBatch.batchId, rawBatch.batchId, blockBatch.batchId]).size).toBe(4)
-      expect(eventBatch.evidenceRefs).not.toHaveLength(0)
-      expect(graphBatch.evidenceRefs).not.toHaveLength(0)
-      expect(rawBatch.evidenceRefs).not.toHaveLength(0)
-      expect(blockBatch.evidenceRefs).not.toHaveLength(0)
-      const pendingBatchIds = runtime.pendingBatchIds(activeSession)
-      expect(new Set(pendingBatchIds)).toEqual(new Set([
-        eventBatch.batchId,
-        graphBatch.batchId,
-        rawBatch.batchId,
-        blockBatch.batchId,
-      ]))
-      const latestBatchId = pendingBatchIds.at(-1)!
-
-      const eventRef = eventBatch.evidenceRefs[0]!
-      const graphRef = graphBatch.evidenceRefs[0]!
-      const assessment = await runtime.assess(activeSession, {
-        verdict: 'sufficient',
-        evidence_refs: [eventRef, graphRef, graphRef, 'event:not-real'],
-        fit: 'The Event directly records the decision.',
-        missing: '',
-        next_strategy: 'answer',
-      }, eventBatch.batchId) as {
-        batchId: string
-        evidenceRefs: string[]
-        rejectedEvidenceRefs: Array<{ ref: string; reason: string }>
-      }
-      expect(assessment).toMatchObject({
-        batchId: eventBatch.batchId,
-        evidenceRefs: [eventRef],
-        rejectedEvidenceRefs: [
-          { ref: graphRef, reason: 'not_in_batch' },
-          { ref: graphRef, reason: 'duplicate' },
-          { ref: 'event:not-real', reason: 'not_in_batch' },
-        ],
-      })
-
-      const invalidRefs = [
-        eventRef,
-        ...eventBatch.evidenceRefs.slice(1),
-        graphRef,
-        'event:not-real',
-        ' ',
-      ]
-      await expect(runtime.recordUse(
-        activeSession,
-        'parallel-invalid',
-        invalidRefs,
-        eventBatch.batchId,
-      )).rejects.toSatisfy((error: Error) => {
-        expect(error.message).toContain('memory_evidence rejected invalid evidence refs')
-        expect(error.message).toContain(eventBatch.batchId)
-        expect(error.message).toContain(graphRef)
-        expect(error.message).toContain('event:not-real')
-        expect(error.message).toContain('not_adopted')
-        expect(error.message).toContain('not_in_batch')
-        expect(error.message).toContain('invalid_ref')
-        expect(error.message).toContain(`Available refs for ${eventBatch.batchId}`)
-        expect(error.message).toContain(`Latest batch: ${latestBatchId}`)
-        for (const ref of eventBatch.evidenceRefs.slice(1)) expect(error.message).toContain(ref)
-        return true
-      })
-      expect(runtime.pendingBatchIds(activeSession)).toContain(eventBatch.batchId)
-
-      const recordedEvent = await runtime.recordUse(
-        activeSession,
-        'parallel-event',
-        [eventRef, eventRef],
-        eventBatch.batchId,
-      ) as { batchId: string; evidenceRefs: string[]; duplicateEvidenceRefs: string[]; citations: Array<Record<string, unknown>> }
-      expect(recordedEvent).toMatchObject({
-        batchId: eventBatch.batchId,
-        evidenceRefs: [eventRef],
-        duplicateEvidenceRefs: [eventRef],
-        citations: [expect.objectContaining({ kind: 'event', evidenceRef: eventRef, detailKind: 'eventId' })],
-      })
-
-      await runtime.assess(activeSession, {
-        verdict: 'sufficient',
-        evidence_refs: graphBatch.evidenceRefs,
-        fit: 'The graph node reflects Event-backed current state.',
-        missing: '',
-        next_strategy: 'answer',
-      }, graphBatch.batchId)
-      const recordedGraph = await runtime.recordUse(activeSession, 'parallel-graph', graphBatch.evidenceRefs, graphBatch.batchId) as { citations: Array<Record<string, unknown>> }
-      expect(recordedGraph.citations).toEqual(expect.arrayContaining([
-        expect.objectContaining({ kind: 'graph', evidenceRef: graphBatch.evidenceRefs[0], detailKind: 'nodeId' }),
-      ]))
-
-      // rawBatch is older than blockBatch but remains addressable after newer batches are created.
-      await runtime.assess(activeSession, {
-        verdict: 'sufficient',
-        evidence_refs: rawBatch.evidenceRefs,
-        fit: 'The archived source message directly states the choice.',
-        missing: '',
-        next_strategy: 'answer',
-      }, rawBatch.batchId)
-      const recordedRaw = await runtime.recordUse(activeSession, 'parallel-raw', rawBatch.evidenceRefs, rawBatch.batchId) as { citations: Array<Record<string, unknown>> }
-      expect(recordedRaw.citations).toEqual(expect.arrayContaining([
-        expect.objectContaining({ kind: 'block', evidenceRef: rawBatch.evidenceRefs[0], detailKind: 'blockId' }),
-      ]))
-
-      const expandedBatch = await runtime.expandBlock(activeSession, sourceBlock.id, 'L5') as Batch
-      await runtime.assess(activeSession, {
-        verdict: 'sufficient',
-        evidence_refs: expandedBatch.evidenceRefs,
-        fit: 'The expanded Block contains the exact source wording.',
-        missing: '',
-        next_strategy: 'answer',
-      }, expandedBatch.batchId)
-      const recordedExpanded = await runtime.recordUse(activeSession, 'parallel-expanded-block', expandedBatch.evidenceRefs, expandedBatch.batchId) as { citations: Array<Record<string, unknown>> }
-      expect(recordedExpanded.citations).toEqual([
-        expect.objectContaining({ kind: 'block', id: sourceBlock.id, level: 5, expanded: true, detailKind: 'blockId' }),
-      ])
-      await runtime.recordUse(activeSession, 'parallel-block-empty', [], blockBatch.batchId)
-      expect(runtime.needsRecordUse(activeSession)).toBe(false)
-      expect(recordedEvent).toMatchObject({ namespace })
-      expect(citationEvents).not.toContainEqual(expect.objectContaining({
-        type: 'stratagate/memory-citations',
-      }))
-
-      const receipts = (await runtime.adminSnapshot(namespace))?.usageReceipts ?? []
-      expect(receipts).toContainEqual(expect.objectContaining({
-        id: 'dsh:session-runtime:tool:parallel-event',
-        audit: expect.objectContaining({ batchId: eventBatch.batchId, evidenceRefs: [eventRef] }),
-      }))
-      expect(receipts).toContainEqual(expect.objectContaining({
-        id: 'dsh:session-runtime:tool:parallel-graph',
-        audit: expect.objectContaining({ batchId: graphBatch.batchId, evidenceRefs: graphBatch.evidenceRefs }),
-      }))
-      expect(receipts).toContainEqual(expect.objectContaining({
-        id: 'dsh:session-runtime:tool:parallel-block-empty',
-        audit: expect.objectContaining({ batchId: blockBatch.batchId, evidenceRefs: [] }),
-      }))
-
-      // Existing sequential calls remain valid when batch_id is omitted.
-      const sequential = await runtime.searchEvents(activeSession, 'pnpm') as Batch
-      await runtime.assess(activeSession, {
-        verdict: 'sufficient',
-        evidence_refs: sequential.evidenceRefs,
-        fit: 'Direct Event evidence.',
-        missing: '',
-        next_strategy: 'answer',
-      })
-      await runtime.recordUse(activeSession, 'sequential-compatible', sequential.evidenceRefs)
-      expect(runtime.needsRecordUse(activeSession)).toBe(false)
+      const eventItem = groupedItems<any>(eventBatch).find(item => item.id === event.id)!
+      const graphItem = groupedItems<any>(graphBatch)[0]!
+      expect(eventItem.cite).toMatch(/^\[M\d+\]$/)
+      expect(graphItem.cite).toMatch(/^\[M\d+\]$/)
+      expect(groupedItems<any>(rawBatch)).not.toHaveLength(0)
+      expect((blockBatch as { results: unknown[] }).results).not.toHaveLength(0)
+      const expanded = await runtime.expandBlock(activeSession, sourceBlock.id, 'L5') as { results: { cite: string } }
+      const before = memory.listEvents().find(item => item.id === event.id)!.weight.mentionCount
+      await finishCitations(runtime, activeSession, `${eventItem.cite} ${eventItem.cite} ${graphItem.cite} ${expanded.results.cite} [M999]`, 10)
+      const snapshot = runtime.listTurnCitations(String(activeSession.id))[0]!
+      expect(snapshot.adoptedCites).toEqual(expect.arrayContaining([eventItem.cite, graphItem.cite, expanded.results.cite]))
+      expect(snapshot.adoptedCites).not.toContain('[M999]')
+      expect(new Set(snapshot.adoptedCites).size).toBe(snapshot.adoptedCites.length)
+      expect(memory.listEvents().find(item => item.id === event.id)!.weight.mentionCount).toBe(before + 1)
+      expect((await runtime.adminSnapshot(namespace))?.usageReceipts).toHaveLength(1)
+      expect(citationEvents).not.toContainEqual(expect.objectContaining({ type: 'stratagate/memory-citations' }))
     } finally {
       await runtime.close()
       await rm(directory, { recursive: true, force: true })
@@ -2773,27 +2538,13 @@ describe('DSH runtime agent memory', () => {
       expect(recorded.eventId).toBeDefined()
 
       const batch = await runtime.searchEvents(session, 'pnpm 包管理器') as {
-        batchId: string
-        evidenceRefs: string[]
         results: Array<Record<string, unknown>>
       }
-      const eventRef = `event:${String(recorded.eventId)}`
-      expect(batch.evidenceRefs).toContain(eventRef)
-      expect(groupedItems<any>(batch)).toContainEqual(expect.objectContaining({
-        id: recorded.eventId,
-        source: 'agent-recorded',
-        criticality: 'preference',
-      }))
-
-      await runtime.assess(session, {
-        verdict: 'sufficient',
-        evidence_refs: batch.evidenceRefs,
-        fit: 'The event records the package-manager preference.',
-        missing: '',
-        next_strategy: 'answer',
-      })
-      const recordedUse = await runtime.recordUse(session, 'agent-use-1', [eventRef]) as Record<string, unknown>
-      expect(recordedUse).toMatchObject({ incremented: 1 })
+      const item = groupedItems<any>(batch).find(item => item.id === recorded.eventId)!
+      expect(item).toMatchObject({ source: 'agent-recorded', criticality: 'preference', cite: expect.any(String) })
+      await finishCitations(runtime, session, item.cite)
+      const receipt = (await runtime.adminSnapshot(runtime.namespaceFor(session)))?.usageReceipts[0]
+      expect(receipt?.eventIds).toContain(recorded.eventId)
 
       const dashboard = await runtime.adminAgentMemories({ sessionId: 'session-runtime' }) as {
         items: Array<Record<string, unknown>>
@@ -2921,10 +2672,8 @@ describe('DSH runtime agent memory', () => {
     const second = new StrataGateRuntime(agentRuntimeConfig(database), fakeModels)
     try {
       // Long-term memory: another session finds the recorded event.
-      const otherBatch = await second.searchEvents(sessionWithId('session-other'), 'pnpm') as {
-        evidenceRefs: string[]
-      }
-      expect(otherBatch.evidenceRefs).toContain(`event:${String(recorded.eventId)}`)
+      const otherBatch = await second.searchEvents(sessionWithId('session-other'), 'pnpm')
+      expect(groupedItems<any>(otherBatch).map(item => item.id)).toContain(recorded.eventId)
       const dashboard = await second.adminAgentMemories({}) as {
         items: Array<Record<string, unknown>>
       }
@@ -2960,8 +2709,8 @@ describe('DSH runtime agent memory', () => {
       const recorded = await runtime.recordAgentMemory(session, '用户偏好 pnpm 作为包管理器。', 'preference') as Record<string, unknown>
       expect(recorded.action).toBe('ADDED')
       // Weight 0 keeps the recording stored but never surfaced through search.
-      const batch = await runtime.searchEvents(session, 'pnpm 包管理器') as { evidenceRefs: string[] }
-      expect(batch.evidenceRefs).not.toContain(`event:${String(recorded.eventId)}`)
+      const batch = await runtime.searchEvents(session, 'pnpm 包管理器') as { groups: Array<{ items: Array<Record<string, unknown>> }> }
+      expect(groupedItems<any>(batch).map(item => item.id)).not.toContain(recorded.eventId)
       const dashboard = await runtime.adminAgentMemories({}) as { items: unknown[] }
       expect(dashboard.items).toHaveLength(1)
     } finally {
@@ -2976,10 +2725,10 @@ describe('DSH runtime agent memory', () => {
     const first = new StrataGateRuntime(agentRuntimeConfig(database), fakeModels)
     try {
       const recorded = await first.recordAgentMemory(session, '用户偏好 pnpm 作为包管理器。', 'preference') as Record<string, unknown>
-      const eventRef = `event:${String(recorded.eventId)}`
-      expect((await first.searchEvents(session, 'pnpm 包管理器') as { evidenceRefs: string[] }).evidenceRefs).toContain(eventRef)
+      const eventId = recorded.eventId
+      expect(groupedItems<any>(await first.searchEvents(session, 'pnpm 包管理器')).map(item => item.id)).toContain(eventId)
       expect(await first.adminSetAgentMemoryRetrievalWeight(0)).toBe(0)
-      expect((await first.searchEvents(session, 'pnpm 包管理器') as { evidenceRefs: string[] }).evidenceRefs).not.toContain(eventRef)
+      expect(groupedItems<any>(await first.searchEvents(session, 'pnpm 包管理器')).map(item => item.id)).not.toContain(eventId)
       expect(() => first.adminSetAgentMemoryRetrievalWeight(9)).toThrow('between 0 and 5')
       await first.close()
 
@@ -2988,7 +2737,7 @@ describe('DSH runtime agent memory', () => {
       try {
         await second.syncConfiguredSettings()
         expect(second.adminAgentMemoryRetrievalWeight()).toBe(0)
-        expect((await second.searchEvents(session, 'pnpm 包管理器') as { evidenceRefs: string[] }).evidenceRefs).not.toContain(eventRef)
+        expect(groupedItems<any>(await second.searchEvents(session, 'pnpm 包管理器')).map(item => item.id)).not.toContain(eventId)
       } finally {
         await second.close()
       }
