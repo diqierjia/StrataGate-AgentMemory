@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.50
+
+- 将语义向量存储（`event_vectors`）与核心事件表的 SQLite 跨表触发器解耦，完整保留 Embedding 向量检索与 Rerank 精排功能及设置入口（PR #292）：
+  - **移除跨表触发器与脏标记表**：移除 `event_vectors_orphan_insert`、`event_vectors_orphan_update`、`events_orphan_delete`、`agent_events_orphan_delete` 四个跨表触发器与 `event_vectors_orphan_dirty` 表；老库升级时在事务内按需移除旧触发器、清扫历史脏命名空间并删除脏表，新库/干净库开库零 DDL、零全表扫描（Schema 版本保持 14）；
+  - **应用层事务同步清理与并发防护**：增量保存与全量快照保存统一按最终删除集合在同一事务内删除对应向量并保留常规元数据更新的 `Float32Array` 内存缓存；`setEventVector` 写入前事务内复核事件仍存在于双事件池，防止删除后异步 backfill 回写孤儿向量；
+  - **单次查询读取过滤与按需懒清理**：`getEventVector`、`listEventFloat32Vectors` 与 `listEventVectorIds` 统一通过共享双池存在性谓词在单次 SQL 查询内过滤孤儿（只读连接零写入，可写连接锁安全按需清理），为后续事件表合并预留干净解耦边界。
+
 ## 0.4.49
 
 - 修复后台 Event 提取进行中撞上共享波次 deadline（360s）时被误报为单次模型超时（如 `timed out after 1857ms`）并错扣重试次数的问题（Refs #290，PR #296）：
