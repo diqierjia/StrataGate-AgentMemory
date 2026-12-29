@@ -121,7 +121,7 @@ export type DreamingCommand =
   | { kind: 'start'; owner: string; allowedEventIds?: string[]; discovery?: DreamingDiscovery; trigger?: 'manual' | 'automatic' }
   | { kind: 'resume'; id: string; owner: string; trigger?: 'manual' | 'automatic' }
   | { kind: 'pause'; id: string; reason?: string; pauseReason?: DreamingPauseReason }
-  | { kind: 'terminate'; id: string }
+  | { kind: 'terminate'; id: string; reason?: string; pauseReason?: DreamingPauseReason; owner?: string; epoch?: number }
   | { kind: 'heartbeat' | 'prepare'; id: string; owner: string; epoch: number }
   | { kind: 'finish-unit'; id: string; owner: string; epoch: number; letterTimeZone?: string; summary?: string }
   | { kind: 'checkpoint'; id: string; owner: string; epoch: number; trace: DreamingTrace; evidenceIds?: string[]; estimatedTokens: number }
@@ -223,8 +223,12 @@ export function updateDreaming(state: MemoryTopicState, events: readonly EventCa
   }
   if (!run || run.id !== command.id) throw new Error('Unknown Dreaming run');
   if (command.kind === 'terminate') {
+    if ((command.owner !== undefined || command.epoch !== undefined) && (run.owner !== command.owner || run.epoch !== command.epoch)) throw new Error('Dreaming claim changed');
     if (run.status === 'completed' || run.status === 'terminated') return structuredClone(run);
-    run.status = 'terminated'; delete run.pauseReason; run.epoch++; run.leaseUntil = null; run.activity = '已终止'; run.updatedAt = now;
+    run.status = 'terminated';
+    if (command.pauseReason) run.pauseReason = command.pauseReason; else delete run.pauseReason;
+    if (command.reason !== undefined) run.reason = command.reason;
+    run.epoch++; run.leaseUntil = null; run.activity = command.pauseReason === 'budget' ? '今日额度已用完，已保存进度' : command.pauseReason === 'error' ? '异常结束，已保存进度' : '已终止'; run.updatedAt = now;
     pruneSettledDreamingRun(run);
     return structuredClone(run);
   }

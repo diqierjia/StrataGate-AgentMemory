@@ -524,7 +524,46 @@
                   h('time', { dateTime: entry }, entry.replaceAll('-', '.'))))))) : null))
     }
 
-    function DreamingPanel({ namespace, initialRun, active, available, settings = false, onDirectoryChanged, onOpenDreamingSession }) {
+    function formatDreamingIncidentTime(iso) {
+      if (typeof iso !== 'string' || !iso) return ''
+      const date = new Date(iso)
+      if (Number.isNaN(date.getTime())) return iso.slice(5, 16).replace('T', ' ')
+      const pad = (v) => String(v).padStart(2, '0')
+      return pad(date.getMonth() + 1) + '-' + pad(date.getDate()) + ' ' + pad(date.getHours()) + ':' + pad(date.getMinutes())
+    }
+
+    function describeDreamingFailure(reason, category) {
+      const text = String(reason || '')
+      const kind = String(category || '')
+      if (kind === 'authentication' || /401|403|unauthori|forbidden|api.?key|余额|balance|insufficient/i.test(text)) {
+        return {
+          short: '鉴权异常，整理已停',
+          title: '模型鉴权或余额异常',
+          guidance: '请先检查 DeepSeek / 模型 API Key 与余额配置，修复后点右侧「立即重试」。',
+        }
+      }
+      if (kind === 'rate-limit' || kind === 'timeout' || kind === 'network' || /429|rate.?limit|timeout|timed out|超时|network|fetch|econn/i.test(text)) {
+        return {
+          short: '整理连续未完成',
+          title: '上次整理因接口繁忙未完成',
+          guidance: '已完成改动已保留；通常下次自动整理会自行恢复，也可以现在点「立即重试」。',
+        }
+      }
+      if (kind === 'storage' || /sqlite|database|storage|enospc|eacces/i.test(text)) {
+        return {
+          short: '本地存储写入受阻',
+          title: '本地存储写入受阻',
+          guidance: '请确认磁盘空间与数据库权限正常后，点右侧「立即重试」。',
+        }
+      }
+      return {
+        short: '整理连续未完成',
+        title: '上次整理未完成',
+        guidance: '已完成改动已保留；可先点「立即重试」，如持续出现请复制排查信息反馈。',
+      }
+    }
+
+    function DreamingPanel({ namespace, initialRun, active, available, settings = false, onDirectoryChanged, onOpenDreamingSession, onOpenDreamingPage }) {
       const [run, setRun] = React.useState(initialRun || null)
       const [statusReady, setStatusReady] = React.useState(Boolean(initialRun))
       const [busy, setBusy] = React.useState(false)
@@ -555,6 +594,13 @@
       const [letterDates, setLetterDates] = React.useState([])
       const [letterDate, setLetterDate] = React.useState('')
       const [recentRuns, setRecentRuns] = React.useState([])
+      const [recentIncidents, setRecentIncidents] = React.useState([])
+      const [budgetAdvisory, setBudgetAdvisory] = React.useState(null)
+      const [needsAttention, setNeedsAttention] = React.useState(false)
+      const [lastFailureCategory, setLastFailureCategory] = React.useState('')
+      const [dismissedErrorKey, setDismissedErrorKey] = React.useState('')
+      const [dismissedBudgetKey, setDismissedBudgetKey] = React.useState('')
+      const [copiedDiag, setCopiedDiag] = React.useState(false)
       const [changesOpen, setChangesOpen] = React.useState(false)
       const [prefs, setPrefs] = React.useState({ autoEnabled: true, workspaceAutoEnabled: true, dailyTokenBudget: 5_000_000 })
       const [workspaceAvailable, setWorkspaceAvailable] = React.useState(true)
@@ -588,6 +634,11 @@
         previousStatus.current = next?.status
         setLetterDates(Array.isArray(value?.letterDates) ? value.letterDates : [])
         if (Array.isArray(value?.recentRuns)) setRecentRuns(value.recentRuns)
+        if (Array.isArray(value?.recentIncidents)) setRecentIncidents(value.recentIncidents)
+        if (value?.budgetAdvisory !== undefined) setBudgetAdvisory(value.budgetAdvisory || null)
+        else if (value?.schedule?.budgetAdvisory !== undefined) setBudgetAdvisory(value.schedule.budgetAdvisory || null)
+        if (value?.schedule?.needsAttention !== undefined) setNeedsAttention(Boolean(value.schedule.needsAttention))
+        if (value?.schedule?.lastFailureCategory !== undefined) setLastFailureCategory(value.schedule.lastFailureCategory || '')
         if (value?.settings && typeof value.settings === 'object') {
           const nextPrefs = {
             autoEnabled: value.settings.autoEnabled !== false,
@@ -796,11 +847,60 @@
             budget > 0 ? h('div', { className: 'sg-dreaming-usage-bar', 'aria-hidden': 'true' },
               h('div', { className: 'sg-dreaming-usage-fill' + (barTone ? ' ' + barTone : ''), style: { width: ratio + '%' } })) : null,
             usage.budgetExceeded
-              ? h('span', { className: 'sg-dreaming-pref-desc' }, '今日已达上限，已暂停；明日零点自动恢复，或可调高上限。')
+              ? h('span', { className: 'sg-dreaming-pref-desc' }, '今日额度已用完，进度已保存；明日零点自动继续，也可调高上限。')
               : usageNotes.length
                 ? h('span', { className: 'sg-dreaming-pref-desc' }, usageNotes.join('，') + '。')
                 : null),
+          budgetAdvisory?.shouldSuggestIncrease ? h('div', { className: 'sg-dreaming-advisory', 'data-testid': 'stratagate-dreaming-budget-advisory', role: 'status' },
+            h('div', { className: 'sg-dreaming-advisory-copy' },
+              h('strong', null, '近期多次用满 Dreaming 每日额度'),
+              h('span', null, '最近 ' + (budgetAdvisory.windowDays || 7) + ' 天已有 ' + budgetAdvisory.recentExhaustedDays + ' 天用满每日额度' + (budgetAdvisory.warehouseRemaining > 0 ? '（仍有 ' + budgetAdvisory.warehouseRemaining + ' 条待整理）' : '') + '，建议适当调高上限。')),
+            budgetAdvisory.suggestedBudget ? h('button', {
+              type: 'button',
+              className: 'sg-dreaming-advisory-btn',
+              'data-testid': 'stratagate-dreaming-apply-suggested-budget',
+              disabled: !statusReady || Boolean(prefBusy),
+              onClick: () => {
+                const target = Number(budgetAdvisory.suggestedBudget)
+                setBudgetDraft(String(Math.round(target / 10_000)))
+                void savePrefs('budget', { dailyTokenBudget: target }, '每日上限已调高至 ' + formatWan(target) + ' Token')
+              },
+            }, prefBusy === 'budget' ? '保存中…' : '调至 ' + formatWan(budgetAdvisory.suggestedBudget)) : null) : null,
           prefStatus.text ? h('p', { className: 'sg-dreaming-pref-status ' + prefStatus.kind, role: prefStatus.kind === 'failed' ? 'alert' : 'status', 'aria-live': 'polite' }, prefStatus.text) : null)
+      }
+      const safeIncidents = Array.isArray(recentIncidents) ? recentIncidents : []
+      const copyDiagnostic = () => {
+        const lines = [
+          'StrataGate Dreaming 排查信息',
+          'namespace: ' + String(namespace || '—'),
+          'run: ' + String(run?.id || '—') + ' (' + String(run?.status || '—') + (run?.pauseReason ? '/' + run.pauseReason : '') + ')',
+          'updatedAt: ' + String(run?.updatedAt || '—'),
+          ...(lastFailureCategory ? ['category: ' + lastFailureCategory] : []),
+          ...(run?.reason ? ['reason: ' + run.reason] : []),
+          'dailyUsage: ' + usage.effectiveTokens + ' / ' + usage.budget + ' (' + usage.calls + ' calls)',
+          ...(safeIncidents.length ? ['recentIncidents:', ...safeIncidents.slice(0, 6).map((item) => '  - [' + (item.at || '') + '] ' + (item.category || 'error') + ': ' + (item.summary || ''))] : []),
+        ]
+        try {
+          void window.navigator?.clipboard?.writeText?.(lines.join('\n'))
+          setCopiedDiag(true)
+          window.setTimeout(() => setCopiedDiag(false), 2500)
+        } catch {}
+      }
+      const renderIncidentsSection = () => {
+        if (!safeIncidents.length) return null
+        return h('details', { className: 'sg-dreaming-incidents', 'data-testid': 'stratagate-dreaming-incidents' },
+          h('summary', null, '排查记录（近 7 天 · ' + safeIncidents.length + ' 条）'),
+          h('div', { className: 'sg-dreaming-incidents-tools' },
+            h('button', { type: 'button', className: 'sg-dreaming-notice-btn ghost', onClick: copyDiagnostic }, copiedDiag ? '✓ 已复制' : '复制排查信息')),
+          h('ul', { className: 'sg-dreaming-incident-list' },
+            safeIncidents.map((item) => {
+              const isBudget = item.category === 'budget-paused' || /额度已用完|上限/.test(item.summary || '')
+              return h('li', { key: item.id, className: 'sg-dreaming-incident-item', 'data-testid': 'dreaming-incident-row' },
+                h('div', { className: 'sg-dreaming-incident-meta' },
+                  h('span', { className: 'sg-dreaming-incident-tag' + (isBudget ? '' : ' is-error') }, isBudget ? '额度用完' : (item.category || '未完成')),
+                  h('span', { className: 'sg-dreaming-incident-time' }, formatDreamingIncidentTime(item.at))),
+                h('p', { className: 'sg-dreaming-incident-summary' }, item.summary || '运行异常'))
+            })))
       }
       const renderChangesNums = (compact = false) => h('div', { className: 'sg-dreaming-nums', 'aria-label': '本次 Dreaming 改动' },
         h('span', { className: 'sg-dreaming-num edit', title: '修改 Event' }, h('span', { className: 'sg-dreaming-ico', 'aria-hidden': 'true' }, '✎'), h('b', null, changes.editedEvents), compact ? null : h('small', null, '修改 Event')),
@@ -811,7 +911,8 @@
           h('span', { className: 'sg-dreaming-setting-icon', 'aria-hidden': 'true' }, '☾'),
           h('h3', { className: 'sg-dreaming-setting-title' }, 'Dreaming'), action),
         content,
-        renderPrefsSection())
+        renderPrefsSection(),
+        renderIncidentsSection())
       const feedback = error ? h('p', { className: 'sg-dreaming-failure', role: 'alert' }, error,
         h('button', { type: 'button', className: 'sg-dreaming-retry', disabled: !!busy, onClick: () => control('refresh') }, settings ? '刷新状态' : '重试')) : null
       const toastMessage = toast ? h('p', { className: 'sg-dreaming-toast', role: 'status', 'aria-live': 'polite' }, toast) : null
@@ -822,6 +923,27 @@
         renderChangesNums(true),
         h('p', { id: 'sg-stop-copy' }, '已修改的事件与经验会保留；未处理部分下次继续。'),
         h('div', { className: 'sg-dlg-acts' }, h('button', { type: 'button', className: 'sg-btn ghost', disabled: busy, onClick: () => setConfirmStop(false) }, '继续 Dreaming'), h('button', { type: 'button', className: 'sg-btn danger', disabled: busy, onClick: async () => { await control('terminate'); setConfirmStop(false) } }, '终止')))) : null
+      const stoppedByBudget = !outstanding && ((run?.status === 'terminated' && run?.pauseReason === 'budget') || usage.budgetExceeded)
+      const stoppedByError = !outstanding && run?.status === 'terminated' && run?.pauseReason === 'error'
+      const failureInfo = stoppedByError ? describeDreamingFailure(run?.reason, lastFailureCategory) : null
+      const errorDismissStorageKey = namespace ? 'sg.dreaming.dismiss:' + namespace : ''
+      const errorDismissToken = run?.id || ''
+      const alreadyDismissedError = Boolean(errorDismissToken && (dismissedErrorKey === errorDismissToken || (typeof window !== 'undefined' && errorDismissStorageKey && window.localStorage?.getItem(errorDismissStorageKey) === errorDismissToken)))
+      const showOverviewAttention = stoppedByError && needsAttention && !alreadyDismissedError
+      const budgetDismissStorageKey = namespace ? 'sg.dreaming.dismissBudget:' + namespace : ''
+      const budgetDismissToken = budgetAdvisory?.shouldSuggestIncrease ? (String(budgetAdvisory.currentBudget || 0) + ':' + String(budgetAdvisory.recentExhaustedDays || 0)) : ''
+      const alreadyDismissedBudget = Boolean(budgetDismissToken && (dismissedBudgetKey === budgetDismissToken || (typeof window !== 'undefined' && budgetDismissStorageKey && window.localStorage?.getItem(budgetDismissStorageKey) === budgetDismissToken)))
+      const showOverviewBudget = !outstanding && !showOverviewAttention && Boolean(budgetAdvisory?.shouldSuggestIncrease) && !alreadyDismissedBudget
+      const dismissAttention = () => {
+        if (!errorDismissToken) return
+        setDismissedErrorKey(errorDismissToken)
+        try { if (errorDismissStorageKey) window.localStorage?.setItem(errorDismissStorageKey, errorDismissToken) } catch {}
+      }
+      const dismissBudgetTip = () => {
+        if (!budgetDismissToken) return
+        setDismissedBudgetKey(budgetDismissToken)
+        try { if (budgetDismissStorageKey) window.localStorage?.setItem(budgetDismissStorageKey, budgetDismissToken) } catch {}
+      }
       if (!settings) {
         const quiet = (name, label, onClick, options = {}) => h('button', { type: 'button', className: 'sg-dreaming-quiet' + (options.iconOnly ? ' sg-dreaming-icon' : options.read ? ' sg-dreaming-read' : ''),
           disabled: Boolean(busy && !options.read) || options.disabled, onClick, 'aria-label': label, title: options.title || (options.iconOnly ? label : undefined) },
@@ -856,6 +978,18 @@
             run?.replanRequired ? h('p', { className: 'sg-dreaming-failure' }, '请终止本轮 Dreaming 后重新开始。') : null,
             paused && sessionArchived ? h('p', { className: 'sg-dreaming-failure' }, effectiveReason) : null,
             !workspaceAvailable ? h('p', { className: 'sg-dreaming-failure' }, workspaceUnavailableReason || '工作区目录不存在，无法运行 Dreaming。请先重新打开对应目录。') : null,
+            showOverviewAttention ? h('div', { className: 'sg-ov-dreaming-pill', 'data-testid': 'overview-dreaming-alert', role: 'status' },
+              h('span', { className: 'sg-ov-dreaming-pill-copy' },
+                h('i', { className: 'sg-ov-dreaming-pill-dot', 'aria-hidden': 'true' }),
+                h('span', null, failureInfo?.short || '整理连续未完成')),
+              onOpenDreamingPage ? h('button', { type: 'button', className: 'sg-ov-dreaming-action', onClick: () => onOpenDreamingPage('overview') }, '去处理 →') : null,
+              h('button', { type: 'button', className: 'sg-ov-dreaming-dismiss', 'aria-label': '忽略本次提示', title: '忽略本次提示', onClick: dismissAttention }, '×')) : null,
+            showOverviewBudget ? h('div', { className: 'sg-ov-dreaming-pill', 'data-testid': 'overview-dreaming-budget-pill', role: 'status' },
+              h('span', { className: 'sg-ov-dreaming-pill-copy' },
+                h('i', { className: 'sg-ov-dreaming-pill-dot', 'aria-hidden': 'true' }),
+                h('span', null, '近期额度多次用满')),
+              onOpenDreamingPage ? h('button', { type: 'button', className: 'sg-ov-dreaming-action', onClick: () => onOpenDreamingPage('overview') }, '调高上限 →') : null,
+              h('button', { type: 'button', className: 'sg-ov-dreaming-dismiss', 'aria-label': '忽略本次建议', title: '忽略本次建议', onClick: dismissBudgetTip }, '×')) : null,
             toastMessage, feedback),
           letterDate ? h(DreamingLetterModal, { namespace, dates: letterDates, date: letterDate, onDate: setLetterDate, onClose: () => setLetterDate(''), onDirectoryChanged }) : null,
           changesModal,
@@ -867,6 +1001,29 @@
           : workspaceUnavailableReason
             ? h('p', { className: 'sg-dreaming-reason', role: 'status' }, workspaceUnavailableReason)
             : null,
+        stoppedByError ? h('div', { className: 'sg-dreaming-notice is-error', 'data-testid': 'stratagate-dreaming-last-error', role: 'status' },
+          h('div', { className: 'sg-dreaming-notice-row' },
+            h('div', { className: 'sg-dreaming-notice-copy' },
+              h('strong', null, failureInfo?.title || '上次整理未完成'),
+              h('p', null, failureInfo?.guidance || '已完成改动已保留；可先点「立即重试」。'),
+              run?.reason ? h('span', { className: 'sg-dreaming-notice-cause' }, '原因：' + run.reason) : null),
+            h('div', { className: 'sg-dreaming-notice-acts' },
+              h('button', {
+                type: 'button',
+                className: 'sg-dreaming-notice-btn',
+                'data-testid': 'stratagate-dreaming-retry-btn',
+                disabled: Boolean(busy) || !available || !statusReady || !workspaceAvailable,
+                onClick: () => control('start'),
+              }, busy === 'start' ? '正在启动…' : '立即重试'),
+              h('button', {
+                type: 'button',
+                className: 'sg-dreaming-notice-btn ghost',
+                'data-testid': 'stratagate-dreaming-copy-diag',
+                onClick: copyDiagnostic,
+              }, copiedDiag ? '✓ 已复制' : '复制排查信息')))) : null,
+        !stoppedByError && stoppedByBudget ? h('div', { className: 'sg-dreaming-notice', 'data-testid': 'stratagate-dreaming-last-budget', role: 'status' },
+          h('strong', null, '今日额度已用完 · 明日零点继续'),
+          h('p', null, run?.reason || '已保存当前进度与水位线，明日本地零点后自动开启新一轮继续整理，也可在下方调高每日上限。')) : null,
         run?.sessionId || hasSnapshots ? h('div', { className: 'sg-dreaming-done-actions' },
           run?.sessionId ? h('button', { type: 'button', className: 'sg-dreaming-open-letter', disabled: Boolean(busy), onClick: openSession }, '上次记录') : null,
           hasSnapshots ? h('button', { type: 'button', className: 'sg-dreaming-open-letter', 'data-testid': 'stratagate-dreaming-changes-btn', disabled: Boolean(busy), onClick: () => setChangesOpen(true) }, changesLabel) : null) : null,
@@ -875,7 +1032,7 @@
         h('div', { className: 'sg-dreaming-setting-actions' },
           h('button', { type: 'button', className: 'sg-save-button sg-dreaming-setting-start', disabled: !!busy || !available || !statusReady || !workspaceAvailable, onClick: () => control('start') },
             busy === 'start' ? '正在启动…' : '启动 Dreaming', h('span', { 'aria-hidden': 'true' }, '→'))))
-      const warnReason = sessionArchived || run?.pauseReason === 'blocked' || run?.pauseReason === 'workspace_missing'
+      const warnReason = sessionArchived || run?.pauseReason === 'blocked' || run?.pauseReason === 'workspace_missing' || run?.pauseReason === 'error' || run?.pauseReason === 'budget'
       const progressCard = h('aside', { className: 'sg-dreaming ' + (running ? 'running' : 'resting'), 'aria-label': 'Dreaming', 'data-testid': 'stratagate-dreaming' },
         styles,
         toastMessage,
@@ -1101,6 +1258,7 @@
       .sg-orb-core{width:60px;height:60px;border-radius:50%;background:radial-gradient(circle at 32% 28%,#283b59 0%,#152136 66%,#0c1423 100%);border:1px solid rgba(255,255,255,.14);box-shadow:inset 0 2px 6px rgba(130,174,255,.26),inset 0 -4px 8px rgba(0,0,0,.55);display:grid;place-items:center;transition:box-shadow .22s ease,transform .24s cubic-bezier(.22,1.25,.36,1)}
       .sg-pipe-wrap.is-running .sg-orb-core{background:radial-gradient(circle at 32% 28%,#3b5ea8 0%,#1f3970 65%,#112246 100%);box-shadow:inset 0 2px 8px rgba(176,208,255,.42),0 0 0 5px rgba(54,89,212,.16);animation:sg-orb-breathe 2.6s ease-in-out infinite}
       .sg-pipe-wrap.is-paused .sg-orb-core{background:radial-gradient(circle at 32% 28%,#4c3b22 0%,#2d2213 68%,#1a140b 100%);border-color:rgba(236,192,110,.32)}
+      .sg-orb-attention-dot{position:absolute;top:5px;right:5px;width:9px;height:9px;border-radius:50%;background:var(--sg-sand);border:2px solid var(--sg-page);box-shadow:0 1px 3px rgba(0,0,0,.18);pointer-events:none;z-index:4}
       @keyframes sg-orb-breathe{0%,100%{box-shadow:inset 0 2px 8px rgba(176,208,255,.35),0 0 0 3px rgba(54,89,212,.14)}50%{box-shadow:inset 0 2px 10px rgba(196,220,255,.52),0 0 0 7px rgba(54,89,212,.22)}}
       .sg-orb-tooltip{position:absolute;bottom:calc(100% + 10px);left:50%;transform:translateX(-50%) translateY(6px);width:268px;padding:11px 13px;border-radius:12px;background:#1a211e;color:#f3f6f4;border:1px solid rgba(255,255,255,.12);box-shadow:0 14px 32px rgba(10,16,13,.28);opacity:0;visibility:hidden;pointer-events:none;z-index:45;transition:opacity .18s ease,transform .22s cubic-bezier(.22,1,.36,1),visibility .18s ease;text-align:left}
       .sg-orb-tooltip:after{content:"";position:absolute;left:50%;bottom:-6px;width:11px;height:11px;background:#1a211e;border-right:1px solid rgba(255,255,255,.12);border-bottom:1px solid rgba(255,255,255,.12);transform:translateX(-50%) rotate(45deg)}
@@ -1113,6 +1271,8 @@
       .sg-orb-tip-val{font-weight:600;color:#ffffff;text-align:right}
       .sg-orb-tip-val.is-ready{color:#86efac}
       .sg-orb-tip-foot{margin-top:6px;padding-top:6px;border-top:1px solid rgba(255,255,255,.08);font-size:11px;line-height:1.45;color:#b8c4be}
+      .sg-orb-tip-link{display:inline-flex;align-items:center;gap:3px;margin-top:5px;padding:0;border:0;background:transparent;color:#f3d28a;font-size:11px;font-weight:600;cursor:pointer}
+      .sg-orb-tip-link:hover{text-decoration:underline;text-underline-offset:2px}
       .sg-orb-controls{display:flex;align-items:center;justify-content:center;gap:5px;flex-wrap:wrap}
       .sg-dial-capsule{display:inline-flex;align-items:center;gap:6px;padding:2.5px 3px 2.5px 10px;border-radius:999px;background:var(--sg-page);border:1px solid color-mix(in srgb,var(--sg-text) 14%,var(--sg-page));box-shadow:0 2px 6px color-mix(in srgb,var(--sg-text) 5%,transparent)}
       .sg-dial-readout{font-size:11px;font-weight:700;color:var(--sg-ink);white-space:nowrap}
@@ -1125,7 +1285,7 @@
       .sg-orb-ctrl-btn:hover:not(:disabled){border-color:var(--sg-book-moss);color:var(--sg-book-moss-deep)}
       .sg-orb-ctrl-btn.is-danger{color:var(--sg-danger)}
       .sg-orb-ctrl-btn.is-danger:hover:not(:disabled){border-color:var(--sg-danger);color:var(--sg-danger)}
-      .sg-orb-live-bar{margin-top:10px;padding:10px 14px;border-radius:11px;border:1px solid color-mix(in srgb,var(--sg-book-moss) 28%,var(--sg-border));background:var(--sg-book-moss-soft);display:flex;flex-direction:column;gap:6px;font-size:12px;color:var(--sg-text)}
+      .sg-orb-live-bar{margin-top:10px;padding:10px 14px;border-radius:11px;border:1px solid color-mix(in srgb,var(--sg-book-moss) 28%,var(--sg-border));background:var(--sg-book-moss-soft);display:flex;flex-direction:column;gap:6px;font-size:12px;color:var(--sg-text);overflow-wrap:anywhere}
       /* 4) Fine Curved Moss Optical Fiber Rising Into Open Book */
       .sg-pipe-chute{position:relative;height:100px;min-width:0}
       .sg-pipe-chute-svg{position:absolute;left:-10px;top:-28px;width:calc(100% + 14px);height:136px;overflow:visible;pointer-events:none;z-index:8}
@@ -1565,7 +1725,7 @@
 
     const CRATE_SLIP_RULES = ['var(--sg-book-moss)', 'var(--sg-sand)', 'var(--sg-water)']
 
-    function IllustratedPipeline({ warehouse, namespace, revision, initialRun, initialSchedule, active, openEvent, onDirectoryChanged, onOpenDreamingSession }) {
+    function IllustratedPipeline({ warehouse, namespace, revision, initialRun, initialSchedule, active, openEvent, onDirectoryChanged, onOpenDreamingSession, onOpenDreamingPage }) {
       const [crateExpanded, setCrateExpanded] = React.useState(false)
       const [tipPinned, setTipPinned] = React.useState(false)
       const [run, setRun] = React.useState(initialRun || null)
@@ -1691,15 +1851,25 @@
       const idleText = !schedule ? '读取中…'
         : schedule.hasActiveSession ? '等待当前对话空闲'
         : idleRem > 0 ? formatCountdownMs(idleRem) : '已满足空闲'
-      const tooltipSummary = schedule?.statusText || ('满 24h 冷却 + 无活跃会话且空闲满 30 分钟 + 攒满 ' + autoMinEvents + ' 条新事件后自动醒来')
+      const lastStoppedError = !outstanding && run?.status === 'terminated' && run?.pauseReason === 'error'
+      const needsAttention = !outstanding && Boolean(schedule?.needsAttention)
+      const budgetAdvisory = schedule?.budgetAdvisory || null
+      const budgetNeedsAction = !outstanding && Boolean(budgetAdvisory?.shouldSuggestIncrease)
+      const showAttentionDot = needsAttention || budgetNeedsAction
+      const lastStoppedBudget = !outstanding && ((run?.status === 'terminated' && run?.pauseReason === 'budget') || Boolean(schedule?.budgetExceeded))
+      const failureInfo = lastStoppedError ? describeDreamingFailure(run?.reason, schedule?.lastFailureCategory) : null
+      const tooltipSummary = lastStoppedError ? ((failureInfo?.title || '上次整理未完成') + '：' + (failureInfo?.guidance || run?.reason || '请查看排查记录。'))
+        : budgetNeedsAction ? ('近 ' + (budgetAdvisory.windowDays || 7) + ' 天已有 ' + budgetAdvisory.recentExhaustedDays + ' 天用满每日额度，建议适当调高上限。')
+        : lastStoppedBudget ? '今日额度已用完，已保存进度，明日零点自动继续。'
+        : (schedule?.statusText || ('满 24h 冷却 + 无活跃会话且空闲满 30 分钟 + 攒满 ' + autoMinEvents + ' 条新事件后自动醒来'))
 
       const autoBlocked = Boolean(schedule && (!schedule.autoEnabled || !schedule.workspaceAutoEnabled || schedule.budgetExceeded))
       const chipText = running ? '整理中'
         : pausing ? '暂停中'
         : paused ? '已暂停'
+        : lastStoppedBudget ? '明日续'
         : !schedule ? '待机'
         : !schedule.autoEnabled || !schedule.workspaceAutoEnabled ? '自动关'
-        : schedule.budgetExceeded ? '额度满'
         : belowThreshold ? ('攒 ' + warehouseCount + '/' + autoMinEvents)
         : cooldownRem > 0 ? formatCompactCountdownMs(cooldownRem)
         : schedule.hasActiveSession ? '待空闲'
@@ -1719,7 +1889,7 @@
         : (warehouseCount > 0 || schedule.hasChanges ? 0.96 : 1)
       const ringDash = Math.round(ringCircumference * ringRatio) + ' ' + ringCircumference
       const ringStroke = running ? 'var(--sg-water)'
-        : paused ? 'var(--sg-sand)'
+        : paused || lastStoppedBudget ? 'var(--sg-sand)'
         : belowThreshold ? 'color-mix(in srgb,var(--sg-sand) 75%,var(--sg-book-moss))'
         : (chipText === '已就绪' || chipText === '已整理') ? 'var(--sg-book-moss)'
         : 'color-mix(in srgb,var(--sg-book-moss) 68%,var(--sg-water))'
@@ -1834,7 +2004,13 @@
           h('span', { className: 'sg-orb-tip-label' }, '仓库待整理'),
           h('span', { className: 'sg-orb-tip-val' + (schedule?.meetsAutoThreshold ? ' is-ready' : '') },
             warehouseCount > 0 ? (warehouseCount + ' / ' + autoMinEvents + ' 条新事件') : '暂无新事件')),
-        h('div', { className: 'sg-orb-tip-foot' }, outstanding && run?.activity ? run.activity : tooltipSummary)),
+        h('div', { className: 'sg-orb-tip-foot' },
+          h('div', null, outstanding && run?.activity ? run.activity : tooltipSummary),
+          (lastStoppedError || needsAttention) && onOpenDreamingPage
+            ? h('button', { type: 'button', className: 'sg-orb-tip-link', 'data-testid': 'orb-dreaming-detail-link', onClick: () => onOpenDreamingPage('long') }, '前往处理 →')
+            : budgetNeedsAction && onOpenDreamingPage
+              ? h('button', { type: 'button', className: 'sg-orb-tip-link', 'data-testid': 'orb-dreaming-budget-link', onClick: () => onOpenDreamingPage('long') }, '前往调高上限 →')
+              : null)),
         h('button', {
           type: 'button',
           className: 'sg-orb-ring-box',
@@ -1842,6 +2018,7 @@
           'aria-expanded': tipPinned,
           onClick: () => setTipPinned((v) => !v),
         },
+        showAttentionDot ? h('span', { className: 'sg-orb-attention-dot', 'data-testid': 'orb-dreaming-attention-dot', 'aria-hidden': 'true' }) : null,
         h('svg', { className: 'sg-orb-ring-svg', viewBox: '0 0 84 84', 'aria-hidden': 'true', focusable: 'false' },
           h('circle', { cx: 42, cy: 42, r: 37, fill: 'none', stroke: 'color-mix(in srgb,var(--sg-text) 10%,var(--sg-page))', strokeWidth: 2.5 }),
           h('circle', { cx: 42, cy: 42, r: 37, fill: 'none', stroke: ringStroke, strokeWidth: 2.5, strokeLinecap: 'round', strokeDasharray: ringDash, transform: 'rotate(-90 42 42)' }),
@@ -1928,7 +2105,7 @@
         : null)
     }
 
-    function MdBookshelf({ directory, namespace, active, openEvent, onDirectoryChanged, onSearchInTimeline, onOpenDreamingSession, headerControlsInPageHead = false, externalFeedback = null }) {
+    function MdBookshelf({ directory, namespace, active, openEvent, onDirectoryChanged, onSearchInTimeline, onOpenDreamingSession, onOpenDreamingPage, headerControlsInPageHead = false, externalFeedback = null }) {
       const directoryMd = directory.directoryMd || {}
       const chapters = Array.isArray(directoryMd.chapters) ? directoryMd.chapters : []
       const warehouse = directory.warehouse || { total: Number(directory?.pending?.total || 0), preview: [] }
@@ -2446,10 +2623,11 @@
           openEvent,
           onDirectoryChanged,
           onOpenDreamingSession,
+          onOpenDreamingPage,
         }) : null)
     }
 
-    function TopicDirectory({ directory, namespace, active = true, openEvent, onDirectoryChanged, onSearchInTimeline, onOpenDreamingSession, headerControlsInPageHead = false, externalFeedback = null }) {
+    function TopicDirectory({ directory, namespace, active = true, openEvent, onDirectoryChanged, onSearchInTimeline, onOpenDreamingSession, onOpenDreamingPage, headerControlsInPageHead = false, externalFeedback = null }) {
       const [pendingOpen, setPendingOpen] = React.useState(false)
       const [invalidatedRevision, setInvalidatedRevision] = React.useState(null)
       const [expandRequest, setExpandRequest] = React.useState(0)
@@ -2547,6 +2725,7 @@
             onDirectoryChanged: invalidate,
             onSearchInTimeline,
             onOpenDreamingSession,
+            onOpenDreamingPage,
             headerControlsInPageHead,
             externalFeedback,
           }))
@@ -2588,7 +2767,7 @@
               h('style', null, DIRECTORY_PREVIEW_STYLES), h(DirectoryContextPreview, { context: blocked ? '' : directory?.context, active }))))))
     }
 
-    function LongTermPage({ events, eventPage, graph, graphSettings = {}, project, query, setQuery, openEvent, namespace, focusNodeId, onFocusHandled, topicDirectory, onDirectoryChanged, extractionGap = false, active = true, refresh, onOpenDreamingSession }) {
+    function LongTermPage({ events, eventPage, graph, graphSettings = {}, project, query, setQuery, openEvent, namespace, focusNodeId, onFocusHandled, topicDirectory, onDirectoryChanged, extractionGap = false, active = true, refresh, onOpenDreamingSession, onOpenDreamingPage }) {
       const graphVisible = graphSettings.enabled === true || graphSettings.noticeSeen !== true
       const [mode, setMode] = React.useState('topics')
       const [selectedNodeId, setSelectedNodeId] = React.useState('')
@@ -2717,7 +2896,7 @@
               })
               : null,
             h('nav', { className: 'sg-long-tabs sg-seg', 'aria-label': '长期记忆视角' }, tabChildren))),
-        h('div', { hidden: mode !== 'topics' }, h(TopicDirectory, { directory: topicDirectory, namespace, active: active && mode === 'topics', openEvent, onDirectoryChanged, onSearchInTimeline: searchInTimeline, onOpenDreamingSession, headerControlsInPageHead: true, externalFeedback: mdHeaderFeedback })),
+        h('div', { hidden: mode !== 'topics' }, h(TopicDirectory, { directory: topicDirectory, namespace, active: active && mode === 'topics', openEvent, onDirectoryChanged, onSearchInTimeline: searchInTimeline, onOpenDreamingSession, onOpenDreamingPage, headerControlsInPageHead: true, externalFeedback: mdHeaderFeedback })),
         mode === 'topics' ? null : h(React.Fragment, null,
         mode === 'graph' && migrationNotice ? h('p', { className: 'sg-muted' }, migrationNotice) : null,
         mode === 'timeline' && extractionGap ? h('p', { className: 'sg-muted' }, '部分对话尚未形成长期记忆，暂不能通过长期记忆检索。') : null,

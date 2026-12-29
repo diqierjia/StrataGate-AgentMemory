@@ -97,7 +97,7 @@ import {
 } from './metadata.js'
 import { EventDuplicateMaintenance, sourceContext } from './event-duplicate-maintenance.js'
 import { eventDuplicateMergeCompatible, eventDuplicateManualMergeBlockReason, eventDuplicateFingerprint, validEventMergeDraft, type EventDuplicatePair, type EventMergeDraft } from '@diqier/stratagate'
-import { containsCredentials, DiagnosticsRecorder, type DiagnosticStage } from './diagnostics.js'
+import { containsCredentials, diagnosticText, DiagnosticsRecorder, type DiagnosticStage } from './diagnostics.js'
 import { boundedTopic, renderDirectoryMdContext, topicPage, type TopicListOptions } from './topics.js'
 import {
   TopicDirectoryMdStore,
@@ -131,7 +131,7 @@ export interface DreamingHost {
   archiveSession?(sessionId: string): Promise<void>
 }
 type ClaimedDreamingCommand = Extract<DreamingCommand, { owner: string; epoch: number }>
-export type DreamingOperation = ClaimedDreamingCommand extends infer T ? T extends ClaimedDreamingCommand ? Omit<T, 'id' | 'owner' | 'epoch'> : never : never
+export type DreamingOperation = (ClaimedDreamingCommand extends infer T ? T extends ClaimedDreamingCommand ? Omit<T, 'id' | 'owner' | 'epoch'> : never : never) | Omit<Extract<DreamingCommand, { kind: 'terminate' }>, 'id' | 'owner' | 'epoch'>
 
 function dreamingConflict(error: unknown): boolean {
   return error instanceof Error && /^(Directory changed during Dreaming|Dreaming sources changed|Dreaming evidence changed)/.test(error.message)
@@ -430,7 +430,19 @@ export function eventContentHash(event: { title: string; summary: string }): str
   return createHash('sha256').update(`${event.title}\u0000${event.summary}`).digest('hex')
 }
 
+export interface DreamingBudgetAdvisory {
+  shouldSuggestIncrease: boolean
+  recentExhaustedDays: number
+  windowDays: number
+  currentBudget: number
+  suggestedBudget: number | null
+  warehouseRemaining: number
+}
 export interface DreamingScheduleInfo {
+  budgetAdvisory: DreamingBudgetAdvisory
+  recentFailureCount: number
+  lastFailureCategory: string | null
+  needsAttention: boolean
   autoEnabled: boolean
   workspaceAutoEnabled: boolean
   budgetExceeded: boolean
@@ -774,6 +786,7 @@ export class StrataGateRuntime {
     private readonly openPath: (path: string, signal: AbortSignal) => Promise<void> = openNativePath,
     private readonly findLiveSession: (sessionId: string) => Session | undefined = () => undefined,
     private readonly resumeLiveSession?: (sessionId: string) => Promise<Session | undefined>,
+    private readonly logger?: { warn: (msg: string) => unknown; error: (msg: string) => unknown },
   ) {
     this.dailyNotes = new DailyNotes(config.database, config.dailyNotesTimeZone, config.dailyNotesContextMaxChars, config.dailyNotesInjectionDays, config.dailyNotesScope)
     this.topicDirectoryMd = new TopicDirectoryMdStore(config.database)
@@ -3969,7 +3982,7 @@ export class StrataGateRuntime {
     const scheduleEvents = snapshot ? [...snapshot.events, ...(this.agentMemoryRetrievalWeight > 0 ? snapshot.agentEvents : [])].filter(event => event.status === 'active' || event.status === 'superseded') : []
     const directoryNeedsInitOrReview = (!directorySnapshot.exists && scheduleEvents.length >= DREAMING_AUTO_MIN_EVENTS) || (directorySnapshot.exists && filterDirectoryMdForVisibleEvents(directorySnapshot.content, scheduleEvents).needsReview)
     const terminalFailedJobs = snapshot ? await this.retryExternalImportWrite(namespace, memory => Promise.resolve(listDreamingFailedJobs(memory).filter(job => job.category === 'terminal').length)) : 0
-    const schedule = this.getDreamingSchedule(namespace, snapshot, Date.now(), { directoryNeedsInitOrReview, terminalFailedJobs })
+    const schedule = await this.getDreamingSchedule(namespace, snapshot, Date.now(), { directoryNeedsInitOrReview, terminalFailedJobs })
     return {
       namespace,
       run: status && { ...status, sessionArchived: run?.sessionId ? this.dreamingHost?.isSessionArchived?.(run.sessionId) : undefined },
@@ -3980,10 +3993,25 @@ export class StrataGateRuntime {
       settings: { ...settings, workspaceAutoEnabled: !settings.disabledNamespaces.includes(namespace) },
       usage: this.dreamingDailyUsage(),
       schedule,
+      budgetAdvisory: schedule.budgetAdvisory,
+      recentIncidents: this.diagnostics.recentStageIncidents(namespace, 'dreamingStep', 10),
     }
   }
 
-  getDreamingSchedule(namespace: string, snapshot?: AdminReadModel | null, now = Date.now(), options?: { terminalFailedJobs?: number; directoryNeedsInitOrReview?: boolean }): DreamingScheduleInfo {
+  private async lastDreamingReportTime(namespace: string): Promise<number> {
+    if (this.config.database === ':memory:') {
+      const memory = await this.spaces.get(namespace)
+      return memory?.listDreamingReports()[0]?.finishedAt ?? 0
+    }
+    const storage = new SqliteStorage({ filename: this.config.database, readonly: true })
+    try {
+      return storage.listDreamingReports(namespace)[0]?.finishedAt ?? 0
+    } finally {
+      await storage.close()
+    }
+  }
+
+  async getDreamingSchedule(namespace: string, snapshot?: AdminReadModel | null, now = Date.now(), options?: { terminalFailedJobs?: number; directoryNeedsInitOrReview?: boolean }): Promise<DreamingScheduleInfo> {
     const settings = this.dreamingSettings()
     const autoEnabled = settings.autoEnabled
     const workspaceAutoEnabled = !settings.disabledNamespaces.includes(namespace)
@@ -3996,11 +4024,15 @@ export class StrataGateRuntime {
           .filter((event) => event.status === 'active' || event.status === 'superseded')
       : []
     const warehouseCount = snapshot ? computeWarehouseEvents(visibleEvents, topicState).length : 0
+    const recentExhaustedDays = this.diagnostics.recentDreamingBudgetHitDays(7, now, settings.dailyTokenBudget).length
+    const shouldSuggestIncrease = settings.dailyTokenBudget > 0 && recentExhaustedDays >= 3
+    const budgetAdvisory: DreamingBudgetAdvisory = { shouldSuggestIncrease, recentExhaustedDays, windowDays: 7, currentBudget: settings.dailyTokenBudget,
+      suggestedBudget: shouldSuggestIncrease ? (settings.dailyTokenBudget < 5_000_000 ? 5_000_000 : Math.min(20_000_000, settings.dailyTokenBudget * 2)) : null, warehouseRemaining: warehouseCount }
     const lastAutoDreamingAt = topicState?.lastAutoDreamingAt ?? null
     const lastDreamingUpdatedAt = run?.updatedAt ?? lastAutoDreamingAt ?? null
     const lastAutoMs = lastAutoDreamingAt ? Date.parse(lastAutoDreamingAt) : Number.NaN
     const cooldownEndMs = Number.isFinite(lastAutoMs) ? lastAutoMs + DREAMING_AUTO_INTERVAL : 0
-    const cooldownRemainingMs = Math.max(0, cooldownEndMs - now)
+    const cooldownRemainingMs = run?.status === 'terminated' && run.pauseReason === 'budget' && !budgetExceeded ? 0 : Math.max(0, cooldownEndMs - now)
     const hasActiveSession = [...this.knownSessions.values()].some((reference) => {
       const session = reference.deref()
       return Boolean(session && !this.isDreamingSession(session) && session.header.origin !== 'subagent'
@@ -4049,7 +4081,19 @@ export class StrataGateRuntime {
     const nextAutoAt = autoEnabled && workspaceAutoEnabled && !budgetExceeded && hasChanges && meetsAutoThreshold && !isRunning
       ? new Date(now + Math.max(cooldownRemainingMs, idleRemainingMs)).toISOString()
       : null
+    const lastReportMs = snapshot ? await this.lastDreamingReportTime(namespace) : 0
+    const lastSuccessMs = Math.max(lastReportMs, run?.status === 'completed' ? (Date.parse(run.updatedAt) || 0) : 0)
+    const recentFailures = this.diagnostics.recentStageIncidents(namespace, 'dreamingStep', 10)
+      .filter(item => item.category !== 'budget-paused' && !/额度已用完|上限/.test(item.summary) && (Date.parse(item.at) || 0) > lastSuccessMs && (now - (Date.parse(item.at) || 0)) <= 86_400_000)
+    const recentFailureCount = recentFailures.length
+    const lastFailureCategory = recentFailures[0]?.category ?? null
+    const hardError = run?.status === 'terminated' && run.pauseReason === 'error' && lastFailureCategory === 'authentication'
+    const needsAttention = Boolean(run?.status === 'terminated' && run.pauseReason === 'error' && (recentFailureCount >= 2 || hardError))
     return {
+      budgetAdvisory,
+      recentFailureCount,
+      lastFailureCategory,
+      needsAttention,
       autoEnabled,
       workspaceAutoEnabled,
       budgetExceeded,
@@ -4132,7 +4176,7 @@ export class StrataGateRuntime {
     const settings = this.dreamingSettings()
     const usage = this.diagnostics.todayStageUsage('dreamingStep', { now })
     const budgetExceeded = settings.dailyTokenBudget > 0
-      && (usage.effectiveTokens + Math.max(0, additionalEstimatedTokens)) > settings.dailyTokenBudget
+      && (usage.effectiveTokens + Math.max(0, additionalEstimatedTokens)) >= settings.dailyTokenBudget
     return {
       ...usage,
       budget: settings.dailyTokenBudget,
@@ -4141,7 +4185,7 @@ export class StrataGateRuntime {
   }
 
   formatDreamingBudgetReason(effectiveTokens: number, budget: number): string {
-    return `今日已达上限（约 ${formatTokenWan(effectiveTokens)} / ${formatTokenWan(budget)}），明日零点自动恢复。`
+    return `今日 Dreaming 额度已用完（约 ${formatTokenWan(effectiveTokens)} / ${formatTokenWan(budget)}）；已保存当前进度，明日零点后继续，也可调高上限。`
   }
 
   isWorkspaceAutoDreamingEnabled(namespace: string): boolean {
@@ -4366,15 +4410,24 @@ export class StrataGateRuntime {
       })
     if (!idle()) return
     this.lastDreamingIdleCheck = now
-    for (const namespace of await this.automaticDreamingNamespaces()) {
+    const namespaces = await this.automaticDreamingNamespaces()
+    const lastRuns = await Promise.all(namespaces.map(async namespace => ({
+      namespace, last: Date.parse((await this.adminTopicStateMeta(namespace))?.lastAutoDreamingAt ?? '') || 0,
+    })))
+    lastRuns.sort((a, b) => a.last - b.last)
+    for (const { namespace } of lastRuns) {
       if (!idle()) return
       if (!this.isWorkspaceAutoDreamingEnabled(namespace)) continue
       if ((await this.dreamingHost?.checkWorkspace?.(namespace))?.available === false) continue
-      const existing = (await this.adminTopicStateMeta(namespace))?.dreaming
+      let existing = (await this.adminTopicStateMeta(namespace))?.dreaming
+      if (existing?.scope === 'memory' && existing.status === 'paused' && (existing.pauseReason === 'budget'
+        || (!existing.pauseReason && existing.trigger === 'automatic' && /已达上限/.test(existing.reason ?? '')))) {
+        existing = await this.retryExternalImportWrite(namespace, memory => memory.dreaming({ kind: 'terminate', id: existing!.id, pauseReason: 'budget', ...(existing!.reason != null ? { reason: existing!.reason } : {}) }))
+        if (existing.sessionId) await this.dreamingHost?.archiveSession?.(existing.sessionId)
+      }
       if (existing?.sessionId && ['running', 'paused', 'pausing'].includes(existing.status)
         && this.dreamingHost?.isSessionArchived?.(existing.sessionId) === true) continue
-      const recoverablePause = existing?.status === 'paused' && (existing.interrupted === true && (existing.pauseReason === undefined || existing.pauseReason === 'error') || existing.pauseReason === 'budget'
-        || (existing.pauseReason === undefined && existing.trigger === 'automatic' && typeof existing.reason === 'string' && /已达上限/.test(existing.reason)))
+      const recoverablePause = existing?.status === 'paused' && existing.interrupted === true && (existing.pauseReason === undefined || existing.pauseReason === 'error')
       if (existing?.scope === 'memory' && (recoverablePause
         || existing.status === 'running' && existing.leaseUntil && Date.parse(existing.leaseUntil) <= now)) {
         const resumed = await this.retryExternalImportWrite(namespace, memory => memory.dreaming({
@@ -4396,6 +4449,7 @@ export class StrataGateRuntime {
         return Promise.resolve({
           terminalFailedJobs: listDreamingFailedJobs(memory).filter(job => job.category === 'terminal').length,
           directoryNeedsInitOrReview: (!mdSnap.exists && visibleEvents.length >= DREAMING_AUTO_MIN_EVENTS) || (mdSnap.exists && filterDirectoryMdForVisibleEvents(mdSnap.content, visibleEvents).needsReview),
+          bypassAutoInterval: existing?.status === 'terminated' && existing.pauseReason === 'budget',
         })
       })
       const eligible = await this.retryExternalImportWrite(namespace, memory => Promise.resolve(memory.canStartAutomaticMemoryDreaming(dates, this.agentMemoryRetrievalWeight > 0, autoOptions)))
@@ -4429,7 +4483,25 @@ export class StrataGateRuntime {
   }
 
   async dreamingMutate(namespace: string, run: DreamingRun, operation: DreamingOperation): Promise<DreamingRun> {
-    return this.retryExternalImportWrite(namespace, memory => memory.dreaming({ ...operation, id: run.id, owner: this.dreamingOwner, epoch: run.epoch } as DreamingCommand))
+    const result = await this.retryExternalImportWrite(namespace, memory => memory.dreaming({ ...operation, id: run.id, owner: this.dreamingOwner, epoch: run.epoch } as DreamingCommand))
+    if (operation.kind === 'model-step' && result.scope === 'memory' && result.status === 'paused' && result.pauseReason === 'idle') {
+      return this.dreamingMutate(namespace, result, { kind: 'terminate', pauseReason: 'error', reason: diagnosticText(result.reason, 300) })
+    }
+    if (operation.kind === 'terminate' && result.status === 'terminated' && (operation.pauseReason === 'budget' || operation.pauseReason === 'error')) {
+      const reason = diagnosticText(operation.reason, 300)
+      this.logDreaming(operation.pauseReason === 'error' ? 'error' : 'warn', 'dreaming_stopped', { namespace, taskId: run.id, reason })
+      this.diagnostics.record({ namespace, stage: 'dreamingStep', taskId: run.id }, operation.pauseReason === 'budget' ? { dreamingBudgetStops: 1 } : { dreamingFailures: 1 }, { error: reason })
+    }
+    if (operation.kind === 'suspend' && result.status === 'paused' && run.status !== 'paused' && !operation.interrupted && !operation.replanRequired && (!operation.pauseReason || operation.pauseReason === 'error')) {
+      const reason = diagnosticText(operation.reason, 300)
+      this.logDreaming('error', 'dreaming_paused', { namespace, taskId: run.id, reason })
+      this.diagnostics.record({ namespace, stage: 'dreamingStep', taskId: run.id }, { dreamingFailures: 1 }, { error: reason })
+    }
+    return result
+  }
+
+  private logDreaming(level: 'warn' | 'error', event: string, fields: Record<string, unknown>): void {
+    this.logger?.[level](JSON.stringify({ event: diagnosticText(event), ...Object.fromEntries(Object.entries(fields).map(([key, value]) => [key, diagnosticText(value)])) }))
   }
 
   async dreamingContext(namespace: string, id: string): Promise<{ run: DreamingRun; payload: unknown }> {
@@ -4446,13 +4518,15 @@ export class StrataGateRuntime {
         const mdSnap = await this.topicDirectoryMd.ensureMigrated(namespace, legacyTopics, visibleEvents, () => memory.seedDreamingWatermarkFromProjectedVersions())
         const filtered = filterDirectoryMdForVisibleEvents(mdSnap.content, visibleEvents)
         const parsed = parseTopicDirectoryMd(filtered.markdown, visibleEvents)
-        const warehouse = computeWarehouseEvents(visibleEvents, memory.getMemoryTopicState())
+        const today = dailyDate(new Date(), this.config.dailyNotesTimeZone ?? 'Asia/Shanghai')
+        const warehouse = computeWarehouseEvents(visibleEvents, memory.getMemoryTopicState()).sort((a, b) =>
+          Number(dailyDate(new Date(b.createdAt), this.config.dailyNotesTimeZone ?? 'Asia/Shanghai') === today) - Number(dailyDate(new Date(a.createdAt), this.config.dailyNotesTimeZone ?? 'Asia/Shanghai') === today) || b.createdAt.localeCompare(a.createdAt))
         const estimatedTokens = estimateTokens(filtered.markdown)
         directoryMdInfo = {
           exists: mdSnap.exists,
           version: mdSnap.version ?? '',
-          content: safeSlice(filtered.markdown, 16_000),
-          ...(filtered.markdown.length > 16_000 ? { truncated: true } : {}),
+          content: filtered.markdown.slice(0, 10_000),
+          ...(filtered.markdown.length > 10_000 ? { truncated: true, totalCharacters: filtered.markdown.length, remainingCharacters: filtered.markdown.length - 10_000, nextOffset: 10_000, hint: '可用 dreaming_read(kind:"directory", offset:10000) 翻页。' } : {}),
           estimatedTokens,
           targetBudget: mdSnap.targetBudget,
           overBudget: estimatedTokens > mdSnap.targetBudget,
@@ -4637,7 +4711,10 @@ export class StrataGateRuntime {
         } finally { if (opened.owned) await opened.memory.close() }
       } else result = { error: error instanceof Error ? error.message : 'Tool failed' }
     }
-    await this.dreamingMutate(namespace, run, { kind: 'checkpoint', trace: { ...action, result }, evidenceIds, estimatedTokens: 0 })
+    const checkpoint = await this.dreamingMutate(namespace, run, { kind: 'checkpoint', trace: { ...action, result }, evidenceIds, estimatedTokens: 0 })
+    if (checkpoint.scope === 'memory' && checkpoint.status === 'paused' && checkpoint.pauseReason === 'idle') {
+      await this.dreamingMutate(namespace, checkpoint, { kind: 'terminate', pauseReason: 'error', reason: diagnosticText(checkpoint.reason, 300) })
+    }
     return result
   }
 
@@ -4648,7 +4725,7 @@ export class StrataGateRuntime {
     try {
       const sessionId = await this.dreamingHost.open(namespace, run)
       const archived = this.dreamingHost.isSessionArchived?.(sessionId) === true
-      if (archived && run.status !== 'completed') throw new Error('Dreaming 会话已归档，请先在侧栏取消归档再打开。')
+      if (archived && run.status !== 'completed' && run.status !== 'terminated') throw new Error('Dreaming 会话已归档，请先在侧栏取消归档再打开。')
       return { sessionId, ...(archived ? { archived: true } : {}) }
     } catch (error) {
       if (error instanceof MissingDreamingSession) return { available: false, reason: error.message }
@@ -4839,7 +4916,12 @@ export class StrataGateRuntime {
     const suspendIfActive = async (reason: string, interrupted = false): Promise<void> => {
       const latest = await this.dreamingRun(namespace, initial.id).catch(() => undefined)
       if (!latest || latest.epoch !== claim.epoch || !['running', 'pausing'].includes(latest.status)) return
-      const pauseReason = /已达上限/.test(reason) ? 'budget' : /关闭自动(?:整理| Dreaming)/.test(reason) ? 'auto_disabled' : latest.pauseReason
+      const pauseReason = /已达上限|额度已用完/.test(reason) ? 'budget' : /关闭自动(?:整理| Dreaming)/.test(reason) ? 'auto_disabled' : latest.pauseReason
+      if (initial.scope === 'memory' && pauseReason === 'budget') {
+        const stopped = await this.dreamingMutate(namespace, latest, { kind: 'terminate', pauseReason, reason }).catch(() => undefined)
+        if (stopped?.sessionId) await this.dreamingHost?.archiveSession?.(stopped.sessionId).catch(() => {})
+        return
+      }
       await mutate({ kind: 'suspend', ...claim, reason, ...(pauseReason ? { pauseReason } : {}), ...(interrupted ? { interrupted: true } : {}) }).catch(() => {})
     }
     let renewing = false
@@ -4912,9 +4994,11 @@ export class StrataGateRuntime {
             return
           }
           const estimatedInput = estimateTokens(JSON.stringify(payload))
-          const budgetStatus = this.dreamingDailyUsage(estimatedInput)
+          const budgetStatus = this.dreamingDailyUsage(0)
           if (budgetStatus.budgetExceeded) {
-            await mutate({ kind: 'suspend', ...claim, reason: this.formatDreamingBudgetReason(budgetStatus.effectiveTokens, budgetStatus.budget), pauseReason: 'budget' })
+            const reason = this.formatDreamingBudgetReason(budgetStatus.effectiveTokens, budgetStatus.budget)
+            if (run.scope === 'memory') await this.dreamingMutate(namespace, run, { kind: 'terminate', reason, pauseReason: 'budget' })
+            else await mutate({ kind: 'suspend', ...claim, reason, pauseReason: 'budget' })
             return
           }
           const action = await this.models.runDetached(`dreaming:${run.id}`, () => this.models.dreamingStep(payload), controller.signal, namespace)
@@ -4928,7 +5012,9 @@ export class StrataGateRuntime {
           }
           const repeated = run.trace.filter(entry => entry.tool === action.tool && JSON.stringify(entry.args) === JSON.stringify(action.args)).length
           if (repeated >= 3) {
-            await mutate({ kind: 'suspend', ...claim, reason: '重复调用未带来有效进展，已暂停并保留断点' })
+            const reason = '重复调用未带来有效进展，已保存进度'
+            if (run.scope === 'memory') await this.dreamingMutate(namespace, run, { kind: 'terminate', pauseReason: 'error', reason })
+            else await mutate({ kind: 'suspend', ...claim, reason: '重复调用未带来有效进展，已暂停并保留断点' })
             return
           }
           if (action.tool === 'finish') {
@@ -4955,9 +5041,17 @@ export class StrataGateRuntime {
                 await mutate({ kind: 'suspend', ...claim, reason: DREAMING_REPLAN_REASON, replanRequired: true })
                 return
               }
+              if (run.scope === 'memory') {
+                await this.dreamingMutate(namespace, run, { kind: 'terminate', pauseReason: 'error', reason: diagnosticText(error, 300) })
+                return
+              }
               result = { error: error instanceof Error ? error.message : 'Tool failed' }
             }
             const saved = await mutate({ kind: 'checkpoint', ...claim, trace: { ...action, result }, evidenceIds, estimatedTokens: dreamingEstimatedTokens(payload, action) })
+            if (saved.scope === 'memory' && saved.status === 'paused' && saved.pauseReason === 'idle') {
+              await this.dreamingMutate(namespace, saved, { kind: 'terminate', pauseReason: 'error', reason: diagnosticText(saved.reason, 300) })
+              return
+            }
             if (saved.status !== 'running') return
           }
           // Yield between paid calls and allow normal foreground activity to run.
@@ -4970,6 +5064,14 @@ export class StrataGateRuntime {
           )
         }
       } catch (error) {
+        if (initial.scope === 'memory' && !this.closed && !controller.signal.aborted && !dreamingConflict(error)) {
+          const current = await this.dreamingRun(namespace, initial.id).catch(() => undefined)
+          if (current && current.epoch === initial.epoch && ['running', 'pausing'].includes(current.status)) {
+            const stopped = await this.dreamingMutate(namespace, current, { kind: 'terminate', pauseReason: 'error', reason: diagnosticText(error, 300) }).catch(() => undefined)
+            if (stopped?.sessionId) await this.dreamingHost?.archiveSession?.(stopped.sessionId).catch(() => {})
+          }
+          return
+        }
         await mutate({ kind: 'suspend', ...claim,
           reason: this.closed
             ? '宿主已关闭，进度已保存'

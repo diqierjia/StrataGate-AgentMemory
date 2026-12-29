@@ -27,7 +27,7 @@ function integer(value: unknown, fallback: number, maximum: number): number {
 function page<T>(items: T[], args: Record<string, unknown>): unknown {
   const offset = integer(args.offset, 0, Number.MAX_SAFE_INTEGER)
   const limit = Math.max(1, integer(args.limit, 12, 20))
-  return { items: items.slice(offset, offset + limit), total: items.length, offset, nextOffset: offset + limit < items.length ? offset + limit : null,
+  return { items: items.slice(offset, offset + limit), total: items.length, offset, remaining: Math.max(0, items.length - offset - limit), nextOffset: offset + limit < items.length ? offset + limit : null,
     contentVersion: dreamingTopicVersion(items) }
 }
 
@@ -125,11 +125,11 @@ export function buildDreamingDirectoryOverview(topics: readonly MemoryTopic[]) {
   }
 }
 
-function textPage(value: unknown, args: Record<string, unknown>): { content: string; contentVersion: string; offset: number; totalCharacters: number; nextOffset: number | null } {
+function textPage(value: unknown, args: Record<string, unknown>): { content: string; contentVersion: string; offset: number; totalCharacters: number; remainingCharacters: number; nextOffset: number | null } {
   const content = typeof value === 'string' ? value : JSON.stringify(value)
   const offset = integer(args.offset, 0, Number.MAX_SAFE_INTEGER)
   const limit = Math.max(1, integer(args.limit, LIMIT, LIMIT))
-  return { content: content.slice(offset, offset + limit), contentVersion: dreamingTopicVersion(content), offset, totalCharacters: content.length, nextOffset: offset + limit < content.length ? offset + limit : null }
+  return { content: content.slice(offset, offset + limit), contentVersion: dreamingTopicVersion(content), offset, totalCharacters: content.length, remainingCharacters: Math.max(0, content.length - offset - limit), nextOffset: offset + limit < content.length ? offset + limit : null }
 }
 export function dreamingEvents(memory: StrataGate, run: DreamingRun): EventCard[] {
   if (run.scope === 'memory') return (run.includeAgentEvents === false ? memory.listEvents() : memory.listAllEvents())
@@ -190,6 +190,10 @@ export interface DreamingDirectoryMdOrientInfo {
   version: string
   content?: string
   truncated?: boolean
+  totalCharacters?: number
+  remainingCharacters?: number
+  nextOffset?: number
+  hint?: string
   estimatedTokens: number
   targetBudget: number
   overBudget: boolean
@@ -211,6 +215,7 @@ export async function dreamingTool(memory: StrataGate, run: DreamingRun, action:
     const query = typeof args.query === 'string' ? args.query.trim().toLowerCase() : ''
     const warehouse = computeWarehouseEvents(events, memory.getMemoryTopicState())
       .filter((event) => !query || `${event.title} ${event.summary}`.toLowerCase().includes(query))
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
       .map((event) => ({
         id: event.id,
         title: event.title,
@@ -334,7 +339,7 @@ export async function dreamingTool(memory: StrataGate, run: DreamingRun, action:
           overviewCount,
           overviewChars,
           ...(isBloatedSectionOverview(overviewCount, overviewChars) ? { needsOverviewCondense: true } : {}),
-          overview: sec.paragraphs.map(part => ({ kind: part.kind, text: part.text, sourceEventIds: part.sourceEventIds })),
+          overview: sec.paragraphs.map(part => ({ kind: part.kind, text: part.text, sourceEventIds: part.sourceEventIds.slice(0, 40) })),
           events: sec.sourceEventIds.slice(0, DREAMING_SECTION_EVENTS_PREVIEW_LIMIT).map(id => {
             const card = eventMap.get(id)
             return card
@@ -361,7 +366,7 @@ export async function dreamingTool(memory: StrataGate, run: DreamingRun, action:
             nextOffset: offset + pageSlice.length < filteredSections.length ? offset + pageSlice.length : null,
             contentVersion: dreamingTopicVersion(groupedSections),
           },
-          ...(unassignedEvents.length ? { unassignedEvents } : {}),
+          ...(unassignedEvents.length ? { unassignedEvents: unassignedEvents.slice(0, 40), unassignedEventsTotal: unassignedEvents.length, omittedUnassignedEvents: Math.max(0, unassignedEvents.length - 40) } : {}),
         },
         evidenceIds,
       }
@@ -404,7 +409,7 @@ export async function dreamingTool(memory: StrataGate, run: DreamingRun, action:
       const graphIndex = buildGraphViewIndex(edges, events)
       return { result: page(hits.map(hit => {
         const view = effectiveGraphNodeView(hit.node, edges, events, graphIndex)
-        return view ? { id: hit.node.id, name: view.node.name, sourceEventIds: view.currentFacts.flatMap(fact => fact.sourceEventIds) } : null
+        return view ? { id: hit.node.id, name: view.node.name, sourceEventIds: view.currentFacts.flatMap(fact => fact.sourceEventIds).slice(0, 40) } : null
       }).filter(Boolean), args), evidenceIds }
     }
     if (run.scope === 'memory' && args.kind === 'experiences') {
@@ -424,16 +429,20 @@ export async function dreamingTool(memory: StrataGate, run: DreamingRun, action:
       const snap = await directoryMd.store.ensureMigrated(directoryMd.namespace, topics, events, () => memory.seedDreamingWatermarkFromProjectedVersions())
       const filtered = filterDirectoryMdForVisibleEvents(snap.content, events)
       const warehouseTotal = computeWarehouseEvents(events, memory.getMemoryTopicState()).length
+      const offset = integer(args.offset, 0, Number.MAX_SAFE_INTEGER)
+      const limit = Math.max(1, integer(args.limit, 10_000, 24_000))
+      const nextOffset = offset + limit < filtered.markdown.length ? offset + limit : null
       return {
         result: {
           exists: snap.exists,
-          content: filtered.markdown,
+          content: filtered.markdown.slice(offset, offset + limit), offset, totalCharacters: filtered.markdown.length,
+          remainingCharacters: Math.max(0, filtered.markdown.length - offset - limit), nextOffset, truncated: nextOffset !== null,
           version: snap.version,
           estimatedTokens: estimateTokens(filtered.markdown),
           targetBudget: snap.targetBudget,
           overBudget: estimateTokens(filtered.markdown) > snap.targetBudget,
           needsReview: filtered.needsReview,
-          staleRefs: filtered.staleRefs,
+          staleRefs: filtered.staleRefs.slice(0, 50), staleRefsTotal: filtered.staleRefs.length, omittedStaleRefs: Math.max(0, filtered.staleRefs.length - 50),
           hiddenBlockCount: filtered.hiddenBlockCount,
           warehouseTotal,
           filePath: snap.filePath,
@@ -642,7 +651,7 @@ export function dreamingPayload(
         .filter(block => block.threadId?.startsWith('external-import:') || block.l0Tags?.includes('external-memory-import'))
         .map(block => block.id),
     )
-    const batchEvents = visibleEvents.filter(event => batchEventIds.has(event.id))
+    const batchEvents = visibleEvents.filter(event => batchEventIds.has(event.id)).sort((a, b) => Number(sameDay(b.createdAt)) - Number(sameDay(a.createdAt)) || b.createdAt.localeCompare(a.createdAt))
     const externalImportCount = externalImportBlockIds.size
       ? batchEvents.filter(event => (event.sourceBlockId !== undefined && externalImportBlockIds.has(event.sourceBlockId))
         || (event.sourceBlockIds?.some(id => externalImportBlockIds.has(id)) ?? false)).length
@@ -663,6 +672,7 @@ export function dreamingPayload(
         .map(({ id, threadId, createdAt, role }) => ({ id, threadId, createdAt, role })),
       changeCounts: { blocks: batchBlockIds.size, openMessages: batchMessageIds.size, events: batchEventIds.size, daily: batchNoteDates.size, experiences: unit.experienceIds?.length ?? 0 },
       events: batchEvents.slice(0, DREAMING_CHANGE_PREVIEW_LIMIT).map(eventOrientItem),
+      eventsRemaining: Math.max(0, batchEvents.length - DREAMING_CHANGE_PREVIEW_LIMIT),
       ...(externalImportCount > 0 ? { externalImportSummary: { count: externalImportCount, previewed: Math.min(externalImportCount, DREAMING_CHANGE_PREVIEW_LIMIT) } } : {}),
       experiencesToReview: unit.experienceIds?.length ? memory.listExperiences(true)
         .filter(item => item.status === 'needs-review' && unit.experienceIds?.includes(item.id))
@@ -674,18 +684,19 @@ export function dreamingPayload(
               exists: directoryMdInfo.exists,
               version: directoryMdInfo.version,
               ...(directoryMdInfo.content !== undefined ? { content: directoryMdInfo.content } : {}),
-              ...(directoryMdInfo.truncated ? { truncated: true } : {}),
+              ...(directoryMdInfo.truncated ? { truncated: true, totalCharacters: directoryMdInfo.totalCharacters, remainingCharacters: directoryMdInfo.remainingCharacters, nextOffset: directoryMdInfo.nextOffset, hint: directoryMdInfo.hint } : {}),
               estimatedTokens: directoryMdInfo.estimatedTokens,
               targetBudget: directoryMdInfo.targetBudget,
               overBudget: directoryMdInfo.overBudget,
               needsReview: directoryMdInfo.needsReview,
-              ...(directoryMdInfo.staleRefs.length ? { staleRefs: directoryMdInfo.staleRefs } : {}),
+              staleRefs: directoryMdInfo.staleRefs.slice(0, 50), staleRefsTotal: directoryMdInfo.staleRefs.length, omittedStaleRefs: Math.max(0, directoryMdInfo.staleRefs.length - 50),
               chapterCount: directoryMdInfo.chapterCount,
               updatedAt: directoryMdInfo.updatedAt,
             },
             warehouse: {
               total: directoryMdInfo.warehouseTotal,
               preview: directoryMdInfo.warehousePreview,
+              remaining: Math.max(0, directoryMdInfo.warehouseTotal - directoryMdInfo.warehousePreview.length),
             },
           }
         : {}),

@@ -83,23 +83,21 @@ export function discoverDreaming(blocks: readonly MemoryBlock[], tail: readonly 
   let hasRecentTranscriptChange = false;
   for (const block of blocks) {
     const key = `block:${block.id}`;
-    versions[key] = dreamingTopicVersion([block.l0Title, block.l1Summary, block.l2Keypoints, block.processingStatus, block.l5Raw.map(message => message.id)]);
-    if (versions[key] !== previous[key]) { unit.blockIds!.push(block.id); hasRecentTranscriptChange = true; }
+    const version = dreamingTopicVersion([block.l0Title, block.l1Summary, block.l2Keypoints, block.processingStatus, block.l5Raw.map(message => message.id)]);
+    if (version !== previous[key]) { versions[key] = version; unit.blockIds!.push(block.id); hasRecentTranscriptChange = true; }
   }
   for (const message of tail) {
     const key = `message:${message.id}`;
-    versions[key] = dreamingTopicVersion(message);
-    if (versions[key] !== previous[key]) { unit.messageIds!.push(message.id); hasRecentTranscriptChange = true; }
+    const version = dreamingTopicVersion(message);
+    if (version !== previous[key]) { versions[key] = version; unit.messageIds!.push(message.id); hasRecentTranscriptChange = true; }
   }
   for (const event of events) {
     const key = `event:${event.id}`;
     // No weight/lastRetrievedAt fields: reading must not schedule another round.
-    versions[key] = dreamingEventVersion(event);
-    if (!isEventWatermarkSatisfied(event, previous, legacyProjected)) unit.eventIds.push(event.id);
+    if (!isEventWatermarkSatisfied(event, previous, legacyProjected)) { versions[key] = dreamingEventVersion(event); unit.eventIds.push(event.id); }
   }
   for (const [date, version] of Object.entries(notes)) {
-    versions[`note:${date}`] = version;
-    if (version !== previous[`note:${date}`]) noteDates.push(date);
+    if (version !== previous[`note:${date}`]) { versions[`note:${date}`] = version; noteDates.push(date); }
   }
   if (hasRecentTranscriptChange) unit.recentActivity = true;
   return { versions, units: unit.eventIds.length || noteDates.length || reviewIds.length || hasRecentTranscriptChange ? [unit] : [] };
@@ -200,7 +198,17 @@ export function updateDreamingMemory(state: MemoryTopicState, run: DreamingRun, 
     if (run.cursor >= run.units.length) {
       run.phase = 'prune';
       run.status = 'completed'; delete run.pauseReason; run.leaseUntil = null; run.activity = '本轮整理完成';
-      state.dreamingWatermark = { ...run.discoveryVersions };
+      const discovery = run.discoveryVersions ?? {};
+      const eventKeys = Object.keys(discovery).filter(key => key.startsWith('event:'));
+      let settled = discovery;
+      if (eventKeys.length > 25) {
+        const initialIds = new Set(run.units[0]?.eventIds ?? []);
+        const preview = new Set(events.filter(event => initialIds.has(event.id))
+          .sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 25).map(event => `event:${event.id}`));
+        settled = Object.fromEntries(Object.entries(discovery).filter(([key]) =>
+          !key.startsWith('event:') || preview.has(key) || Object.hasOwn(run.readVersions ?? {}, key)));
+      }
+      state.dreamingWatermark = { ...(state.dreamingWatermark ?? {}), ...settled };
       pruneSettledDreamingRun(run);
 
     } else {

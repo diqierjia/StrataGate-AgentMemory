@@ -1055,7 +1055,7 @@ async function dashboard(runtime: StrataGateRuntime, url: URL, ifNoneMatch: stri
   let topicDirectoryData: ReturnType<typeof topicDirectoryProjection>['data']
   try {
     const directoryMdSnapshot = await runtime.adminReadTopicDirectoryMd?.(selected.namespace, selected.snapshot)
-    const dreamingSchedule = runtime.getDreamingSchedule?.(selected.namespace, selected.snapshot) ?? null
+    const dreamingSchedule = await runtime.getDreamingSchedule?.(selected.namespace, selected.snapshot) ?? null
     topicDirectoryData = topicDirectoryProjection(selected.snapshot, agentMemoryWeight, {
       directoryMdSnapshot,
       dreamingSchedule,
@@ -1064,7 +1064,7 @@ async function dashboard(runtime: StrataGateRuntime, url: URL, ifNoneMatch: stri
     topicDirectoryData = {
       navigationOnly: true as const,
       dreaming: dreamingStatus(selected.snapshot.memoryTopicState?.dreaming, selected.snapshot.memoryTopicState?.dreamingSnapshots ?? []),
-      dreamingSchedule: runtime.getDreamingSchedule?.(selected.namespace, selected.snapshot) ?? null,
+      dreamingSchedule: await runtime.getDreamingSchedule?.(selected.namespace, selected.snapshot) ?? null,
       revision: '',
       context: '',
       directoryMd: {
