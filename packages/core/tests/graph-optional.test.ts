@@ -13,6 +13,95 @@ import { DERIVATION_LEASE_MS } from '../src/storage.js';
 const summarizer = async () => ({ l0Title: 'source', l0Tags: [], l1Summary: 'source', l2Keypoints: [], shouldExtract: false });
 const empty = { reason: 'none', nodes: [], edges: [] };
 
+describe('deferred Graph storage', () => {
+  it('preserves historical Graph and Elements across disabled writes, rollback and full save', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'deferred-graph-'));
+    const database = join(root, 'isolated.db');
+    let storage: SqliteStorage | undefined;
+    try {
+      const seed = await StrataGate.open({ database, namespace: 'history', blockTurnSize: 1, summarizer,
+        graphEnabled: true, graphProjector: async () => empty });
+      await seed.appendTurn({ user: 'original source', assistant: 'stored' });
+      const block = seed.listBlocks()[0]!;
+      const event = await seed.addEvent({ id: 'original-event', title: 'Original', summary: 'Original evidence',
+        sourceBlockId: block.id, sourceMessageIds: [block.l5Raw[0]!.id] });
+      const elementJob = (await seed.claimNextElementProjection())!;
+      await seed.completeElementProjection(elementJob.jobId, { reason: 'historical', changes: [{
+        element: { name: 'Project', type: 'project', aliases: [] }, operation: 'set_state', key: 'database',
+        mode: 'state', value: 'SQLite', sourceEventIds: [event.id], confidence: 0.9,
+      }] });
+      const graphJob = (await seed.claimNextGraphProjection())!;
+      await seed.completeGraphProjection(graphJob.jobId, { reason: 'historical', nodes: [
+        { ref: 'a', name: 'Project', type: 'project', aliases: [], facts: [], sourceEventIds: [event.id], metadataProvenance: { name: [event.id] } },
+        { ref: 'b', name: 'SQLite', type: 'tool', aliases: [], facts: [], sourceEventIds: [event.id], metadataProvenance: { name: [event.id] } },
+      ], edges: [{ fromRef: 'a', toRef: 'b', relation: 'uses', sourceEventIds: [event.id] }] });
+      const other = await seed.addEvent({ id: 'other-event', title: 'Other', summary: 'Independent evidence',
+        sourceBlockId: block.id, sourceMessageIds: [block.l5Raw[0]!.id] });
+      const otherElementJob = (await seed.claimNextElementProjection())!;
+      await seed.completeElementProjection(otherElementJob.jobId, { reason: 'independent', changes: [{
+        element: { name: 'Other project', type: 'project', aliases: [] }, operation: 'set_state', key: 'status',
+        mode: 'state', value: 'active', sourceEventIds: [other.id],
+      }] });
+      const otherGraphJob = (await seed.claimNextGraphProjection())!;
+      await seed.completeGraphProjection(otherGraphJob.jobId, { reason: 'independent', nodes: [
+        { ref: 'other', name: 'Other project', type: 'project', aliases: [], facts: [], sourceEventIds: [other.id], metadataProvenance: { name: [other.id] } },
+      ], edges: [] });
+      await seed.setGraphEnabled(false);
+      const before = seed.exportSnapshot();
+      await seed.close();
+
+      storage = new SqliteStorage({ filename: database });
+      const prepare = vi.spyOn(DatabaseSync.prototype, 'prepare');
+      const memory = await StrataGate.openWithStorage({ storage, namespace: 'history', blockTurnSize: 1,
+        summarizer, disableElementProjection: true, graphProjector: async () => empty });
+      await memory.appendTurn({ user: 'another source', assistant: 'stored' });
+      const next = memory.listBlocks().at(-1)!;
+      await memory.addEvent({ id: 'new-event', title: 'New', summary: 'New evidence', sourceBlockId: next.id, sourceMessageIds: [next.l5Raw[0]!.id] });
+      await memory.recordAgentEvent({ content: 'A separate durable preference.' });
+      await memory.searchEvents('New');
+      await memory.recordMemoryUse({ eventIds: ['new-event'] }, { receiptId: 'usage-1' });
+      await storage.rebuildBackgroundWorkIndex();
+      const graphSql = prepare.mock.calls.map(([sql]) => String(sql)).filter(sql => /\b(graph_state|elements|element_facts|element_fact_sources|element_sources|element_projection_jobs)\b/i.test(sql));
+      expect(graphSql).toEqual([]);
+      prepare.mockRestore();
+      const internals = memory as unknown as { commitMutation(fn: () => void): Promise<void>; ensureGraphLoaded(): void };
+      await expect(internals.commitMutation(() => { internals.ensureGraphLoaded(); throw new Error('rollback after hydration'); })).rejects.toThrow('rollback after hydration');
+      const afterRollback = vi.spyOn(DatabaseSync.prototype, 'prepare');
+      await memory.recordMemoryUse({ eventIds: ['new-event'] }, { receiptId: 'usage-after-rollback' });
+      expect(afterRollback.mock.calls.map(([sql]) => String(sql)).filter(sql => /\b(graph_state|elements|element_facts|element_fact_sources|element_sources|element_projection_jobs)\b/i.test(sql))).toEqual([]);
+      afterRollback.mockRestore();
+      await expect(memory.addEvent({ id: 'new-event', title: 'Duplicate', summary: 'Duplicate', sourceBlockId: next.id, sourceMessageIds: [next.l5Raw[0]!.id] })).rejects.toThrow();
+      Object.defineProperty(storage, 'saveChanges', { value: undefined, configurable: true });
+      await memory.appendTurn({ user: 'full save', assistant: 'stored' });
+      const after = memory.exportSnapshot();
+      for (const key of ['graphNodes', 'graphEdges', 'graphProjectionJobs', 'elements', 'elementProjectionJobs'] as const) expect(after[key]).toEqual(before[key]);
+      await memory.setGraphEnabled(true, ['new-event']);
+      await memory.resumePendingWork();
+      expect(memory.listGraphProjectionJobs().some(job => job.sourceEventIds.includes('new-event'))).toBe(true);
+      await memory.setGraphEnabled(false);
+      await memory.close();
+      storage = new SqliteStorage({ filename: database });
+      const reopened = await StrataGate.openWithStorage({ storage, namespace: 'history', disableElementProjection: true });
+      const hydrate = vi.spyOn(storage, 'loadGraphState');
+      const run = (await reopened.startMemoryDreaming('owner', 'manual', {}))!;
+      const claim = { id: run.id, owner: 'owner', epoch: run.epoch };
+      const message = reopened.listBlocks()[0]!.l5Raw[0]!;
+      await reopened.dreaming({ ...claim, kind: 'checkpoint', evidenceIds: [event.id], estimatedTokens: 0, trace: {
+        tool: 'dreaming_read', args: { kind: 'message', id: message.id },
+        result: { content: message.content, contentVersion: 'page', offset: 0, nextOffset: null,
+          sourceRefs: { [`message:${message.id}`]: dreamingTopicVersion(message) } },
+      } });
+      expect(hydrate).not.toHaveBeenCalled();
+      await reopened.editDreamingEvent(claim, { kind: 'delete', id: event.id, reason: 'Remove source' });
+      expect(hydrate).toHaveBeenCalledTimes(1);
+      expect(reopened.listElements()).toEqual(before.elements.filter(item => item.name === 'Other project'));
+      expect(reopened.listGraphNodes()).toEqual(before.graphNodes.filter(item => item.name === 'Other project'));
+      expect(reopened.listEvents().some(item => item.id === 'new-event')).toBe(true);
+      await reopened.close();
+    } finally { vi.restoreAllMocks(); await storage?.close(); await rm(root, { recursive: true, force: true }); }
+  });
+});
+
 describe('optional Graph policy', () => {
   it('removes invalid Dreaming projections and rebuilds the corrected Event with Graph enabled', async () => {
     const memory = await StrataGate.openWithStorage({
@@ -120,6 +209,14 @@ describe('optional Graph policy', () => {
         { ref: 'sqlite', name: 'SQLite', type: 'tool', aliases: [], facts: [], sourceEventIds: [event.id], metadataProvenance: { name: [event.id] } },
       ], edges: [{ fromRef: 'project', toRef: 'sqlite', relation: 'uses', sourceEventIds: [event.id] }] });
       await seed.close();
+      const graphStorage = new SqliteStorage({ filename: database });
+      const full = (await graphStorage.load('legacy'))!.snapshot;
+      expect(graphStorage.loadGraphState('legacy')).toEqual({
+        graphNodes: full.graphNodes, graphEdges: full.graphEdges,
+        graphProjectionJobs: full.graphProjectionJobs, elements: full.elements,
+        elementProjectionJobs: full.elementProjectionJobs,
+      });
+      await graphStorage.close();
       const db = new DatabaseSync(database);
       const before = db.prepare('SELECT nodes_json, edges_json, jobs_json FROM graph_state').all();
       const eventsBefore = db.prepare("SELECT * FROM memory_items WHERE kind = 'fact'").all();

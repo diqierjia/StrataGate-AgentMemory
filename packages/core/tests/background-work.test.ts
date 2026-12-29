@@ -16,6 +16,35 @@ async function filename() { const root = await mkdtemp(join(tmpdir(), 'schedule-
 const summary = async () => ({ l0Title: 'stored', l0Tags: [], l1Summary: 'stored', l2Keypoints: [], shouldExtract: false });
 
 describe('rebuildable SQLite background schedule', () => {
+  it('does not read graph leases when an incremental snapshot has no graph jobs', async () => {
+    const database = await filename();
+    const memory = await StrataGate.open({ database, namespace: 'no-graph-leases' });
+    const storage = new SqliteStorage({ filename: database });
+    try {
+      const before = memory.exportSnapshot();
+      const after = structuredClone(before);
+      after.currentTurn++;
+      const prepares = vi.spyOn(DatabaseSync.prototype, 'prepare');
+      await storage.saveChanges('no-graph-leases', before, after, memory.storageRevision);
+      expect(prepares.mock.calls.map(([sql]) => sql).filter(sql => /\bfrom\s+graph_state\b/i.test(sql))).toEqual([]);
+    } finally { await storage.close(); await memory.close(); }
+  });
+
+  it.each([{ enabled: false, paused: false }, { enabled: true, paused: true }])
+  ('does not read graph jobs during a disabled or paused index rebuild: %j', async (policy) => {
+    const database = await filename();
+    const memory = await StrataGate.open({ database, namespace: 'quiet-graph', blockTurnSize: 1 });
+    await memory.close();
+    const storage = new SqliteStorage({ filename: database, graphPolicy: () => ({ ...policy, epoch: 1 }) });
+    try {
+      storage.rebuildBackgroundWorkSchedule();
+      const prepares = vi.spyOn(DatabaseSync.prototype, 'prepare');
+      await storage.rebuildBackgroundWorkIndex();
+      expect(prepares.mock.calls.map(([sql]) => sql).filter(sql => /\bfrom\s+graph_state\b/i.test(sql))).toEqual([]);
+      prepares.mockRestore();
+    } finally { await storage.close(); }
+  });
+
   it('reuses Topic wake times before a retry and resynchronizes when it becomes due', async () => {
     let clock = Date.now();
     vi.spyOn(Date, 'now').mockImplementation(() => clock);
@@ -251,7 +280,7 @@ describe('rebuildable SQLite background schedule', () => {
   it('isolates a corrupt scheduling payload without starving healthy work or spinning on the failed key', async () => {
     const database = await filename();
     for (const namespace of ['bad', 'healthy']) {
-      const seed = await StrataGate.open({ database, namespace, blockTurnSize: 1 });
+      const seed = await StrataGate.open({ database, namespace, blockTurnSize: 1, graphEnabled: true });
       await seed.appendTurn({ user: 'pending', assistant: 'saved' }, { deferDerivation: true }); await seed.close();
     }
     const db = new DatabaseSync(database);
@@ -293,7 +322,7 @@ describe('rebuildable SQLite background schedule', () => {
 
   it('backs off eight corrupt keys across restart while the ninth healthy task gets indexed; repairs wake immediately', async () => {
     const database = await filename();
-    const seed = StrataGate.inMemory({ blockTurnSize: 1 });
+    const seed = StrataGate.inMemory({ blockTurnSize: 1, graphEnabled: true });
     await seed.appendTurn({ user: 'pending', assistant: 'stored' }, { deferDerivation: true });
     let storage = new SqliteStorage({ filename: database });
     const db = new DatabaseSync(database);

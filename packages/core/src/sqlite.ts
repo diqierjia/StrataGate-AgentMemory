@@ -25,6 +25,7 @@ import {
   type IngestionReceipt,
   type LoadedBlockPayloads,
   type LoadedStrataGateState,
+  type LoadedGraphState,
   type LoadedDerivationLeases,
   type RawMessageIndexDelta,
   type SuccessfulModelResponse,
@@ -986,8 +987,8 @@ export class SqliteStorage implements StorageAdapter {
     return false;
   }
 
-  async load(namespace: string, options?: { lazy?: boolean }): Promise<LoadedStrataGateState | null> {
-    return this.readState(namespace, options?.lazy ? 'lazy' : 'full');
+  async load(namespace: string, options?: { lazy?: boolean; deferGraph?: boolean }): Promise<LoadedStrataGateState | null> {
+    return this.readState(namespace, options?.lazy ? 'lazy' : 'full', options?.lazy === true && options?.deferGraph === true);
   }
 
   loadBlockPayloads(namespace: string, blockIds: readonly string[]): Map<string, LoadedBlockPayloads> {
@@ -1222,7 +1223,126 @@ export class SqliteStorage implements StorageAdapter {
     }
   }
 
-  private readState(namespace: string, mode: 'full' | 'navigation' | 'lazy' = 'full'): LoadedStrataGateState | null {
+  private readGraphRows(key: string, messagesByEvent?: ReadonlyMap<string, string[]>): LoadedGraphState {
+    const elementSourceRows = this.database.prepare(`
+      SELECT element_id, event_id, position FROM element_sources
+      WHERE namespace = ? ORDER BY element_id, position
+    `).all(key) as unknown as ElementSourceRow[];
+    if (!messagesByEvent) {
+      const byEvent = new Map<string, string[]>();
+      if (elementSourceRows.length > 0) {
+        const unified = this.hasTable('memory_items');
+        const rows = this.database.prepare(unified
+          ? "SELECT s.item_id AS event_id, s.source_id AS message_id, s.position FROM memory_item_sources s JOIN memory_items i ON i.namespace = s.namespace AND i.id = s.item_id WHERE s.namespace = ? AND i.legacy_pool = 'events' AND s.source_kind = 'message' ORDER BY s.item_id, s.position, s.ordinal"
+          : 'SELECT event_id, message_id, position FROM event_sources WHERE namespace = ? ORDER BY event_id, position').all(key) as unknown as EventSourceRow[];
+        for (const row of rows) {
+          const ids = byEvent.get(row.event_id) ?? [];
+          ids.push(row.message_id);
+          byEvent.set(row.event_id, ids);
+        }
+      }
+      messagesByEvent = byEvent;
+    }
+    const sourcesByElement = new Map<string, string[]>();
+    for (const row of elementSourceRows) {
+      const ids = sourcesByElement.get(row.element_id) ?? [];
+      ids.push(row.event_id);
+      sourcesByElement.set(row.element_id, ids);
+    }
+
+    const elementFactSourceRows = this.database.prepare(`
+      SELECT fact_id, event_id, position FROM element_fact_sources
+      WHERE namespace = ? ORDER BY fact_id, position
+    `).all(key) as unknown as ElementFactSourceRow[];
+    const sourcesByFact = new Map<string, string[]>();
+    for (const row of elementFactSourceRows) {
+      const ids = sourcesByFact.get(row.fact_id) ?? [];
+      ids.push(row.event_id);
+      sourcesByFact.set(row.fact_id, ids);
+    }
+
+    const elementFactRows = this.database.prepare(`
+      SELECT * FROM element_facts WHERE namespace = ? ORDER BY element_id, position
+    `).all(key) as unknown as ElementFactRow[];
+    const factsByElement = new Map<string, ElementFact[]>();
+    for (const row of elementFactRows) {
+      const facts = factsByElement.get(row.element_id) ?? [];
+      facts.push({
+        id: row.id,
+        key: row.key,
+        mode: row.mode,
+        value: parseJson<string | string[]>(row.value_json, 'element_facts.value_json'),
+        ...(row.valid_from ? { validFrom: row.valid_from } : {}),
+        ...(row.valid_to ? { validTo: row.valid_to } : {}),
+        sourceEventIds: sourcesByFact.get(row.id) ?? [],
+        ...(row.confidence === null ? {} : { confidence: row.confidence }),
+        status: row.status,
+        createdAt: row.created_at,
+        updatedAt: row.updated_at,
+      });
+      factsByElement.set(row.element_id, facts);
+    }
+
+    const elementRows = this.database.prepare(`
+      SELECT * FROM elements WHERE namespace = ? ORDER BY position
+    `).all(key) as unknown as ElementRow[];
+    const elements: ElementCard[] = elementRows.map((row) => {
+      const sourceEventIds = sourcesByElement.get(row.id) ?? [];
+      return {
+        id: row.id,
+        name: row.name,
+        type: row.type,
+        aliases: parseJson<string[]>(row.aliases_json, 'elements.aliases_json'),
+        currentState: row.current_state,
+        facts: factsByElement.get(row.id) ?? [],
+        sourceEventIds,
+        sourceMessageIds: [...new Set(sourceEventIds.flatMap((id) => messagesByEvent.get(id) ?? []))],
+        weight: {
+          mentionCount: row.mention_count,
+          lastAdoptedTurn: row.last_adopted_turn,
+          lastRetrievedAt: row.last_retrieved_at,
+          pinned: Boolean(row.pinned),
+          floorWeight: row.floor_weight,
+          forcedCap: row.forced_cap,
+        },
+        createdAt: row.created_at,
+        updatedAt: row.updated_at,
+      };
+    });
+
+    const elementProjectionJobs = (this.database.prepare(`
+      SELECT id, source_event_ids_json, status, attempts, element_ids_json, reason, last_error, created_at, updated_at
+      FROM element_projection_jobs WHERE namespace = ? ORDER BY created_at, id
+    `).all(key) as unknown as ElementProjectionJobRow[]).map<ElementProjectionJob>((row) => ({
+      id: row.id,
+      sourceEventIds: parseJson<string[]>(row.source_event_ids_json, 'element_projection_jobs.source_event_ids_json'),
+      status: row.status,
+      attempts: row.attempts,
+      elementIds: parseJson<string[]>(row.element_ids_json, 'element_projection_jobs.element_ids_json'),
+      reason: row.reason,
+      lastError: row.last_error,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    }));
+
+    const graphState = this.database.prepare(`
+      SELECT nodes_json, edges_json, jobs_json FROM graph_state WHERE namespace = ?
+    `).get(key) as GraphStateRow | undefined;
+    const graphNodes = graphState ? parseJson<GraphNode[]>(graphState.nodes_json, 'graph_state.nodes_json') : [];
+    const graphEdges = graphState ? parseJson<GraphEdge[]>(graphState.edges_json, 'graph_state.edges_json') : [];
+    const graphProjectionJobs = graphState
+      ? parseJson<GraphProjectionJob[]>(graphState.jobs_json, 'graph_state.jobs_json') : [];
+    for (const job of graphProjectionJobs) if (job.nextRetryAt === undefined) job.nextRetryAt = null;
+    return { graphNodes, graphEdges, graphProjectionJobs, elements, elementProjectionJobs };
+  }
+
+  loadGraphState(namespace: string): LoadedGraphState {
+    this.assertOpen();
+    const key = nonEmptyNamespace(namespace);
+    return this.readGraphRows(key);
+  }
+
+  private readState(namespace: string, mode: 'full' | 'navigation' | 'lazy' = 'full', deferGraphWhenDisabled = false): LoadedStrataGateState | null {
     this.assertOpen();
     const navigation = mode === 'navigation';
     const lazy = mode === 'lazy';
@@ -1238,6 +1358,7 @@ export class SqliteStorage implements StorageAdapter {
       throw new Error(`Unsupported stored StrataGate schema: ${space.schema_version}`);
     }
 
+    const deferGraph = lazy && deferGraphWhenDisabled && !space.graph_enabled;
     const deferContent = lazy && this.hasColumn('event_metadata', 'quotes_origin');
     const messageRows = navigation ? this.database.prepare(`
       WITH first_users AS (
@@ -1391,77 +1512,9 @@ export class SqliteStorage implements StorageAdapter {
       }
     }
 
-    const elementSourceRows = this.database.prepare(`
-      SELECT element_id, event_id, position FROM element_sources
-      WHERE namespace = ? ORDER BY element_id, position
-    `).all(key) as unknown as ElementSourceRow[];
-    const sourcesByElement = new Map<string, string[]>();
-    for (const row of elementSourceRows) {
-      const ids = sourcesByElement.get(row.element_id) ?? [];
-      ids.push(row.event_id);
-      sourcesByElement.set(row.element_id, ids);
-    }
-
-    const elementFactSourceRows = this.database.prepare(`
-      SELECT fact_id, event_id, position FROM element_fact_sources
-      WHERE namespace = ? ORDER BY fact_id, position
-    `).all(key) as unknown as ElementFactSourceRow[];
-    const sourcesByFact = new Map<string, string[]>();
-    for (const row of elementFactSourceRows) {
-      const ids = sourcesByFact.get(row.fact_id) ?? [];
-      ids.push(row.event_id);
-      sourcesByFact.set(row.fact_id, ids);
-    }
-
-    const elementFactRows = this.database.prepare(`
-      SELECT * FROM element_facts WHERE namespace = ? ORDER BY element_id, position
-    `).all(key) as unknown as ElementFactRow[];
-    const factsByElement = new Map<string, ElementFact[]>();
-    for (const row of elementFactRows) {
-      const facts = factsByElement.get(row.element_id) ?? [];
-      facts.push({
-        id: row.id,
-        key: row.key,
-        mode: row.mode,
-        value: parseJson<string | string[]>(row.value_json, 'element_facts.value_json'),
-        ...(row.valid_from ? { validFrom: row.valid_from } : {}),
-        ...(row.valid_to ? { validTo: row.valid_to } : {}),
-        sourceEventIds: sourcesByFact.get(row.id) ?? [],
-        ...(row.confidence === null ? {} : { confidence: row.confidence }),
-        status: row.status,
-        createdAt: row.created_at,
-        updatedAt: row.updated_at,
-      });
-      factsByElement.set(row.element_id, facts);
-    }
-
-    const elementRows = this.database.prepare(`
-      SELECT * FROM elements WHERE namespace = ? ORDER BY position
-    `).all(key) as unknown as ElementRow[];
-    const messagesByEvent = new Map(events.map((event) => [event.id, event.sourceMessageIds]));
-    const elements: ElementCard[] = elementRows.map((row) => {
-      const sourceEventIds = sourcesByElement.get(row.id) ?? [];
-      return {
-        id: row.id,
-        name: row.name,
-        type: row.type,
-        aliases: parseJson<string[]>(row.aliases_json, 'elements.aliases_json'),
-        currentState: row.current_state,
-        facts: factsByElement.get(row.id) ?? [],
-        sourceEventIds,
-        sourceMessageIds: [...new Set(sourceEventIds.flatMap((id) => messagesByEvent.get(id) ?? []))],
-        weight: {
-          mentionCount: row.mention_count,
-          lastAdoptedTurn: row.last_adopted_turn,
-          lastRetrievedAt: row.last_retrieved_at,
-          pinned: Boolean(row.pinned),
-          floorWeight: row.floor_weight,
-          forcedCap: row.forced_cap,
-        },
-        createdAt: row.created_at,
-        updatedAt: row.updated_at,
-      };
-    });
+    const { graphNodes, graphEdges, graphProjectionJobs, elements, elementProjectionJobs } = deferGraph
+      ? { graphNodes: [], graphEdges: [], graphProjectionJobs: [], elements: [], elementProjectionJobs: [] }
+      : this.readGraphRows(key, new Map(events.map(event => [event.id, event.sourceMessageIds])));
 
     const extractionJobs = (this.database.prepare(`
       SELECT *
@@ -1476,21 +1529,6 @@ export class SqliteStorage implements StorageAdapter {
       updatedAt: row.updated_at,
       ...(row.lease_until == null ? {} : { leaseUntil: row.lease_until }),
       ...(row.checkpoint_json ? { checkpoint: parseJson<ExtractionCheckpoint>(row.checkpoint_json, 'extraction_jobs.checkpoint_json') } : {}),
-    }));
-
-    const elementProjectionJobs = (this.database.prepare(`
-      SELECT id, source_event_ids_json, status, attempts, element_ids_json, reason, last_error, created_at, updated_at
-      FROM element_projection_jobs WHERE namespace = ? ORDER BY created_at, id
-    `).all(key) as unknown as ElementProjectionJobRow[]).map<ElementProjectionJob>((row) => ({
-      id: row.id,
-      sourceEventIds: parseJson<string[]>(row.source_event_ids_json, 'element_projection_jobs.source_event_ids_json'),
-      status: row.status,
-      attempts: row.attempts,
-      elementIds: parseJson<string[]>(row.element_ids_json, 'element_projection_jobs.element_ids_json'),
-      reason: row.reason,
-      lastError: row.last_error,
-      createdAt: row.created_at,
-      updatedAt: row.updated_at,
     }));
 
     const successfulModelResponses = (this.database.prepare(`
@@ -1531,13 +1569,6 @@ export class SqliteStorage implements StorageAdapter {
     `).all(key) as unknown as ExternalMemoryImportJobRow[])
       .map((row) => parseJson<ExternalMemoryImportJob>(row.payload_json, 'external_memory_import_jobs.payload_json'));
 
-    const graphState = this.database.prepare(`
-      SELECT nodes_json, edges_json, jobs_json FROM graph_state WHERE namespace = ?
-    `).get(key) as GraphStateRow | undefined;
-    const graphNodes = graphState ? parseJson<GraphNode[]>(graphState.nodes_json, 'graph_state.nodes_json') : [];
-    const graphEdges = graphState ? parseJson<GraphEdge[]>(graphState.edges_json, 'graph_state.edges_json') : [];
-    const graphProjectionJobs = graphState
-      ? parseJson<GraphProjectionJob[]>(graphState.jobs_json, 'graph_state.jobs_json') : [];
     // Existing schema-12 databases remain readable before a writer creates
     // this optional, rebuildable table. A read-only admin must never migrate.
     const memoryTopicState = this.readMemoryTopicState(key);
@@ -1581,7 +1612,7 @@ export class SqliteStorage implements StorageAdapter {
     }
     const normalized = normalizeSnapshot(snapshot, { clone: false });
     return lazy
-      ? { snapshot: normalized, revision: space.revision, owned: true, deferredBlockPayloadIds, deferredToolCallMessageIds, deferredContentMessageIds }
+      ? { snapshot: normalized, revision: space.revision, owned: true, deferredBlockPayloadIds, deferredToolCallMessageIds, deferredContentMessageIds, ...(deferGraph ? { deferredGraph: true } : {}) }
       : { snapshot: normalized, revision: space.revision, owned: true };
   }
 
@@ -1666,6 +1697,7 @@ export class SqliteStorage implements StorageAdapter {
           }
         }
         for (const [table, ids] of [['events', mutation.eventIds], ['agent_events', mutation.agentEventIds], ['elements', mutation.elementIds]] as const) {
+          if (ids.length === 0) continue;
           const update = this.database.prepare(`UPDATE ${table === 'elements' ? 'elements' : 'memory_items'} SET mention_count = mention_count + 1, last_adopted_turn = ?, updated_at = ?
             WHERE namespace = ? AND id = ?${table === 'elements' ? '' : ` AND legacy_pool = '${table}' AND status NOT IN ('forgotten', 'archived')`}`);
           for (const id of new Set(ids)) update.run(space.current_turn, mutation.updatedAt, key, id);
@@ -2287,6 +2319,7 @@ export class SqliteStorage implements StorageAdapter {
         metadata.quotesOrigin ?? null);
     }
 
+    if (snapshot.elements.some(element => includes('elements', element.id))) {
     const insertElement = this.database.prepare(`
       INSERT INTO elements (
         namespace, id, position, name, type, aliases_json, current_state,
@@ -2380,6 +2413,7 @@ export class SqliteStorage implements StorageAdapter {
       }
     }
 
+    }
     const insertJob = this.database.prepare(`
       INSERT INTO extraction_jobs (
         namespace, block_id, status, attempts, last_error, next_retry_at, updated_at, lease_until, dismissed_at, checkpoint_json
@@ -2418,6 +2452,7 @@ export class SqliteStorage implements StorageAdapter {
       insertSummaryJob.run(namespace, job.blockId, job.status, job.attempts, job.lastError, job.nextRetryAt, job.updatedAt, job.leaseUntil ?? null, job.dismissedAt ?? null);
     }
 
+    if (snapshot.elementProjectionJobs.some(job => includes('elementProjectionJobs', job.id))) {
     const insertElementProjectionJob = this.database.prepare(`
       INSERT INTO element_projection_jobs (
         namespace, id, source_event_ids_json, status, attempts, element_ids_json,
@@ -2448,6 +2483,7 @@ export class SqliteStorage implements StorageAdapter {
       );
     }
 
+    }
     if (!changes || changes.graph) this.database.prepare(`
       INSERT INTO graph_state (namespace, nodes_json, edges_json, jobs_json, updated_at)
       VALUES (?, ?, ?, ?, ?)
@@ -2645,9 +2681,11 @@ export class SqliteStorage implements StorageAdapter {
           `${table === 'block_summary_jobs' ? 'summary' : 'extraction'}\u0000${job.blockId}`);
       }
     }
-    const row = this.database.prepare('SELECT jobs_json FROM graph_state WHERE namespace = ?').get(namespace) as { jobs_json: string } | undefined;
-    const byId = new Map((row ? parseJson<GraphProjectionJob[]>(row.jobs_json, 'graph_state.jobs_json') : []).map((job) => [job.id, job]));
-    for (const job of snapshot.graphProjectionJobs) merge(job, byId.get(job.id), `graph\u0000${job.id}`);
+    if (snapshot.graphProjectionJobs.length > 0) {
+      const row = this.database.prepare('SELECT jobs_json FROM graph_state WHERE namespace = ?').get(namespace) as { jobs_json: string } | undefined;
+      const byId = new Map((row ? parseJson<GraphProjectionJob[]>(row.jobs_json, 'graph_state.jobs_json') : []).map((job) => [job.id, job]));
+      for (const job of snapshot.graphProjectionJobs) merge(job, byId.get(job.id), `graph\u0000${job.id}`);
+    }
     if (snapshot.memoryTopicState?.jobs.length) {
       let byId: Map<string, { status: string; attempts: number; updatedAt: string; leaseUntil?: string | null }>;
       if (this.isTopicStateSplit(namespace)) {
@@ -2859,7 +2897,7 @@ export class SqliteStorage implements StorageAdapter {
     syncVersionMap('rebuild', beforeState?.rebuildVersions, afterState.rebuildVersions);
   }
 
-  async loadDerivationLeases(namespace: string): Promise<LoadedDerivationLeases | null> {
+  async loadDerivationLeases(namespace: string, options?: { omitGraph?: boolean }): Promise<LoadedDerivationLeases | null> {
     this.assertOpen();
     const key = nonEmptyNamespace(namespace);
     // A read transaction keeps the revision and claims from different writers
@@ -2874,7 +2912,7 @@ export class SqliteStorage implements StorageAdapter {
           const rows = this.database.prepare(`SELECT * FROM ${table} WHERE namespace = ? AND status = 'running'`).all(key) as unknown as BlockSummaryJobRow[];
           for (const row of rows) jobs.push({ kind, id: row.block_id, attempts: row.attempts, updatedAt: row.updated_at, leaseUntil: row.lease_until ?? null });
         }
-        if (this.hasTable('graph_state')) {
+        if (!options?.omitGraph && this.hasTable('graph_state')) {
           const rows = this.database.prepare(`SELECT json_extract(j.value, '$.id') AS id,
             json_extract(j.value, '$.attempts') AS attempts, json_extract(j.value, '$.updatedAt') AS updatedAt,
             json_extract(j.value, '$.leaseUntil') AS leaseUntil
@@ -3046,7 +3084,10 @@ export class SqliteStorage implements StorageAdapter {
           .all(namespace) as unknown as BlockSummaryJobRow[]).map((row) => ({ blockId: row.block_id, status: row.status,
             attempts: row.attempts, lastError: row.last_error, nextRetryAt: row.next_retry_at,
             updatedAt: row.updated_at, ...(row.lease_until == null ? {} : { leaseUntil: row.lease_until }) }));
-        const graph = this.database.prepare('SELECT jobs_json FROM graph_state WHERE namespace = ?').get(namespace) as { jobs_json: string } | undefined;
+        const graphPolicy = this.graphSchedulingPolicy(namespace);
+        const graph = graphPolicy.graphEnabled
+          ? this.database.prepare('SELECT jobs_json FROM graph_state WHERE namespace = ?').get(namespace) as { jobs_json: string } | undefined
+          : undefined;
         const memoryTopicState = this.readMemoryTopicState(namespace);
         const space = this.database.prepare('SELECT block_turn_size FROM memory_spaces WHERE namespace = ?').get(namespace) as { block_turn_size: number };
         if (!space) continue;
@@ -3058,7 +3099,7 @@ export class SqliteStorage implements StorageAdapter {
         const agentEvents = await this.loadSchedulingEvents(namespace, 'agent_events');
         if (this.closed) return false;
         const times = backgroundWorkTimes({
-          ...this.graphSchedulingPolicy(namespace),
+          ...graphPolicy,
           blocks: blocks.map((block) => ({ id: block.id, processingStatus: block.processing_status,
             ...(block.should_extract === null ? {} : { shouldExtract: Boolean(block.should_extract) }) })),
           summaryJobs: mapJobs('block_summary_jobs'),
