@@ -440,6 +440,9 @@ export interface DreamingBudgetAdvisory {
 }
 export interface DreamingScheduleInfo {
   budgetAdvisory: DreamingBudgetAdvisory
+  recentFailureCount: number
+  lastFailureCategory: string | null
+  needsAttention: boolean
   autoEnabled: boolean
   workspaceAutoEnabled: boolean
   budgetExceeded: boolean
@@ -3979,7 +3982,7 @@ export class StrataGateRuntime {
     const scheduleEvents = snapshot ? [...snapshot.events, ...(this.agentMemoryRetrievalWeight > 0 ? snapshot.agentEvents : [])].filter(event => event.status === 'active' || event.status === 'superseded') : []
     const directoryNeedsInitOrReview = (!directorySnapshot.exists && scheduleEvents.length >= DREAMING_AUTO_MIN_EVENTS) || (directorySnapshot.exists && filterDirectoryMdForVisibleEvents(directorySnapshot.content, scheduleEvents).needsReview)
     const terminalFailedJobs = snapshot ? await this.retryExternalImportWrite(namespace, memory => Promise.resolve(listDreamingFailedJobs(memory).filter(job => job.category === 'terminal').length)) : 0
-    const schedule = this.getDreamingSchedule(namespace, snapshot, Date.now(), { directoryNeedsInitOrReview, terminalFailedJobs })
+    const schedule = await this.getDreamingSchedule(namespace, snapshot, Date.now(), { directoryNeedsInitOrReview, terminalFailedJobs })
     return {
       namespace,
       run: status && { ...status, sessionArchived: run?.sessionId ? this.dreamingHost?.isSessionArchived?.(run.sessionId) : undefined },
@@ -3995,7 +3998,20 @@ export class StrataGateRuntime {
     }
   }
 
-  getDreamingSchedule(namespace: string, snapshot?: AdminReadModel | null, now = Date.now(), options?: { terminalFailedJobs?: number; directoryNeedsInitOrReview?: boolean }): DreamingScheduleInfo {
+  private async lastDreamingReportTime(namespace: string): Promise<number> {
+    if (this.config.database === ':memory:') {
+      const memory = await this.spaces.get(namespace)
+      return memory?.listDreamingReports()[0]?.finishedAt ?? 0
+    }
+    const storage = new SqliteStorage({ filename: this.config.database, readonly: true })
+    try {
+      return storage.listDreamingReports(namespace)[0]?.finishedAt ?? 0
+    } finally {
+      await storage.close()
+    }
+  }
+
+  async getDreamingSchedule(namespace: string, snapshot?: AdminReadModel | null, now = Date.now(), options?: { terminalFailedJobs?: number; directoryNeedsInitOrReview?: boolean }): Promise<DreamingScheduleInfo> {
     const settings = this.dreamingSettings()
     const autoEnabled = settings.autoEnabled
     const workspaceAutoEnabled = !settings.disabledNamespaces.includes(namespace)
@@ -4065,8 +4081,19 @@ export class StrataGateRuntime {
     const nextAutoAt = autoEnabled && workspaceAutoEnabled && !budgetExceeded && hasChanges && meetsAutoThreshold && !isRunning
       ? new Date(now + Math.max(cooldownRemainingMs, idleRemainingMs)).toISOString()
       : null
+    const lastReportMs = snapshot ? await this.lastDreamingReportTime(namespace) : 0
+    const lastSuccessMs = Math.max(lastReportMs, run?.status === 'completed' ? (Date.parse(run.updatedAt) || 0) : 0)
+    const recentFailures = this.diagnostics.recentStageIncidents(namespace, 'dreamingStep', 10)
+      .filter(item => item.category !== 'budget-paused' && !/额度已用完|上限/.test(item.summary) && (Date.parse(item.at) || 0) > lastSuccessMs && (now - (Date.parse(item.at) || 0)) <= 86_400_000)
+    const recentFailureCount = recentFailures.length
+    const lastFailureCategory = recentFailures[0]?.category ?? null
+    const hardError = run?.status === 'terminated' && run.pauseReason === 'error' && lastFailureCategory === 'authentication'
+    const needsAttention = Boolean(run?.status === 'terminated' && run.pauseReason === 'error' && (recentFailureCount >= 2 || hardError))
     return {
       budgetAdvisory,
+      recentFailureCount,
+      lastFailureCategory,
+      needsAttention,
       autoEnabled,
       workspaceAutoEnabled,
       budgetExceeded,

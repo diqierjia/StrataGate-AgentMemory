@@ -865,10 +865,12 @@ window.__ModuleLoader__.load({
       .sg-ov-dreaming-note{margin:4px 0 0;font-size:11.5px;line-height:1.5;color:var(--sg-muted);overflow-wrap:anywhere}
       .sg-ov-dreaming-action{display:inline-flex;align-items:center;gap:3px;padding:0;border:0;background:none;color:var(--sg-moss);font:inherit;font-size:11.5px;font-weight:550;cursor:pointer;text-align:left}
       .sg-ov-dreaming-action:hover{text-decoration:underline;text-underline-offset:.2em}
-      .sg-ov-dreaming-alert{display:grid;gap:3px;margin-top:6px;padding:8px 10px;border:1px solid color-mix(in srgb,var(--sg-danger) 30%,var(--sg-border));border-left:2.5px solid var(--sg-danger);border-radius:7px;background:color-mix(in srgb,var(--sg-danger) 7%,var(--sg-page));color:var(--sg-text);font-size:11.5px;line-height:1.5;min-width:0}
-      .sg-ov-dreaming-alert strong{font-size:12px;font-weight:650;color:var(--sg-danger);overflow-wrap:anywhere}
-      .sg-ov-dreaming-alert span{color:var(--sg-muted);overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
-      .sg-ov-dreaming-alert .sg-ov-dreaming-action{justify-self:start;margin-top:2px;color:var(--sg-danger)}
+      .sg-ov-dreaming-pill{display:flex;align-items:center;justify-content:space-between;gap:6px;margin-top:6px;padding:5px 8px;border:1px solid color-mix(in srgb,var(--sg-sand) 32%,var(--sg-border));border-radius:6px;background:color-mix(in srgb,var(--sg-sand) 8%,var(--sg-page));color:var(--sg-text);font-size:11.5px;line-height:1.45;min-width:0}
+      .sg-ov-dreaming-pill-dot{width:6px;height:6px;border-radius:50%;background:var(--sg-sand);flex:none}
+      .sg-ov-dreaming-pill-copy{display:inline-flex;align-items:center;gap:6px;min-width:0;flex:1;overflow-wrap:anywhere}
+      .sg-ov-dreaming-pill .sg-ov-dreaming-action{color:var(--sg-text);white-space:nowrap;flex:none}
+      .sg-ov-dreaming-dismiss{border:0;background:transparent;color:var(--sg-muted);font-size:13px;line-height:1;padding:0 2px;cursor:pointer;flex:none}
+      .sg-ov-dreaming-dismiss:hover{color:var(--sg-text)}
       dialog.sg-daily-letter{--line:34px;--ink:var(--sg-text);--letter-link:color-mix(in srgb,var(--sg-moss) 65%,var(--sg-text));--paper:color-mix(in srgb,var(--sg-sand) 7%,var(--sg-page));width:min(610px,calc(100% - 30px));max-height:calc(100dvh - 30px);margin:auto;padding:0;border:1px solid var(--sg-border);border-radius:5px;background:var(--paper);color:var(--ink);box-shadow:0 20px 70px #292b2245;overscroll-behavior:contain}
       .sg-daily-letter::backdrop{background:#29282038;backdrop-filter:blur(5px)}
       .sg-daily-letter article{padding:24px clamp(19px,4.2vw,53px)}
@@ -1517,30 +1519,38 @@ window.__ModuleLoader__.load({
       .sg-dreaming-done-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:8px}
       .sg-dreaming-reason{margin:10px 0 0;font-size:12px;line-height:1.55;color:var(--sg-muted);overflow-wrap:anywhere}
       .sg-dreaming-reason.is-warn{padding:8px 10px;border-radius:7px;background:color-mix(in srgb,var(--sg-sand) 14%,transparent);color:var(--sg-text)}
-      .sg-dreaming-notice{display:grid;gap:4px;margin-top:10px;padding:9px 11px;border:1px solid color-mix(in srgb,var(--sg-sand) 30%,var(--sg-border));border-left:3px solid var(--sg-sand);border-radius:8px;background:color-mix(in srgb,var(--sg-sand) 8%,var(--sg-page));font-size:12px;line-height:1.55;min-width:0}
-      .sg-dreaming-notice.is-error{border-color:color-mix(in srgb,var(--sg-danger) 30%,var(--sg-border));border-left-color:var(--sg-danger);background:color-mix(in srgb,var(--sg-danger) 7%,var(--sg-page))}
+      .sg-dreaming-notice{display:grid;gap:5px;margin-top:10px;padding:10px 12px;border:1px solid var(--sg-hair);border-left:2.5px solid var(--sg-sand);border-radius:8px;background:color-mix(in srgb,var(--sg-sand) 6%,var(--sg-page));font-size:12px;line-height:1.55;min-width:0}
+      .sg-dreaming-notice.is-error{border-color:color-mix(in srgb,var(--sg-sand) 34%,var(--sg-border));border-left-color:color-mix(in srgb,var(--sg-danger) 68%,var(--sg-sand));background:var(--sg-surface)}
+      .sg-dreaming-notice-row{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap;min-width:0}
+      .sg-dreaming-notice-copy{display:grid;gap:3px;flex:1 1 240px;min-width:0}
       .sg-dreaming-notice strong{font-size:12.5px;font-weight:650;color:var(--sg-text);overflow-wrap:anywhere}
-      .sg-dreaming-notice.is-error strong{color:var(--sg-danger)}
-      .sg-dreaming-notice p{margin:0;color:var(--sg-text);overflow-wrap:anywhere}
-      .sg-dreaming-notice details{margin-top:2px;font-size:11.5px;color:var(--sg-muted)}
-      .sg-dreaming-notice summary{cursor:pointer;width:fit-content}
-      .sg-dreaming-notice pre{margin:5px 0 0;padding:7px 9px;border-radius:6px;background:var(--sg-soft);font:11px/1.5 var(--sg-mono);white-space:pre-wrap;overflow-wrap:anywhere}
-      .sg-dreaming-advisory{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:9px 11px;border:1px solid color-mix(in srgb,var(--sg-sand) 36%,var(--sg-border));border-radius:8px;background:color-mix(in srgb,var(--sg-sand) 9%,var(--sg-page));min-width:0}
+      .sg-dreaming-notice p{margin:0;color:var(--sg-muted);overflow-wrap:anywhere}
+      .sg-dreaming-notice-cause{font:11px/1.5 var(--sg-mono);color:var(--sg-muted);opacity:.88;overflow-wrap:anywhere}
+      .sg-dreaming-notice-acts{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;flex:none}
+      .sg-dreaming-notice-btn{min-height:28px;padding:4px 10px;border:1px solid var(--sg-border);border-radius:6px;background:var(--sg-page);color:var(--sg-text);font-size:11.5px;font-weight:600;cursor:pointer;white-space:nowrap}
+      .sg-dreaming-notice-btn:hover:not(:disabled){border-color:var(--sg-accent);color:var(--sg-accent)}
+      .sg-dreaming-notice-btn:disabled{opacity:.5;cursor:default}
+      .sg-dreaming-notice-btn.ghost{background:transparent;color:var(--sg-muted);font-weight:500}
+      .sg-dreaming-notice-btn.ghost:hover:not(:disabled){color:var(--sg-text);border-color:var(--sg-border)}
+      .sg-dreaming-advisory{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:9px 11px;border:1px solid color-mix(in srgb,var(--sg-sand) 34%,var(--sg-border));border-radius:8px;background:color-mix(in srgb,var(--sg-sand) 7%,var(--sg-page));min-width:0}
       .sg-dreaming-advisory-copy{display:grid;gap:2px;flex:1 1 200px;min-width:0}
       .sg-dreaming-advisory-copy strong{font-size:12px;font-weight:650;color:var(--sg-text)}
       .sg-dreaming-advisory-copy span{font-size:11.5px;line-height:1.5;color:var(--sg-muted);overflow-wrap:anywhere}
-      .sg-dreaming-advisory-btn{min-height:28px;padding:4px 10px;border:1px solid color-mix(in srgb,var(--sg-sand) 48%,var(--sg-border));border-radius:6px;background:var(--sg-page);color:var(--sg-text);font-size:11.5px;font-weight:600;cursor:pointer;white-space:nowrap;flex:none}
+      .sg-dreaming-advisory-btn{min-height:28px;padding:4px 10px;border:1px solid var(--sg-border);border-radius:6px;background:var(--sg-page);color:var(--sg-text);font-size:11.5px;font-weight:600;cursor:pointer;white-space:nowrap;flex:none}
       .sg-dreaming-advisory-btn:hover:not(:disabled){border-color:var(--sg-accent);color:var(--sg-accent)}
       .sg-dreaming-advisory-btn:disabled{opacity:.5;cursor:default}
-      .sg-dreaming-incidents{margin-top:12px;padding-top:11px;border-top:1px solid var(--sg-hair);display:grid;gap:7px;min-width:0}
-      .sg-dreaming-incidents-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:12.5px;font-weight:650;color:var(--sg-text)}
-      .sg-dreaming-incidents-toggle{padding:2px 6px;border:0;background:transparent;color:var(--sg-muted);font-size:11.5px;font-weight:500;cursor:pointer}
-      .sg-dreaming-incidents-toggle:hover{color:var(--sg-accent)}
-      .sg-dreaming-incident-list{display:grid;gap:6px;list-style:none;margin:0;padding:0;min-width:0}
+      .sg-dreaming-incidents{margin-top:12px;padding-top:10px;border-top:1px solid var(--sg-hair);min-width:0}
+      .sg-dreaming-incidents summary{display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-size:12px;font-weight:550;color:var(--sg-muted);width:fit-content;user-select:none;list-style:none}
+      .sg-dreaming-incidents summary::-webkit-details-marker{display:none}
+      .sg-dreaming-incidents summary::before{content:"▸";font-size:10px;line-height:1;transition:transform .14s ease}
+      .sg-dreaming-incidents[open] summary::before{transform:rotate(90deg)}
+      .sg-dreaming-incidents summary:hover{color:var(--sg-text)}
+      .sg-dreaming-incidents-tools{display:flex;justify-content:flex-end;margin-top:6px}
+      .sg-dreaming-incident-list{display:grid;gap:6px;list-style:none;margin:8px 0 0;padding:0;min-width:0}
       .sg-dreaming-incident-item{display:grid;gap:3px;padding:7px 9px;border:1px solid var(--sg-hair);border-radius:7px;background:var(--sg-surface);min-width:0}
       .sg-dreaming-incident-meta{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11px;color:var(--sg-muted)}
-      .sg-dreaming-incident-tag{padding:1px 6px;border-radius:4px;font-size:10.5px;font-weight:600;background:color-mix(in srgb,var(--sg-danger) 12%,transparent);color:var(--sg-danger)}
-      .sg-dreaming-incident-tag.is-budget{background:color-mix(in srgb,var(--sg-sand) 16%,transparent);color:var(--sg-text)}
+      .sg-dreaming-incident-tag{padding:1px 6px;border-radius:4px;font-size:10.5px;font-weight:600;background:color-mix(in srgb,var(--sg-sand) 16%,transparent);color:var(--sg-text)}
+      .sg-dreaming-incident-tag.is-error{background:color-mix(in srgb,var(--sg-danger) 10%,transparent);color:color-mix(in srgb,var(--sg-danger) 82%,var(--sg-text))}
       .sg-dreaming-incident-time{font-family:var(--sg-mono);font-variant-numeric:tabular-nums}
       .sg-dreaming-incident-summary{margin:0;font-size:12px;line-height:1.5;color:var(--sg-text);overflow-wrap:anywhere}
       .sg-dreaming-workspace-warn{margin:10px 0 0;padding:8px 10px;border-radius:7px;background:color-mix(in srgb,var(--sg-sand) 14%,transparent);font-size:12px;line-height:1.55;color:var(--sg-text)}
@@ -5006,6 +5016,37 @@ window.__ModuleLoader__.load({
       return pad(date.getMonth() + 1) + '-' + pad(date.getDate()) + ' ' + pad(date.getHours()) + ':' + pad(date.getMinutes())
     }
 
+    function describeDreamingFailure(reason, category) {
+      const text = String(reason || '')
+      const kind = String(category || '')
+      if (kind === 'authentication' || /401|403|unauthori|forbidden|api.?key|余额|balance|insufficient/i.test(text)) {
+        return {
+          short: '鉴权异常，整理已停',
+          title: '模型鉴权或余额异常',
+          guidance: '请先检查 DeepSeek / 模型 API Key 与余额配置，修复后点右侧「立即重试」。',
+        }
+      }
+      if (kind === 'rate-limit' || kind === 'timeout' || kind === 'network' || /429|rate.?limit|timeout|timed out|超时|network|fetch|econn/i.test(text)) {
+        return {
+          short: '整理连续未完成',
+          title: '上次整理因接口繁忙未完成',
+          guidance: '已完成改动已保留；通常下次自动整理会自行恢复，也可以现在点「立即重试」。',
+        }
+      }
+      if (kind === 'storage' || /sqlite|database|storage|enospc|eacces/i.test(text)) {
+        return {
+          short: '本地存储写入受阻',
+          title: '本地存储写入受阻',
+          guidance: '请确认磁盘空间与数据库权限正常后，点右侧「立即重试」。',
+        }
+      }
+      return {
+        short: '整理连续未完成',
+        title: '上次整理未完成',
+        guidance: '已完成改动已保留；可先点「立即重试」，如持续出现请复制排查信息反馈。',
+      }
+    }
+
     function DreamingPanel({ namespace, initialRun, active, available, settings = false, onDirectoryChanged, onOpenDreamingSession, onOpenDreamingPage }) {
       const [run, setRun] = React.useState(initialRun || null)
       const [statusReady, setStatusReady] = React.useState(Boolean(initialRun))
@@ -5039,7 +5080,11 @@ window.__ModuleLoader__.load({
       const [recentRuns, setRecentRuns] = React.useState([])
       const [recentIncidents, setRecentIncidents] = React.useState([])
       const [budgetAdvisory, setBudgetAdvisory] = React.useState(null)
-      const [incidentsExpanded, setIncidentsExpanded] = React.useState(false)
+      const [needsAttention, setNeedsAttention] = React.useState(false)
+      const [lastFailureCategory, setLastFailureCategory] = React.useState('')
+      const [dismissedErrorKey, setDismissedErrorKey] = React.useState('')
+      const [dismissedBudgetKey, setDismissedBudgetKey] = React.useState('')
+      const [copiedDiag, setCopiedDiag] = React.useState(false)
       const [changesOpen, setChangesOpen] = React.useState(false)
       const [prefs, setPrefs] = React.useState({ autoEnabled: true, workspaceAutoEnabled: true, dailyTokenBudget: 5_000_000 })
       const [workspaceAvailable, setWorkspaceAvailable] = React.useState(true)
@@ -5076,6 +5121,8 @@ window.__ModuleLoader__.load({
         if (Array.isArray(value?.recentIncidents)) setRecentIncidents(value.recentIncidents)
         if (value?.budgetAdvisory !== undefined) setBudgetAdvisory(value.budgetAdvisory || null)
         else if (value?.schedule?.budgetAdvisory !== undefined) setBudgetAdvisory(value.schedule.budgetAdvisory || null)
+        if (value?.schedule?.needsAttention !== undefined) setNeedsAttention(Boolean(value.schedule.needsAttention))
+        if (value?.schedule?.lastFailureCategory !== undefined) setLastFailureCategory(value.schedule.lastFailureCategory || '')
         if (value?.settings && typeof value.settings === 'object') {
           const nextPrefs = {
             autoEnabled: value.settings.autoEnabled !== false,
@@ -5306,23 +5353,35 @@ window.__ModuleLoader__.load({
           prefStatus.text ? h('p', { className: 'sg-dreaming-pref-status ' + prefStatus.kind, role: prefStatus.kind === 'failed' ? 'alert' : 'status', 'aria-live': 'polite' }, prefStatus.text) : null)
       }
       const safeIncidents = Array.isArray(recentIncidents) ? recentIncidents : []
+      const copyDiagnostic = () => {
+        const lines = [
+          'StrataGate Dreaming 排查信息',
+          'namespace: ' + String(namespace || '—'),
+          'run: ' + String(run?.id || '—') + ' (' + String(run?.status || '—') + (run?.pauseReason ? '/' + run.pauseReason : '') + ')',
+          'updatedAt: ' + String(run?.updatedAt || '—'),
+          ...(lastFailureCategory ? ['category: ' + lastFailureCategory] : []),
+          ...(run?.reason ? ['reason: ' + run.reason] : []),
+          'dailyUsage: ' + usage.effectiveTokens + ' / ' + usage.budget + ' (' + usage.calls + ' calls)',
+          ...(safeIncidents.length ? ['recentIncidents:', ...safeIncidents.slice(0, 6).map((item) => '  - [' + (item.at || '') + '] ' + (item.category || 'error') + ': ' + (item.summary || ''))] : []),
+        ]
+        try {
+          void window.navigator?.clipboard?.writeText?.(lines.join('\n'))
+          setCopiedDiag(true)
+          window.setTimeout(() => setCopiedDiag(false), 2500)
+        } catch {}
+      }
       const renderIncidentsSection = () => {
         if (!safeIncidents.length) return null
-        const visibleIncidents = incidentsExpanded ? safeIncidents : safeIncidents.slice(0, 3)
-        return h('section', { className: 'sg-dreaming-incidents', 'data-testid': 'stratagate-dreaming-incidents', 'aria-label': '最近异常记录' },
-          h('div', { className: 'sg-dreaming-incidents-head' },
-            h('span', null, '最近异常记录（近 7 天 · ' + safeIncidents.length + ' 条）'),
-            safeIncidents.length > 3 ? h('button', {
-              type: 'button',
-              className: 'sg-dreaming-incidents-toggle',
-              onClick: () => setIncidentsExpanded((v) => !v),
-            }, incidentsExpanded ? '收起记录' : '展开全部') : null),
+        return h('details', { className: 'sg-dreaming-incidents', 'data-testid': 'stratagate-dreaming-incidents' },
+          h('summary', null, '排查记录（近 7 天 · ' + safeIncidents.length + ' 条）'),
+          h('div', { className: 'sg-dreaming-incidents-tools' },
+            h('button', { type: 'button', className: 'sg-dreaming-notice-btn ghost', onClick: copyDiagnostic }, copiedDiag ? '✓ 已复制' : '复制排查信息')),
           h('ul', { className: 'sg-dreaming-incident-list' },
-            visibleIncidents.map((item) => {
+            safeIncidents.map((item) => {
               const isBudget = item.category === 'budget-paused' || /额度已用完|上限/.test(item.summary || '')
               return h('li', { key: item.id, className: 'sg-dreaming-incident-item', 'data-testid': 'dreaming-incident-row' },
                 h('div', { className: 'sg-dreaming-incident-meta' },
-                  h('span', { className: 'sg-dreaming-incident-tag' + (isBudget ? ' is-budget' : '') }, isBudget ? '额度用完' : (item.category || '异常中断')),
+                  h('span', { className: 'sg-dreaming-incident-tag' + (isBudget ? '' : ' is-error') }, isBudget ? '额度用完' : (item.category || '未完成')),
                   h('span', { className: 'sg-dreaming-incident-time' }, formatDreamingIncidentTime(item.at))),
                 h('p', { className: 'sg-dreaming-incident-summary' }, item.summary || '运行异常'))
             })))
@@ -5350,6 +5409,25 @@ window.__ModuleLoader__.load({
         h('div', { className: 'sg-dlg-acts' }, h('button', { type: 'button', className: 'sg-btn ghost', disabled: busy, onClick: () => setConfirmStop(false) }, '继续 Dreaming'), h('button', { type: 'button', className: 'sg-btn danger', disabled: busy, onClick: async () => { await control('terminate'); setConfirmStop(false) } }, '终止')))) : null
       const stoppedByBudget = !outstanding && ((run?.status === 'terminated' && run?.pauseReason === 'budget') || usage.budgetExceeded)
       const stoppedByError = !outstanding && run?.status === 'terminated' && run?.pauseReason === 'error'
+      const failureInfo = stoppedByError ? describeDreamingFailure(run?.reason, lastFailureCategory) : null
+      const errorDismissStorageKey = namespace ? 'sg.dreaming.dismiss:' + namespace : ''
+      const errorDismissToken = run?.id || ''
+      const alreadyDismissedError = Boolean(errorDismissToken && (dismissedErrorKey === errorDismissToken || (typeof window !== 'undefined' && errorDismissStorageKey && window.localStorage?.getItem(errorDismissStorageKey) === errorDismissToken)))
+      const showOverviewAttention = stoppedByError && needsAttention && !alreadyDismissedError
+      const budgetDismissStorageKey = namespace ? 'sg.dreaming.dismissBudget:' + namespace : ''
+      const budgetDismissToken = budgetAdvisory?.shouldSuggestIncrease ? (String(budgetAdvisory.currentBudget || 0) + ':' + String(budgetAdvisory.recentExhaustedDays || 0)) : ''
+      const alreadyDismissedBudget = Boolean(budgetDismissToken && (dismissedBudgetKey === budgetDismissToken || (typeof window !== 'undefined' && budgetDismissStorageKey && window.localStorage?.getItem(budgetDismissStorageKey) === budgetDismissToken)))
+      const showOverviewBudget = !outstanding && !showOverviewAttention && Boolean(budgetAdvisory?.shouldSuggestIncrease) && !alreadyDismissedBudget
+      const dismissAttention = () => {
+        if (!errorDismissToken) return
+        setDismissedErrorKey(errorDismissToken)
+        try { if (errorDismissStorageKey) window.localStorage?.setItem(errorDismissStorageKey, errorDismissToken) } catch {}
+      }
+      const dismissBudgetTip = () => {
+        if (!budgetDismissToken) return
+        setDismissedBudgetKey(budgetDismissToken)
+        try { if (budgetDismissStorageKey) window.localStorage?.setItem(budgetDismissStorageKey, budgetDismissToken) } catch {}
+      }
       if (!settings) {
         const quiet = (name, label, onClick, options = {}) => h('button', { type: 'button', className: 'sg-dreaming-quiet' + (options.iconOnly ? ' sg-dreaming-icon' : options.read ? ' sg-dreaming-read' : ''),
           disabled: Boolean(busy && !options.read) || options.disabled, onClick, 'aria-label': label, title: options.title || (options.iconOnly ? label : undefined) },
@@ -5384,19 +5462,18 @@ window.__ModuleLoader__.load({
             run?.replanRequired ? h('p', { className: 'sg-dreaming-failure' }, '请终止本轮 Dreaming 后重新开始。') : null,
             paused && sessionArchived ? h('p', { className: 'sg-dreaming-failure' }, effectiveReason) : null,
             !workspaceAvailable ? h('p', { className: 'sg-dreaming-failure' }, workspaceUnavailableReason || '工作区目录不存在，无法运行 Dreaming。请先重新打开对应目录。') : null,
-            stoppedByError ? h('div', { className: 'sg-ov-dreaming-alert', 'data-testid': 'overview-dreaming-alert', role: 'alert' },
-              h('strong', null, '上次 Dreaming 异常结束'),
-              h('span', null, run?.reason || '模型或工具执行异常，已完成改动已保留。'),
-              onOpenDreamingPage ? h('button', { type: 'button', className: 'sg-ov-dreaming-action', onClick: () => onOpenDreamingPage('overview') }, '查看详情与记录 →') : null) : null,
-            !stoppedByError && stoppedByBudget ? h('p', { className: 'sg-ov-dreaming-note', 'data-testid': 'overview-dreaming-rest', role: 'status' },
-              '今日额度已用完，进度已保存；明日零点自动继续。',
-              budgetAdvisory?.shouldSuggestIncrease && onOpenDreamingPage
-                ? h(React.Fragment, null, ' ', h('button', { type: 'button', className: 'sg-ov-dreaming-action', onClick: () => onOpenDreamingPage('overview') }, '建议调高上限 →'))
-                : null) : null,
-            !stoppedByError && !stoppedByBudget && budgetAdvisory?.shouldSuggestIncrease && onOpenDreamingPage
-              ? h('p', { className: 'sg-ov-dreaming-note', 'data-testid': 'overview-dreaming-advisory', role: 'status' },
-                '近 ' + (budgetAdvisory.windowDays || 7) + ' 天已有 ' + budgetAdvisory.recentExhaustedDays + ' 天用满额度，',
-                h('button', { type: 'button', className: 'sg-ov-dreaming-action', onClick: () => onOpenDreamingPage('overview') }, '建议调高上限 →')) : null,
+            showOverviewAttention ? h('div', { className: 'sg-ov-dreaming-pill', 'data-testid': 'overview-dreaming-alert', role: 'status' },
+              h('span', { className: 'sg-ov-dreaming-pill-copy' },
+                h('i', { className: 'sg-ov-dreaming-pill-dot', 'aria-hidden': 'true' }),
+                h('span', null, failureInfo?.short || '整理连续未完成')),
+              onOpenDreamingPage ? h('button', { type: 'button', className: 'sg-ov-dreaming-action', onClick: () => onOpenDreamingPage('overview') }, '去处理 →') : null,
+              h('button', { type: 'button', className: 'sg-ov-dreaming-dismiss', 'aria-label': '忽略本次提示', title: '忽略本次提示', onClick: dismissAttention }, '×')) : null,
+            showOverviewBudget ? h('div', { className: 'sg-ov-dreaming-pill', 'data-testid': 'overview-dreaming-budget-pill', role: 'status' },
+              h('span', { className: 'sg-ov-dreaming-pill-copy' },
+                h('i', { className: 'sg-ov-dreaming-pill-dot', 'aria-hidden': 'true' }),
+                h('span', null, '近期额度多次用满')),
+              onOpenDreamingPage ? h('button', { type: 'button', className: 'sg-ov-dreaming-action', onClick: () => onOpenDreamingPage('overview') }, '调高上限 →') : null,
+              h('button', { type: 'button', className: 'sg-ov-dreaming-dismiss', 'aria-label': '忽略本次建议', title: '忽略本次建议', onClick: dismissBudgetTip }, '×')) : null,
             toastMessage, feedback),
           letterDate ? h(DreamingLetterModal, { namespace, dates: letterDates, date: letterDate, onDate: setLetterDate, onClose: () => setLetterDate(''), onDirectoryChanged }) : null,
           changesModal,
@@ -5408,10 +5485,26 @@ window.__ModuleLoader__.load({
           : workspaceUnavailableReason
             ? h('p', { className: 'sg-dreaming-reason', role: 'status' }, workspaceUnavailableReason)
             : null,
-        stoppedByError ? h('div', { className: 'sg-dreaming-notice is-error', 'data-testid': 'stratagate-dreaming-last-error', role: 'alert' },
-          h('strong', null, '上次整理异常结束'),
-          h('p', null, run?.reason || '模型或工具执行异常，已完成改动已保留。'),
-          h('details', null, h('summary', null, '技术细节'), h('pre', null, 'run: ' + String(run?.id || '—') + '\nstatus: terminated (error)\nupdatedAt: ' + String(run?.updatedAt || '—')))) : null,
+        stoppedByError ? h('div', { className: 'sg-dreaming-notice is-error', 'data-testid': 'stratagate-dreaming-last-error', role: 'status' },
+          h('div', { className: 'sg-dreaming-notice-row' },
+            h('div', { className: 'sg-dreaming-notice-copy' },
+              h('strong', null, failureInfo?.title || '上次整理未完成'),
+              h('p', null, failureInfo?.guidance || '已完成改动已保留；可先点「立即重试」。'),
+              run?.reason ? h('span', { className: 'sg-dreaming-notice-cause' }, '原因：' + run.reason) : null),
+            h('div', { className: 'sg-dreaming-notice-acts' },
+              h('button', {
+                type: 'button',
+                className: 'sg-dreaming-notice-btn',
+                'data-testid': 'stratagate-dreaming-retry-btn',
+                disabled: Boolean(busy) || !available || !statusReady || !workspaceAvailable,
+                onClick: () => control('start'),
+              }, busy === 'start' ? '正在启动…' : '立即重试'),
+              h('button', {
+                type: 'button',
+                className: 'sg-dreaming-notice-btn ghost',
+                'data-testid': 'stratagate-dreaming-copy-diag',
+                onClick: copyDiagnostic,
+              }, copiedDiag ? '✓ 已复制' : '复制排查信息')))) : null,
         !stoppedByError && stoppedByBudget ? h('div', { className: 'sg-dreaming-notice', 'data-testid': 'stratagate-dreaming-last-budget', role: 'status' },
           h('strong', null, '今日额度已用完 · 明日零点继续'),
           h('p', null, run?.reason || '已保存当前进度与水位线，明日本地零点后自动开启新一轮继续整理，也可在下方调高每日上限。')) : null,
@@ -5649,7 +5742,7 @@ window.__ModuleLoader__.load({
       .sg-orb-core{width:60px;height:60px;border-radius:50%;background:radial-gradient(circle at 32% 28%,#283b59 0%,#152136 66%,#0c1423 100%);border:1px solid rgba(255,255,255,.14);box-shadow:inset 0 2px 6px rgba(130,174,255,.26),inset 0 -4px 8px rgba(0,0,0,.55);display:grid;place-items:center;transition:box-shadow .22s ease,transform .24s cubic-bezier(.22,1.25,.36,1)}
       .sg-pipe-wrap.is-running .sg-orb-core{background:radial-gradient(circle at 32% 28%,#3b5ea8 0%,#1f3970 65%,#112246 100%);box-shadow:inset 0 2px 8px rgba(176,208,255,.42),0 0 0 5px rgba(54,89,212,.16);animation:sg-orb-breathe 2.6s ease-in-out infinite}
       .sg-pipe-wrap.is-paused .sg-orb-core{background:radial-gradient(circle at 32% 28%,#4c3b22 0%,#2d2213 68%,#1a140b 100%);border-color:rgba(236,192,110,.32)}
-      .sg-pipe-wrap.is-error .sg-orb-core{background:radial-gradient(circle at 32% 28%,#5a2824 0%,#351715 68%,#1e0d0c 100%);border-color:rgba(244,132,120,.38)}
+      .sg-orb-attention-dot{position:absolute;top:5px;right:5px;width:9px;height:9px;border-radius:50%;background:var(--sg-sand);border:2px solid var(--sg-page);box-shadow:0 1px 3px rgba(0,0,0,.18);pointer-events:none;z-index:4}
       @keyframes sg-orb-breathe{0%,100%{box-shadow:inset 0 2px 8px rgba(176,208,255,.35),0 0 0 3px rgba(54,89,212,.14)}50%{box-shadow:inset 0 2px 10px rgba(196,220,255,.52),0 0 0 7px rgba(54,89,212,.22)}}
       .sg-orb-tooltip{position:absolute;bottom:calc(100% + 10px);left:50%;transform:translateX(-50%) translateY(6px);width:268px;padding:11px 13px;border-radius:12px;background:#1a211e;color:#f3f6f4;border:1px solid rgba(255,255,255,.12);box-shadow:0 14px 32px rgba(10,16,13,.28);opacity:0;visibility:hidden;pointer-events:none;z-index:45;transition:opacity .18s ease,transform .22s cubic-bezier(.22,1,.36,1),visibility .18s ease;text-align:left}
       .sg-orb-tooltip:after{content:"";position:absolute;left:50%;bottom:-6px;width:11px;height:11px;background:#1a211e;border-right:1px solid rgba(255,255,255,.12);border-bottom:1px solid rgba(255,255,255,.12);transform:translateX(-50%) rotate(45deg)}
@@ -5662,6 +5755,8 @@ window.__ModuleLoader__.load({
       .sg-orb-tip-val{font-weight:600;color:#ffffff;text-align:right}
       .sg-orb-tip-val.is-ready{color:#86efac}
       .sg-orb-tip-foot{margin-top:6px;padding-top:6px;border-top:1px solid rgba(255,255,255,.08);font-size:11px;line-height:1.45;color:#b8c4be}
+      .sg-orb-tip-link{display:inline-flex;align-items:center;gap:3px;margin-top:5px;padding:0;border:0;background:transparent;color:#f3d28a;font-size:11px;font-weight:600;cursor:pointer}
+      .sg-orb-tip-link:hover{text-decoration:underline;text-underline-offset:2px}
       .sg-orb-controls{display:flex;align-items:center;justify-content:center;gap:5px;flex-wrap:wrap}
       .sg-dial-capsule{display:inline-flex;align-items:center;gap:6px;padding:2.5px 3px 2.5px 10px;border-radius:999px;background:var(--sg-page);border:1px solid color-mix(in srgb,var(--sg-text) 14%,var(--sg-page));box-shadow:0 2px 6px color-mix(in srgb,var(--sg-text) 5%,transparent)}
       .sg-dial-readout{font-size:11px;font-weight:700;color:var(--sg-ink);white-space:nowrap}
@@ -5675,14 +5770,6 @@ window.__ModuleLoader__.load({
       .sg-orb-ctrl-btn.is-danger{color:var(--sg-danger)}
       .sg-orb-ctrl-btn.is-danger:hover:not(:disabled){border-color:var(--sg-danger);color:var(--sg-danger)}
       .sg-orb-live-bar{margin-top:10px;padding:10px 14px;border-radius:11px;border:1px solid color-mix(in srgb,var(--sg-book-moss) 28%,var(--sg-border));background:var(--sg-book-moss-soft);display:flex;flex-direction:column;gap:6px;font-size:12px;color:var(--sg-text);overflow-wrap:anywhere}
-      .sg-orb-live-bar.is-warn{border-color:color-mix(in srgb,var(--sg-sand) 38%,var(--sg-border));background:color-mix(in srgb,var(--sg-sand) 9%,var(--sg-page))}
-      .sg-orb-live-bar.is-error{border-color:color-mix(in srgb,var(--sg-danger) 34%,var(--sg-border));background:color-mix(in srgb,var(--sg-danger) 7%,var(--sg-page))}
-      .sg-orb-live-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
-      .sg-orb-live-head strong{font-size:12px;font-weight:650;color:var(--sg-ink)}
-      .sg-orb-live-bar.is-error .sg-orb-live-head strong{color:var(--sg-danger)}
-      .sg-orb-live-link{border:0;padding:0;background:transparent;color:var(--sg-book-moss-deep);font-size:11.5px;font-weight:600;cursor:pointer;white-space:nowrap}
-      .sg-orb-live-link:hover{text-decoration:underline;text-underline-offset:2px}
-      .sg-orb-live-bar.is-error .sg-orb-live-link{color:var(--sg-danger)}
       /* 4) Fine Curved Moss Optical Fiber Rising Into Open Book */
       .sg-pipe-chute{position:relative;height:100px;min-width:0}
       .sg-pipe-chute-svg{position:absolute;left:-10px;top:-28px;width:calc(100% + 14px);height:136px;overflow:visible;pointer-events:none;z-index:8}
@@ -6249,9 +6336,14 @@ window.__ModuleLoader__.load({
         : schedule.hasActiveSession ? '等待当前对话空闲'
         : idleRem > 0 ? formatCountdownMs(idleRem) : '已满足空闲'
       const lastStoppedError = !outstanding && run?.status === 'terminated' && run?.pauseReason === 'error'
-      const lastStoppedBudget = !outstanding && ((run?.status === 'terminated' && run?.pauseReason === 'budget') || Boolean(schedule?.budgetExceeded))
+      const needsAttention = !outstanding && Boolean(schedule?.needsAttention)
       const budgetAdvisory = schedule?.budgetAdvisory || null
-      const tooltipSummary = lastStoppedError ? (run?.reason || '上次 Dreaming 异常结束，请查看记录。')
+      const budgetNeedsAction = !outstanding && Boolean(budgetAdvisory?.shouldSuggestIncrease)
+      const showAttentionDot = needsAttention || budgetNeedsAction
+      const lastStoppedBudget = !outstanding && ((run?.status === 'terminated' && run?.pauseReason === 'budget') || Boolean(schedule?.budgetExceeded))
+      const failureInfo = lastStoppedError ? describeDreamingFailure(run?.reason, schedule?.lastFailureCategory) : null
+      const tooltipSummary = lastStoppedError ? ((failureInfo?.title || '上次整理未完成') + '：' + (failureInfo?.guidance || run?.reason || '请查看排查记录。'))
+        : budgetNeedsAction ? ('近 ' + (budgetAdvisory.windowDays || 7) + ' 天已有 ' + budgetAdvisory.recentExhaustedDays + ' 天用满每日额度，建议适当调高上限。')
         : lastStoppedBudget ? '今日额度已用完，已保存进度，明日零点自动继续。'
         : (schedule?.statusText || ('满 24h 冷却 + 无活跃会话且空闲满 30 分钟 + 攒满 ' + autoMinEvents + ' 条新事件后自动醒来'))
 
@@ -6259,7 +6351,6 @@ window.__ModuleLoader__.load({
       const chipText = running ? '整理中'
         : pausing ? '暂停中'
         : paused ? '已暂停'
-        : lastStoppedError ? '上次异常'
         : lastStoppedBudget ? '明日续'
         : !schedule ? '待机'
         : !schedule.autoEnabled || !schedule.workspaceAutoEnabled ? '自动关'
@@ -6272,7 +6363,7 @@ window.__ModuleLoader__.load({
 
       // Horology bezel progress ring (r = 37 => circumference = 232.5)
       const ringCircumference = 233
-      const ringRatio = running || lastStoppedError ? 1
+      const ringRatio = running ? 1
         : autoBlocked ? 0.12
         : !schedule ? 0.25
         : belowThreshold ? Math.max(0.18, Math.min(0.85, warehouseCount / autoMinEvents))
@@ -6282,14 +6373,13 @@ window.__ModuleLoader__.load({
         : (warehouseCount > 0 || schedule.hasChanges ? 0.96 : 1)
       const ringDash = Math.round(ringCircumference * ringRatio) + ' ' + ringCircumference
       const ringStroke = running ? 'var(--sg-water)'
-        : lastStoppedError ? 'var(--sg-danger)'
         : paused || lastStoppedBudget ? 'var(--sg-sand)'
         : belowThreshold ? 'color-mix(in srgb,var(--sg-sand) 75%,var(--sg-book-moss))'
         : (chipText === '已就绪' || chipText === '已整理') ? 'var(--sg-book-moss)'
         : 'color-mix(in srgb,var(--sg-book-moss) 68%,var(--sg-water))'
 
       return h('div', {
-        className: 'sg-pipe-wrap' + (running ? ' is-running' : lastStoppedError ? ' is-error' : paused ? ' is-paused' : ''),
+        className: 'sg-pipe-wrap' + (running ? ' is-running' : paused ? ' is-paused' : ''),
         'data-testid': 'stratagate-illustrated-pipeline',
       },
       h('div', { className: 'sg-pipe-stage' },
@@ -6398,7 +6488,13 @@ window.__ModuleLoader__.load({
           h('span', { className: 'sg-orb-tip-label' }, '仓库待整理'),
           h('span', { className: 'sg-orb-tip-val' + (schedule?.meetsAutoThreshold ? ' is-ready' : '') },
             warehouseCount > 0 ? (warehouseCount + ' / ' + autoMinEvents + ' 条新事件') : '暂无新事件')),
-        h('div', { className: 'sg-orb-tip-foot' }, outstanding && run?.activity ? run.activity : tooltipSummary)),
+        h('div', { className: 'sg-orb-tip-foot' },
+          h('div', null, outstanding && run?.activity ? run.activity : tooltipSummary),
+          (lastStoppedError || needsAttention) && onOpenDreamingPage
+            ? h('button', { type: 'button', className: 'sg-orb-tip-link', 'data-testid': 'orb-dreaming-detail-link', onClick: () => onOpenDreamingPage('long') }, '前往处理 →')
+            : budgetNeedsAction && onOpenDreamingPage
+              ? h('button', { type: 'button', className: 'sg-orb-tip-link', 'data-testid': 'orb-dreaming-budget-link', onClick: () => onOpenDreamingPage('long') }, '前往调高上限 →')
+              : null)),
         h('button', {
           type: 'button',
           className: 'sg-orb-ring-box',
@@ -6406,6 +6502,7 @@ window.__ModuleLoader__.load({
           'aria-expanded': tipPinned,
           onClick: () => setTipPinned((v) => !v),
         },
+        showAttentionDot ? h('span', { className: 'sg-orb-attention-dot', 'data-testid': 'orb-dreaming-attention-dot', 'aria-hidden': 'true' }) : null,
         h('svg', { className: 'sg-orb-ring-svg', viewBox: '0 0 84 84', 'aria-hidden': 'true', focusable: 'false' },
           h('circle', { cx: 42, cy: 42, r: 37, fill: 'none', stroke: 'color-mix(in srgb,var(--sg-text) 10%,var(--sg-page))', strokeWidth: 2.5 }),
           h('circle', { cx: 42, cy: 42, r: 37, fill: 'none', stroke: ringStroke, strokeWidth: 2.5, strokeLinecap: 'round', strokeDasharray: ringDash, transform: 'rotate(-90 42 42)' }),
@@ -6468,23 +6565,11 @@ window.__ModuleLoader__.load({
                 h('circle', { cx: 92, cy: 44, r: 4.2, fill: 'var(--sg-page)', stroke: 'var(--sg-book-moss)', strokeWidth: 1.6 }),
                 h('circle', { cx: 92, cy: 44, r: 1.7, fill: 'var(--sg-book-moss)' }))))),
       error ? h('p', { className: 'sg-md-action-note error', role: 'alert', style: { marginTop: '10px', marginBottom: 0 } }, error) : null,
-      lastStoppedError
-        ? h('div', { className: 'sg-orb-live-bar is-error', 'data-testid': 'orb-dreaming-error-bar', role: 'alert' },
-          h('div', { className: 'sg-orb-live-head' },
-            h('strong', null, '上次 Dreaming 异常结束'),
-            onOpenDreamingPage ? h('button', { type: 'button', className: 'sg-orb-live-link', onClick: () => onOpenDreamingPage('long') }, '查看详情与记录 →') : null),
-          h('div', null, run?.reason || '模型或工具执行异常，已完成改动已保留。'))
-        : !outstanding && budgetAdvisory?.shouldSuggestIncrease
-          ? h('div', { className: 'sg-orb-live-bar is-warn', 'data-testid': 'orb-dreaming-advisory-bar', role: 'status' },
-            h('div', { className: 'sg-orb-live-head' },
-              h('strong', null, '近期多次用满 Dreaming 每日额度'),
-              onOpenDreamingPage ? h('button', { type: 'button', className: 'sg-orb-live-link', onClick: () => onOpenDreamingPage('long') }, '前往调高上限 →') : null),
-            h('div', null, '最近 ' + (budgetAdvisory.windowDays || 7) + ' 天已有 ' + budgetAdvisory.recentExhaustedDays + ' 天用满每日额度，建议适当调高上限。'))
-          : outstanding && (run?.activity || (run?.scope === 'memory' && run?.phase))
-            ? h('div', { className: 'sg-orb-live-bar' },
-              run?.activity ? h('div', null, run.activity) : null,
-              run?.scope === 'memory' && run?.phase ? h(DreamingPhaseBar, { phase: run.phase }) : null)
-            : null,
+      outstanding && (run?.activity || (run?.scope === 'memory' && run?.phase))
+        ? h('div', { className: 'sg-orb-live-bar' },
+          run?.activity ? h('div', null, run.activity) : null,
+          run?.scope === 'memory' && run?.phase ? h(DreamingPhaseBar, { phase: run.phase }) : null)
+        : null,
       crateExpanded && total > 0
         ? h('div', { className: 'sg-crate-drawer', 'data-testid': 'warehouse-expanded-drawer' },
           h('div', { className: 'sg-crate-drawer-hdr' },

@@ -263,17 +263,46 @@ describe('Dreaming sprint observations', () => {
     } finally { recorder.close(); vi.useRealTimers() }
   })
 
-  it('stops at the exact budget and suggests an increase only after three hit days', () => {
+  it('stops at the exact budget and suggests an increase only after three hit days', async () => {
     const fake = {
       dreamingSettings: () => ({ dailyTokenBudget: 100_000, autoEnabled: true, disabledNamespaces: [] }),
-      diagnostics: { todayStageUsage: () => ({ effectiveTokens: 100_000 }), recentDreamingBudgetHitDays: vi.fn(() => ['a', 'b']) },
+      diagnostics: { todayStageUsage: () => ({ effectiveTokens: 100_000 }), recentDreamingBudgetHitDays: vi.fn(() => ['a', 'b']), recentStageIncidents: () => [] },
       knownSessions: new Map(), lastMainActivity: 0, agentMemoryRetrievalWeight: 1,
       dreamingDailyUsage: (amount: number, now: number) => StrataGateRuntime.prototype.dreamingDailyUsage.call(fake as never, amount, now),
     }
     expect(fake.dreamingDailyUsage(0, Date.now()).budgetExceeded).toBe(true)
     const schedule = () => StrataGateRuntime.prototype.getDreamingSchedule.call(fake as never, 'workspace', null, Date.now())
-    expect(schedule().budgetAdvisory).toMatchObject({ shouldSuggestIncrease: false, recentExhaustedDays: 2, suggestedBudget: null })
+    expect((await schedule()).budgetAdvisory).toMatchObject({ shouldSuggestIncrease: false, recentExhaustedDays: 2, suggestedBudget: null })
     fake.diagnostics.recentDreamingBudgetHitDays.mockReturnValue(['a', 'b', 'c'])
-    expect(schedule().budgetAdvisory).toMatchObject({ shouldSuggestIncrease: true, recentExhaustedDays: 3, suggestedBudget: 5_000_000 })
+    expect((await schedule()).budgetAdvisory).toMatchObject({ shouldSuggestIncrease: true, recentExhaustedDays: 3, suggestedBudget: 5_000_000 })
+  })
+
+  it('only flags repeated recent failures or a single authentication failure on the latest failed run', async () => {
+    const now = Date.parse('2026-12-29T12:00:00Z')
+    const incident = (minutesAgo: number, category = 'network') => ({
+      at: new Date(now - minutesAgo * 60_000).toISOString(), category, summary: category === 'authentication' ? 'authentication failed' : 'network 429',
+    })
+    const failedRun = { status: 'terminated', pauseReason: 'error', updatedAt: new Date(now - 60_000).toISOString() }
+    const internal: any = {
+      dreamingSettings: () => ({ dailyTokenBudget: 100_000, autoEnabled: true, disabledNamespaces: [] }),
+      dreamingDailyUsage: () => ({ budgetExceeded: false }),
+      diagnostics: { recentDreamingBudgetHitDays: () => [], recentStageIncidents: () => [] },
+      knownSessions: new Map(), lastMainActivity: 0, agentMemoryRetrievalWeight: 0, lastDreamingReportTime: async () => reportsForSchedule.reduce((max, report) => Math.max(max, report.finishedAt), 0),
+    }
+    let reportsForSchedule: any[] = []
+    const schedule = (incidents: ReturnType<typeof incident>[], run: any = failedRun, reports: any[] = []) => {
+      internal.diagnostics.recentStageIncidents = () => incidents
+      reportsForSchedule = reports
+      return StrataGateRuntime.prototype.getDreamingSchedule.call(internal, 'workspace', {
+        events: [], agentEvents: [], experiences: [], memoryTopicState: { dreaming: run, dreamingReports: reports },
+      } as any, now)
+    }
+    expect(await schedule([incident(10)])).toMatchObject({ recentFailureCount: 1, needsAttention: false })
+    expect(await schedule([incident(10, 'rate-limit'), incident(60, 'rate-limit')])).toMatchObject({ recentFailureCount: 2, lastFailureCategory: 'rate-limit', needsAttention: true })
+    expect(await schedule([incident(10), incident(60)], failedRun, [{ finishedAt: now - 30 * 60_000 }]))
+      .toMatchObject({ recentFailureCount: 1, needsAttention: false })
+    expect(await schedule([incident(10, 'authentication')])).toMatchObject({ recentFailureCount: 1, lastFailureCategory: 'authentication', needsAttention: true })
+    expect(await schedule([incident(10), incident(60)], { status: 'completed', updatedAt: new Date(now).toISOString() }))
+      .toMatchObject({ needsAttention: false })
   })
 })

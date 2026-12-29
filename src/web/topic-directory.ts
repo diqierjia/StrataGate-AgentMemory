@@ -202,7 +202,7 @@ export async function topicDirectory(runtime: StrataGateRuntime, url: URL): Prom
   if (!namespace) throw new AdminHttpError(400, 'namespace is required')
   const snapshot = await requiredSnapshot(runtime, namespace)
   const directoryMdSnapshot = await runtime.adminReadTopicDirectoryMd?.(namespace, snapshot)
-  const dreamingSchedule = runtime.getDreamingSchedule?.(namespace, snapshot) ?? null
+  const dreamingSchedule = await runtime.getDreamingSchedule?.(namespace, snapshot) ?? null
   return {
     namespace,
     ...topicDirectoryProjection(snapshot, runtime.adminAgentMemoryRetrievalWeight?.() ?? 1, {
@@ -409,7 +409,7 @@ export async function revertTopicDirectoryMd(runtime: StrataGateRuntime, url: UR
   const reverted = await runtime.adminRevertTopicDirectoryMd(namespace, snapshotId)
   const snapshot = await requiredSnapshot(runtime, namespace)
   const directoryMdSnapshot = await runtime.adminReadTopicDirectoryMd?.(namespace, snapshot)
-  const dreamingSchedule = runtime.getDreamingSchedule?.(namespace, snapshot) ?? null
+  const dreamingSchedule = await runtime.getDreamingSchedule?.(namespace, snapshot) ?? null
   return {
     namespace,
     reverted,
