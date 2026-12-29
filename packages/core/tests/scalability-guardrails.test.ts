@@ -57,7 +57,7 @@ describe('scalability guardrails', () => {
       try {
         const reopened = new SqliteStorage({ filename });
         const db = (reopened as unknown as { database: DatabaseSync }).database;
-        expect(db.prepare('SELECT * FROM event_vectors_orphan_dirty').all()).toEqual([]);
+        expect(db.prepare("SELECT name FROM sqlite_master WHERE name = 'event_vectors_orphan_dirty'").all()).toEqual([]);
         expect(db.prepare('SELECT event_id FROM event_vectors').all()).toHaveLength(1);
         expect(prepare.mock.calls.some(([sql]) => /DELETE FROM event_vectors WHERE namespace/i.test(sql))).toBe(false);
         reopened.close();

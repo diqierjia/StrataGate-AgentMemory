@@ -501,7 +501,7 @@ CREATE TABLE IF NOT EXISTS agent_event_sources (
 -- event_id deliberately carries NO FOREIGN KEY: a vector may belong to the
 -- passive events table OR the isolated agent_events table, and SQLite cannot
 -- retarget one constraint across both. Integrity is enforced by
--- cleanupOrphanEventVectors (dual-pool orphan sweep) on every open.
+-- application-level dual-pool existence checks and transactional cleanup.
 CREATE TABLE IF NOT EXISTS event_vectors (
   namespace TEXT NOT NULL,
   event_id TEXT NOT NULL,
@@ -514,7 +514,6 @@ CREATE TABLE IF NOT EXISTS event_vectors (
   PRIMARY KEY (namespace, event_id, model)
 ) STRICT;
 CREATE INDEX IF NOT EXISTS event_vectors_namespace_model_idx ON event_vectors(namespace, model);
-CREATE TABLE IF NOT EXISTS event_vectors_orphan_dirty (namespace TEXT PRIMARY KEY) STRICT;
 
 CREATE TABLE IF NOT EXISTS elements (
   namespace TEXT NOT NULL,
@@ -772,23 +771,6 @@ CREATE VIRTUAL TABLE IF NOT EXISTS raw_message_fts USING fts5(
 const THREAD_INDEXES = `
 CREATE INDEX IF NOT EXISTS messages_thread_idx ON messages(namespace, thread_id, position);
 CREATE INDEX IF NOT EXISTS blocks_thread_idx ON blocks(namespace, thread_id, sequence);
-`;
-
-const ORPHAN_VECTOR_TRIGGERS = `
-CREATE TRIGGER IF NOT EXISTS event_vectors_orphan_insert AFTER INSERT ON event_vectors
-WHEN NOT EXISTS (SELECT 1 FROM events WHERE namespace = new.namespace AND id = new.event_id)
- AND NOT EXISTS (SELECT 1 FROM agent_events WHERE namespace = new.namespace AND id = new.event_id)
-BEGIN INSERT OR IGNORE INTO event_vectors_orphan_dirty(namespace) VALUES (new.namespace); END;
-CREATE TRIGGER IF NOT EXISTS event_vectors_orphan_update AFTER UPDATE OF namespace, event_id ON event_vectors
-WHEN NOT EXISTS (SELECT 1 FROM events WHERE namespace = new.namespace AND id = new.event_id)
- AND NOT EXISTS (SELECT 1 FROM agent_events WHERE namespace = new.namespace AND id = new.event_id)
-BEGIN INSERT OR IGNORE INTO event_vectors_orphan_dirty(namespace) VALUES (new.namespace); END;
-CREATE TRIGGER IF NOT EXISTS events_orphan_delete AFTER DELETE ON events
-WHEN EXISTS (SELECT 1 FROM event_vectors WHERE namespace = old.namespace AND event_id = old.id)
-BEGIN INSERT OR IGNORE INTO event_vectors_orphan_dirty(namespace) VALUES (old.namespace); END;
-CREATE TRIGGER IF NOT EXISTS agent_events_orphan_delete AFTER DELETE ON agent_events
-WHEN EXISTS (SELECT 1 FROM event_vectors WHERE namespace = old.namespace AND event_id = old.id)
-BEGIN INSERT OR IGNORE INTO event_vectors_orphan_dirty(namespace) VALUES (old.namespace); END;
 `;
 
 function parseJson<T>(value: string, label: string): T {
@@ -2089,6 +2071,28 @@ export class SqliteStorage implements StorageAdapter {
     // overwritten or mistaken for an unchanged task.
     const changes = before && current ? snapshotWriteSet(before, snapshot, rawMessageIndexDelta) : undefined;
     const includes = (collection: RecordCollection, id: string): boolean => !changes || changes.changed.get(collection)!.has(id);
+    const removedVectorCandidates = changes
+      ? new Set([...changes.removed.get('events')!, ...changes.removed.get('agentEvents')!])
+      : new Set((this.database.prepare(`SELECT id FROM events WHERE namespace = ? UNION SELECT id FROM agent_events WHERE namespace = ?`)
+          .all(namespace, namespace) as Array<{ id: string }>).map(row => row.id));
+    const retainedEventIds = new Set([...snapshot.events, ...snapshot.agentEvents].map(event => event.id));
+    for (const id of retainedEventIds) removedVectorCandidates.delete(id);
+    // Only invalidate the whole namespace cache on a full save or when newly
+    // added event IDs could match a lingering external-SQL orphan row. Normal
+    // incremental metadata edits (e.g. mentionCount/lastRetrievedAt) keep the
+    // Float32Array cache hot, while removals evict individually below.
+    if (!changes) {
+      for (const key of this.eventVectorCache.keys()) if (key.startsWith(`${namespace}\u0000`)) this.eventVectorCache.delete(key);
+    } else if (before && (changes.changed.get('events')!.size || changes.changed.get('agentEvents')!.size)) {
+      const hasNamespaceCache = [...this.eventVectorCache.keys()].some(key => key.startsWith(`${namespace}\u0000`));
+      if (hasNamespaceCache) {
+        const beforeIds = new Set([...before.events, ...before.agentEvents].map(event => event.id));
+        const hasAdded = [...changes.changed.get('events')!, ...changes.changed.get('agentEvents')!].some(id => !beforeIds.has(id));
+        if (hasAdded) {
+          for (const key of this.eventVectorCache.keys()) if (key.startsWith(`${namespace}\u0000`)) this.eventVectorCache.delete(key);
+        }
+      }
+    }
     const updatedAt = nowUtc8();
     if (current) {
       this.database.prepare(`
@@ -2378,10 +2382,6 @@ export class SqliteStorage implements StorageAdapter {
     };
     clearEventAuxiliary('event_merge_sources');
     clearEventAuxiliary('event_source_blocks');
-    if (changes) for (const id of new Set([...changes.removed.get('events')!, ...changes.removed.get('agentEvents')!])) {
-      this.database.prepare('DELETE FROM event_vectors WHERE namespace = ? AND event_id = ?').run(namespace, id);
-      this.evictCachedEventVector(namespace, id);
-    }
     const insertMergedSources = this.database.prepare('INSERT INTO event_merge_sources (namespace, event_id, source_ids_json) VALUES (?, ?, ?)');
     const insertSourceBlocks = this.database.prepare('INSERT INTO event_source_blocks (namespace, event_id, block_ids_json) VALUES (?, ?, ?)');
     for (const event of [...snapshot.events, ...snapshot.agentEvents]) {
@@ -2684,6 +2684,15 @@ export class SqliteStorage implements StorageAdapter {
           this.database.prepare(`DELETE FROM ${table} WHERE namespace = ? AND ${column} NOT IN (SELECT value FROM json_each(?))`).run(namespace, JSON.stringify(ids));
         }
       }
+    }
+    if (!changes && !rawMessageIndexDelta?.deleteIds.length) {
+      this.database.prepare('DELETE FROM events WHERE namespace = ? AND id NOT IN (SELECT value FROM json_each(?))')
+        .run(namespace, JSON.stringify(snapshot.events.map(event => event.id)));
+    }
+    const deleteRemovedVector = this.database.prepare(`DELETE FROM event_vectors WHERE namespace = ? AND event_id = ? AND NOT ${this.eventExistsSql('event_vectors')}`);
+    for (const id of removedVectorCandidates) {
+      deleteRemovedVector.run(namespace, id);
+      this.evictCachedEventVector(namespace, id);
     }
     // message_id foreign keys are immediate. Surviving Event links have now
     // been updated and removed Event/Block links have been cleaned by cascades.
@@ -3285,23 +3294,21 @@ export class SqliteStorage implements StorageAdapter {
 
   private migrate(): void {
     const version = this.userVersion();
-    const hadOrphanTracking = Boolean(this.database.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'event_vectors_orphan_dirty'").get());
     if (version > STRATAGATE_STORAGE_SCHEMA_VERSION) {
       throw new Error(`SQLite schema ${version} is newer than supported schema ${STRATAGATE_STORAGE_SCHEMA_VERSION}`);
     }
     if (version === 0) {
       this.immediateTransaction(() => {
+        this.dropLegacyOrphanVectorTriggers();
         this.database.exec(SCHEMA);
-        if (!hadOrphanTracking) this.database.exec('INSERT OR IGNORE INTO event_vectors_orphan_dirty SELECT DISTINCT namespace FROM event_vectors');
         this.database.exec(THREAD_INDEXES);
-        this.database.exec(ORPHAN_VECTOR_TRIGGERS);
         this.enableRawSearchFts();
         this.database.exec(`PRAGMA user_version = ${STRATAGATE_STORAGE_SCHEMA_VERSION}`);
       });
     } else if (version >= 1 && version < STRATAGATE_STORAGE_SCHEMA_VERSION) {
       this.immediateTransaction(() => {
+        this.dropLegacyOrphanVectorTriggers();
         this.database.exec(SCHEMA);
-        if (!hadOrphanTracking) this.database.exec('INSERT OR IGNORE INTO event_vectors_orphan_dirty SELECT DISTINCT namespace FROM event_vectors');
         if (!this.hasColumn('event_metadata', 'quotes_origin')) {
           this.database.exec('ALTER TABLE event_metadata ADD COLUMN quotes_origin TEXT');
         }
@@ -3390,7 +3397,6 @@ export class SqliteStorage implements StorageAdapter {
         this.database.exec(THREAD_INDEXES);
         this.rebuildLegacyElementSourceForeignKeys();
         this.rebuildLegacyEventVectorForeignKeys();
-        this.database.exec(ORPHAN_VECTOR_TRIGGERS);
         this.enableRawSearchFts();
         this.database.prepare("INSERT INTO stratagate_graph_policy_migrations (id, completed_at) VALUES (1, ?) ON CONFLICT (id) DO NOTHING").run(nowUtc8());
         // Match normalizeSnapshot's ready-clock -> sealed-clock cutover. Keep
@@ -3423,8 +3429,8 @@ export class SqliteStorage implements StorageAdapter {
       });
     } else if (version === STRATAGATE_STORAGE_SCHEMA_VERSION) {
       this.immediateTransaction(() => {
+        this.dropLegacyOrphanVectorTriggers();
         this.database.exec(SCHEMA);
-        if (!hadOrphanTracking) this.database.exec('INSERT OR IGNORE INTO event_vectors_orphan_dirty SELECT DISTINCT namespace FROM event_vectors');
         if (!this.hasColumn('event_metadata', 'quotes_origin')) {
           this.database.exec('ALTER TABLE event_metadata ADD COLUMN quotes_origin TEXT');
         }
@@ -3446,7 +3452,6 @@ export class SqliteStorage implements StorageAdapter {
         this.database.exec(THREAD_INDEXES);
         this.rebuildLegacyElementSourceForeignKeys();
         this.rebuildLegacyEventVectorForeignKeys();
-        this.database.exec(ORPHAN_VECTOR_TRIGGERS);
         this.enableRawSearchFts();
       });
     }
@@ -3461,8 +3466,11 @@ CREATE INDEX IF NOT EXISTS agent_event_sources_namespace_event_position_idx ON a
 CREATE INDEX IF NOT EXISTS agent_event_sources_namespace_message_idx ON agent_event_sources(namespace, message_id);
 CREATE INDEX IF NOT EXISTS memory_topics_namespace_position_idx ON memory_topics(namespace, position);
 CREATE INDEX IF NOT EXISTS memory_topic_jobs_namespace_position_idx ON memory_topic_jobs(namespace, position);`);
-      this.database.exec(ORPHAN_VECTOR_TRIGGERS);
-      this.cleanupOrphanEventVectors();
+      if (this.database.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'event_vectors_orphan_dirty'").get()) {
+        const dirty = this.database.prepare('SELECT namespace FROM event_vectors_orphan_dirty').all() as Array<{ namespace: string }>;
+        for (const { namespace } of dirty) this.cleanupOrphanEventVectors(namespace);
+        this.database.exec('DROP TABLE event_vectors_orphan_dirty');
+      }
       for (const table of ['block_summary_jobs', 'extraction_jobs']) {
         if (!this.hasColumn(table, 'dismissed_at')) this.database.exec(`ALTER TABLE ${table} ADD COLUMN dismissed_at TEXT`);
       }
@@ -3632,8 +3640,6 @@ CREATE INDEX IF NOT EXISTS memory_topic_jobs_namespace_position_idx ON memory_to
       WHERE type = 'table' AND name = 'event_vectors'
     `).get() as { sql: string } | undefined;
     if (!row || typeof row.sql !== 'string' || !row.sql.includes('REFERENCES events')) return;
-    // SQLite validates trigger references during DROP/RENAME; reinstall after the rebuild.
-    this.database.exec('DROP TRIGGER IF EXISTS events_orphan_delete; DROP TRIGGER IF EXISTS agent_events_orphan_delete');
     // The rebuild runs inside migrate()'s immediate transaction; deferred
     // enforcement lets the create/copy/drop/rename sequence pass as long as
     // the final state is consistent, which it is because rows are unchanged.
@@ -3655,18 +3661,46 @@ CREATE INDEX IF NOT EXISTS memory_topic_jobs_namespace_position_idx ON memory_to
     `);
   }
 
-  /** Sweep only namespaces marked by vector inserts or Event deletions. */
-  private cleanupOrphanEventVectors(): void {
-    const dirty = this.database.prepare('SELECT namespace FROM event_vectors_orphan_dirty').all() as Array<{ namespace: string }>;
-    if (!dirty.length) return;
-    const sweep = this.database.prepare(`DELETE FROM event_vectors WHERE namespace = ?
-      AND NOT EXISTS (SELECT 1 FROM events WHERE namespace = ? AND id = event_vectors.event_id)
-      AND NOT EXISTS (SELECT 1 FROM agent_events WHERE namespace = ? AND id = event_vectors.event_id)`);
-    const clear = this.database.prepare('DELETE FROM event_vectors_orphan_dirty WHERE namespace = ?');
-    for (const { namespace } of dirty) {
-      sweep.run(namespace, namespace, namespace);
-      clear.run(namespace);
-      for (const key of this.eventVectorCache.keys()) if (key.startsWith(`${namespace}\u0000`)) this.eventVectorCache.delete(key);
+  private dropLegacyOrphanVectorTriggers(): void {
+    const legacy = this.database.prepare(
+      "SELECT name FROM sqlite_master WHERE type = 'trigger' AND name IN ('event_vectors_orphan_insert', 'event_vectors_orphan_update', 'events_orphan_delete', 'agent_events_orphan_delete')",
+    ).all() as Array<{ name: string }>;
+    if (!legacy.length) return;
+    this.database.exec(`DROP TRIGGER IF EXISTS event_vectors_orphan_insert;
+DROP TRIGGER IF EXISTS event_vectors_orphan_update;
+DROP TRIGGER IF EXISTS events_orphan_delete;
+DROP TRIGGER IF EXISTS agent_events_orphan_delete;`);
+  }
+
+  /** Shared dual-pool predicate; the alias identifies an event_vectors row. */
+  private eventExistsSql(alias: string): string {
+    return `(EXISTS (SELECT 1 FROM events e WHERE e.namespace = ${alias}.namespace AND e.id = ${alias}.event_id)
+      OR EXISTS (SELECT 1 FROM agent_events a WHERE a.namespace = ${alias}.namespace AND a.id = ${alias}.event_id))`;
+  }
+
+  private cleanupOrphanEventVectors(namespace: string): void {
+    const orphan = this.database.prepare(`SELECT 1 FROM event_vectors WHERE namespace = ? AND NOT ${this.eventExistsSql('event_vectors')} LIMIT 1`).get(namespace);
+    if (!orphan) return;
+    const result = this.database.prepare(`DELETE FROM event_vectors WHERE namespace = ? AND NOT ${this.eventExistsSql('event_vectors')}`).run(namespace);
+    if (!result.changes) return;
+    for (const key of this.eventVectorCache.keys()) if (key.startsWith(`${namespace}\u0000`)) this.eventVectorCache.delete(key);
+  }
+
+  private deleteOrphanEventVectors(namespace: string, eventIds: readonly string[]): void {
+    if (this.readonly || eventIds.length === 0) return;
+    try {
+      const del = this.database.prepare(
+        `DELETE FROM event_vectors WHERE namespace = ? AND event_id = ? AND NOT ${this.eventExistsSql('event_vectors')}`,
+      );
+      let deleted = 0;
+      for (const eventId of eventIds) {
+        deleted += Number(del.run(namespace, eventId).changes);
+      }
+      if (deleted > 0) {
+        for (const eventId of eventIds) this.evictCachedEventVector(namespace, eventId);
+      }
+    } catch {
+      // Never fail a read pass if another writer holds the lock during lazy orphan cleanup.
     }
   }
 
@@ -3881,17 +3915,23 @@ CREATE INDEX IF NOT EXISTS memory_topic_jobs_namespace_position_idx ON memory_to
     const { blob, float32, norm } = encodeFloat32Vector(vector);
     const effectiveDimension = dimension > 0 ? dimension : float32.length;
     const hash = contentHash ?? null;
-    if (this.hasEventVectorBlob) {
-      this.database.prepare(`
-        INSERT OR REPLACE INTO event_vectors (namespace, event_id, model, dimension, vector_json, vector_blob, content_hash, created_at)
-        VALUES (?, ?, ?, ?, '', ?, ?, ?)
-      `).run(namespace, eventId, model, effectiveDimension, blob, hash, new Date().toISOString());
-    } else {
-      this.database.prepare(`
-        INSERT OR REPLACE INTO event_vectors (namespace, event_id, model, dimension, vector_json, content_hash, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
-      `).run(namespace, eventId, model, effectiveDimension, JSON.stringify(Array.from(float32)), hash, new Date().toISOString());
-    }
+    const written = this.immediateTransaction(() => {
+      const exists = this.database.prepare(`SELECT 1 FROM (SELECT ? AS namespace, ? AS event_id) candidate WHERE ${this.eventExistsSql('candidate')}`).get(namespace, eventId);
+      if (!exists) return false;
+      if (this.hasEventVectorBlob) {
+        this.database.prepare(`
+          INSERT OR REPLACE INTO event_vectors (namespace, event_id, model, dimension, vector_json, vector_blob, content_hash, created_at)
+          VALUES (?, ?, ?, ?, '', ?, ?, ?)
+        `).run(namespace, eventId, model, effectiveDimension, blob, hash, new Date().toISOString());
+      } else {
+        this.database.prepare(`
+          INSERT OR REPLACE INTO event_vectors (namespace, event_id, model, dimension, vector_json, content_hash, created_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?)
+        `).run(namespace, eventId, model, effectiveDimension, JSON.stringify(Array.from(float32)), hash, new Date().toISOString());
+      }
+      return true;
+    });
+    if (!written) { this.evictCachedEventVector(namespace, eventId); return; }
     const cached = this.eventVectorCache.get(this.eventVectorCacheKey(namespace, model));
     if (cached) cached.set(eventId, { vector: float32, norm, contentHash: hash });
   }
@@ -3925,9 +3965,13 @@ CREATE INDEX IF NOT EXISTS memory_topic_jobs_namespace_position_idx ON memory_to
     const jsonColumn = this.hasEventVectorBlob ? "CASE WHEN vector_blob IS NULL THEN vector_json ELSE '' END AS vector_json" : 'vector_json';
     const hashColumn = this.hasEventVectorContentHash ? 'content_hash' : 'NULL AS content_hash';
     const row = this.database.prepare(
-      `SELECT dimension, ${blobColumn}, ${jsonColumn}, ${hashColumn} FROM event_vectors WHERE namespace = ? AND event_id = ? AND model = ?`
-    ).get(namespace, eventId, model) as { dimension: number; vector_blob: Uint8Array | null; vector_json: string; content_hash: string | null } | undefined;
+      `SELECT dimension, ${blobColumn}, ${jsonColumn}, ${hashColumn}, ${this.eventExistsSql('event_vectors')} AS event_exists FROM event_vectors WHERE namespace = ? AND event_id = ? AND model = ?`
+    ).get(namespace, eventId, model) as { dimension: number; vector_blob: Uint8Array | null; vector_json: string; content_hash: string | null; event_exists: number } | undefined;
     if (!row) return null;
+    if (!row.event_exists) {
+      this.deleteOrphanEventVectors(namespace, [eventId]);
+      return null;
+    }
     if (row.vector_blob) {
       const float32 = decodeFloat32Vector(row.vector_blob, row.dimension);
       return float32 ? { dimension: row.dimension, vector: Array.from(float32), contentHash: row.content_hash ?? null } : null;
@@ -3965,11 +4009,16 @@ CREATE INDEX IF NOT EXISTS memory_topic_jobs_namespace_position_idx ON memory_to
     const jsonColumn = this.hasEventVectorBlob ? "CASE WHEN vector_blob IS NULL THEN vector_json ELSE '' END AS vector_json" : 'vector_json';
     const hashColumn = this.hasEventVectorContentHash ? 'content_hash' : 'NULL AS content_hash';
     const rows = this.database.prepare(
-      `SELECT event_id, dimension, ${blobColumn}, ${jsonColumn}, ${hashColumn} FROM event_vectors WHERE namespace = ? AND model = ?`
-    ).all(namespace, model) as Array<{ event_id: string; dimension: number; vector_blob: Uint8Array | null; vector_json: string; content_hash: string | null }>;
+      `SELECT event_id, dimension, ${blobColumn}, ${jsonColumn}, ${hashColumn}, ${this.eventExistsSql('event_vectors')} AS event_exists FROM event_vectors WHERE namespace = ? AND model = ?`
+    ).all(namespace, model) as Array<{ event_id: string; dimension: number; vector_blob: Uint8Array | null; vector_json: string; content_hash: string | null; event_exists: number }>;
     const entries = new Map<string, EventVectorEntry>();
+    const orphanIds: string[] = [];
     const toMigrate: Array<{ eventId: string; blob: Uint8Array; dimension: number }> = [];
     for (const row of rows) {
+      if (!row.event_exists) {
+        orphanIds.push(row.event_id);
+        continue;
+      }
       if (row.vector_blob) {
         const float32 = decodeFloat32Vector(row.vector_blob, row.dimension);
         if (float32) {
@@ -3990,11 +4039,12 @@ CREATE INDEX IF NOT EXISTS memory_topic_jobs_namespace_position_idx ON memory_to
         // A malformed vector simply behaves like a missing one.
       }
     }
+    if (orphanIds.length > 0) this.deleteOrphanEventVectors(namespace, orphanIds);
     if (toMigrate.length > 0) {
       try {
         this.immediateTransaction(() => {
           const update = this.database.prepare(
-            "UPDATE event_vectors SET vector_blob = ?, vector_json = '', dimension = ? WHERE namespace = ? AND event_id = ? AND model = ? AND vector_blob IS NULL"
+            `UPDATE event_vectors SET vector_blob = ?, vector_json = '', dimension = ? WHERE namespace = ? AND event_id = ? AND model = ? AND vector_blob IS NULL AND ${this.eventExistsSql('event_vectors')}`
           );
           for (const item of toMigrate) {
             update.run(item.blob, item.dimension, namespace, item.eventId, model);
@@ -4039,9 +4089,17 @@ CREATE INDEX IF NOT EXISTS memory_topic_jobs_namespace_position_idx ON memory_to
   listEventVectorIds(namespace: string, model: string): Set<string> {
     this.assertOpen();
     if (!this.hasEventVectorTable) return new Set();
+    this.syncEventVectorCache();
     const rows = this.database.prepare(
-      'SELECT event_id FROM event_vectors WHERE namespace = ? AND model = ?'
-    ).all(namespace, model) as Array<{ event_id: string }>;
-    return new Set(rows.map(({ event_id }) => event_id));
+      `SELECT event_id, ${this.eventExistsSql('event_vectors')} AS event_exists FROM event_vectors WHERE namespace = ? AND model = ?`
+    ).all(namespace, model) as Array<{ event_id: string; event_exists: number }>;
+    const ids = new Set<string>();
+    const orphanIds: string[] = [];
+    for (const row of rows) {
+      if (row.event_exists) ids.add(row.event_id);
+      else orphanIds.push(row.event_id);
+    }
+    if (orphanIds.length > 0) this.deleteOrphanEventVectors(namespace, orphanIds);
+    return ids;
   }
 }

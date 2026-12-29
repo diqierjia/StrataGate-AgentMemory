@@ -1,3 +1,4 @@
+import { DatabaseSync } from 'node:sqlite'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -68,7 +69,7 @@ async function fixture(extra: Record<string, unknown> = {}) {
     }],
   } as unknown as Session
   const memory = await (runtime as unknown as { space: (value: Session) => Promise<StrataGate> }).space(active)
-  return { runtime, active, memory }
+  return { runtime, active, memory, root }
 }
 
 /** Fire-and-forget vectorization needs the microtask queue to drain. */
@@ -123,6 +124,33 @@ describe('vector write path', () => {
     } finally {
       await runtime.close()
     }
+  })
+
+  it('does not recreate an orphan when a pending backfill finishes after external deletion', async () => {
+    const { runtime, memory, root } = await fixture()
+    let release!: () => void
+    let started!: () => void
+    const waiting = new Promise<void>(resolve => { release = resolve })
+    const requested = new Promise<void>(resolve => { started = resolve })
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      started()
+      await waiting
+      return { ok: true, json: async () => ({ data: [{ embedding: [1, 0, 0] }] }) } as unknown as Response
+    }))
+    try {
+      const event = await memory.recordAgentEvent({ content: 'pending vector preference' })
+      runtime.adminSetVectorSettings(embeddingConfig)
+      const backfill = (runtime as unknown as { backfillEventVectors: (space: StrataGate, ids: string[]) => Promise<void> })
+        .backfillEventVectors(memory, [event.eventId!])
+      await requested
+      const db = new DatabaseSync(join(root, 'memory.db'))
+      try {
+        db.prepare('DELETE FROM agent_events WHERE id = ?').run(event.eventId!)
+        release()
+        await backfill
+        expect(db.prepare('SELECT event_id FROM event_vectors WHERE event_id = ?').all(event.eventId!)).toEqual([])
+      } finally { db.close() }
+    } finally { release(); await runtime.close() }
   })
 
   it('does not re-arm the backfill cooldown after a failed embedding call', async () => {

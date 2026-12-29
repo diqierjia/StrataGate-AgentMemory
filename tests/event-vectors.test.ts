@@ -191,6 +191,37 @@ describe('Event vector storage', () => {
     }
   })
 
+  it('preserves vectors on agent rewrites and forgetting, and removes both pools on snapshot saves', async () => {
+    const { filename } = await fixture()
+    const storage = new SqliteStorage({ filename })
+    const memory = await StrataGate.openWithStorage({ storage, namespace: 'ns', blockTurnSize: 1, idFactory: ids() })
+    try {
+      await memory.appendTurn({ user: 'source', assistant: 'answer' }, { deferDerivation: true })
+      const block = memory.listBlocks()[0]!
+      const passive = await memory.addEvent({ title: 'fact', summary: 'detail', sourceBlockId: block.id, sourceMessageIds: [block.l5Raw[0]!.id] })
+      const agent = (await memory.recordAgentEvent({ content: 'agent preference' })).eventId!
+      for (const id of [passive.id, agent]) for (const model of ['m1', 'm2']) storage.setEventVector('ns', id, model, 2, [1, 0])
+      await memory.forgetEvent(agent)
+      expect(storage.listEventVectorIds('ns', 'm1').has(agent)).toBe(true)
+      let loaded = (await storage.load('ns'))!
+      const before = structuredClone(loaded.snapshot)
+      loaded.snapshot.agentEvents[0]!.summary = 'updated agent preference'
+      await storage.saveChanges('ns', before, loaded.snapshot, loaded.revision)
+      expect(storage.listEventVectors('ns', 'm1').has(agent)).toBe(true)
+      loaded = (await storage.load('ns'))!
+      loaded.snapshot.agentEvents = []
+      await storage.save('ns', loaded.snapshot, loaded.revision)
+      expect(storage.listEventVectors('ns', 'm1').has(agent)).toBe(false)
+      expect(storage.listEventVectorIds('ns', 'm2').has(agent)).toBe(false)
+      loaded = (await storage.load('ns'))!
+      const previous = structuredClone(loaded.snapshot)
+      loaded.snapshot.events = []
+      await storage.saveChanges('ns', previous, loaded.snapshot, loaded.revision)
+      expect(storage.listEventVectorIds('ns', 'm1').has(passive.id)).toBe(false)
+      expect(storage.listEventVectorIds('ns', 'm2').has(passive.id)).toBe(false)
+    } finally { await memory.close() }
+  })
+
   it('keeps vectors of a previously used model invisible to the current one', async () => {
     const { filename } = await fixture()
     const memory = await StrataGate.open({ database: filename, namespace: 'ns', blockTurnSize: 1,
