@@ -4986,21 +4986,23 @@ export class StrataGateRuntime {
           )
           return
         }
-        try {
-          const budget = this.dreamingDailyUsage()
-          if (this.profileStore().profileMaintenanceDue() && (!budget.budget || budget.effectiveTokens < budget.budget)) {
-            await this.runProfileMaintenance(Date.now(), { signal: controller.signal, assertActive: () => {
-              const reason = this.dreamingAutoStopReason(ready, namespace)
-              if (reason) throw new Error(reason)
-            } })
+        if (this.profileStore().profileMaintenanceDue()) {
+          try {
+            const budget = this.dreamingDailyUsage()
+            if (!budget.budget || budget.effectiveTokens < budget.budget) {
+              await this.runProfileMaintenance(Date.now(), { signal: controller.signal, assertActive: () => {
+                const reason = this.dreamingAutoStopReason(ready, namespace)
+                if (reason) throw new Error(reason)
+              } })
+            }
+          } catch (error) {
+            if (!controller.signal.aborted && !this.closed && !this.dreamingAutoStopReason(ready, namespace)) this.onIngestError(error)
           }
-        } catch (error) {
-          if (!controller.signal.aborted && !this.closed && !this.dreamingAutoStopReason(ready, namespace)) this.onIngestError(error)
-        }
-        const profileStop = this.dreamingAutoStopReason(ready, namespace)
-        if (controller.signal.aborted || this.closed || profileStop) {
-          await suspendIfActive(this.closed ? '宿主已关闭，进度已保存' : (profileStop ?? abortReasonText() ?? '任务已暂停，进度已保存'), this.closed && initial.scope === 'memory')
-          return
+          const profileStop = this.dreamingAutoStopReason(ready, namespace)
+          if (controller.signal.aborted || this.closed || profileStop) {
+            await suspendIfActive(this.closed ? '宿主已关闭，进度已保存' : (profileStop ?? abortReasonText() ?? '任务已暂停，进度已保存'), this.closed && initial.scope === 'memory')
+            return
+          }
         }
         if (this.dreamingHost) {
           await this.dreamingHost.run(namespace, ready, controller.signal)
