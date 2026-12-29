@@ -503,9 +503,9 @@ export class MemoryTopicDirectory {
       if (!event) continue;
       const key = `event:${event.id}`;
       const fp = memoryTopicEventFingerprint(event);
-      if (watermark[key] !== fp || discovery[key] !== fp) {
+      if (watermark[key] !== fp || discovery[key] !== undefined) {
         watermark[key] = fp;
-        discovery[key] = fp;
+        delete discovery[key];
         advanced++;
       }
     }

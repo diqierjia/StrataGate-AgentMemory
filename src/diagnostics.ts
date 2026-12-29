@@ -64,9 +64,10 @@ export function containsCredentials(value: string): boolean {
 /** Redact before persistence as well as before rendering. Reports default to categories. */
 export function diagnosticText(value: unknown, limit = 1500): string {
   return redactCredentials(String(value instanceof Error ? value.message : value ?? '').slice(0, 8000)
-    .split(/\nRaw response(?: preview| \(full\))/i)[0]!)
+    .split(/\nRaw response(?: preview| \(full\))?/i)[0]!)
     .replace(/https?:\/\/[^\s<>"']+/gi, '[url]')
     .replace(/[A-Z]:[\\/][^\s"'<>]+/gi, '[path]')
+    .replace(/(?<![\w:])\/(?:[^/\s"'<>]+\/)+[^\s"'<>]+/g, '[path]')
     .replace(/[\w.+-]+@[\w.-]+\.[a-z]{2,}/gi, '[email]')
     .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, '')
     .slice(0, limit).replace(/[\uD800-\uDBFF]$/, '')
@@ -281,6 +282,36 @@ export class DiagnosticsRecorder {
       totalRecords, nextOffset: offset + scannedRecords < totalRecords ? offset + scannedRecords : null,
       records: records.map(({ namespace: _namespace, detail, ...record }) => ({ ...record, ...(options.details && detail ? { detail } : {}) })),
     }
+  }
+
+  recentDreamingBudgetHitDays(windowDays = 7, now = Date.now(), budget = 0): string[] {
+    const days: string[] = []
+    for (let offset = 0; offset < windowDays; offset++) {
+      const date = new Date(now)
+      date.setDate(date.getDate() - offset)
+      const day = formatLocalDay(date.getTime())
+      let stops = this.pending.filter(item => item.stage === 'dreamingStep' && formatLocalDay(Date.parse(item.at)) === day)
+        .reduce((sum, item) => sum + (item.counters.dreamingBudgetStops ?? 0), 0)
+      try {
+        const rows = this.open().prepare('SELECT counters_json FROM stratagate_dsh_diagnostic_daily WHERE day=? AND stage=?').all(day, 'dreamingStep') as Array<{ counters_json: string }>
+        for (const row of rows) { try { stops += Number((JSON.parse(row.counters_json) as Counters).dreamingBudgetStops ?? 0) } catch { /* Ignore corrupt rows. */ } }
+      } catch { /* Best effort. */ }
+      if (stops > 0 || (budget > 0 && this.todayStageUsage('dreamingStep', { now: date.getTime() }).effectiveTokens >= budget)) days.push(day)
+    }
+    return days
+  }
+
+  recentStageIncidents(namespace: string, stage: DiagnosticStage, limit = 10) {
+    const since = new Date(Date.now() - 7 * DAY).toISOString()
+    const records = [...this.pending]
+    try {
+      const rows = this.open().prepare('SELECT record_json FROM stratagate_dsh_diagnostic_records WHERE namespace=? AND at>=? ORDER BY at DESC LIMIT 2000').all(namespace, since) as Array<{ record_json: string }>
+      for (const row of rows) { try { records.push(JSON.parse(row.record_json) as Observation) } catch { /* Ignore corrupt rows. */ } }
+    } catch { /* Best effort. */ }
+    return records.filter(item => item.namespace === namespace && item.stage === stage && item.at >= since && (item.category || item.detail))
+      .sort((a, b) => b.at.localeCompare(a.at) || b.id.localeCompare(a.id))
+      .filter((item, index, all) => all.findIndex(candidate => candidate.id === item.id) === index)
+      .slice(0, Math.max(0, limit)).map(item => ({ id: item.id, at: item.at, category: diagnosticText(item.category ?? '', 80), summary: diagnosticText(item.detail ?? ''), taskId: item.taskId }))
   }
 
   todayStageUsage(stage: DiagnosticStage, options: { namespace?: string; now?: number } = {}): StageDailyUsage {

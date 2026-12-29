@@ -159,7 +159,7 @@ export async function apply(ctx: Context, config: StrataGateConfig): Promise<() 
     if (typeof controller?.resolveAgent !== 'function') return undefined
     const resolvedAgent = await controller.resolveAgent(sessionId)
     return resolvedAgent?.agent?.session ?? sessions?.get(sessionId as never)
-  })
+  }, ctx.logger)
   type WorkspaceRegistry = import('./dsh-project-partitions.js').WorkspaceRegistry04
   let connectedRegistry: WorkspaceRegistry | undefined
   const connectRegistry = async (registry: WorkspaceRegistry | undefined) => {

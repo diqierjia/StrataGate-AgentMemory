@@ -484,6 +484,17 @@ function* nativeCall(name: string, args: unknown, id = 'call', index = 0) {
 }
 
 describe('Dreaming V2 across real DSH sessions and tools', () => {
+  it('fences automatic termination and drops discovery state when the budget is exhausted', async () => {
+    const f = await fixture(1)
+    const run = await f.memory.startMemoryDreaming('owner', 'manual', {}, true, { directoryNeedsInitOrReview: true })
+    if (!run) throw new Error('expected Dreaming run')
+    expect(Object.keys(run.discoveryVersions ?? {}).length).toBeGreaterThan(0)
+    await expect(f.memory.dreaming({ kind: 'terminate', id: run.id, owner: 'stale', epoch: run.epoch, pauseReason: 'budget' })).rejects.toThrow('claim changed')
+    const stopped = await f.memory.dreaming({ kind: 'terminate', ...claim(run), pauseReason: 'budget', reason: '额度已用完' })
+    expect(stopped).toMatchObject({ status: 'terminated', pauseReason: 'budget', reason: '额度已用完' })
+    expect(stopped.discoveryVersions).toBeUndefined()
+    expect(stopped.readVersions).toBeUndefined()
+  })
   it('records only new or updated blocks and open messages after the previous discovery', async () => {
     const f = await fixture(0)
     const first = f.block
@@ -493,7 +504,7 @@ describe('Dreaming V2 across real DSH sessions and tools', () => {
     const nextMessage = { ...oldMessage, id: 'new-tail', createdAt: '2026-11-22T00:00:00.000Z' }
     const result = discoverDreaming([updated], [oldMessage, nextMessage], [], baseline.versions)
     expect(result.units[0]).toMatchObject({ blockIds: [first.id], messageIds: ['new-tail'], recentActivity: true })
-    expect(discoverDreaming([updated], [oldMessage, nextMessage], [], result.versions).units).toEqual([])
+    expect(discoverDreaming([updated], [oldMessage, nextMessage], [], { ...baseline.versions, ...result.versions }).units).toEqual([])
   })
   it('bounds open-message previews and exposes every changed open message through paged search', async () => {
     const f = await fixture(0)
@@ -2273,7 +2284,7 @@ describe('Dreaming Agent orchestration and admin API', () => {
     [undefined, '今日已达上限', true],
     ['user', '用户暂停', false], ['idle', '空闲不足', false],
     ['replan', '需要重新规划', false], ['archived', '会话已归档', false], ['blocked', '宿主阻断', false],
-  ] as const)('automatically resumes only recoverable pause %s', async (pauseReason, reason, resumes) => {
+  ] as const)('cleans up legacy budget pauses without resuming them %s', async (pauseReason, reason, resumes) => {
     const runtime = runtimeFor(':memory:', async () => ({}))
     const internal = runtime as any
     internal.config.dailyNotesEnabled = false
@@ -2288,10 +2299,10 @@ describe('Dreaming Agent orchestration and admin API', () => {
     internal.lastMainActivity = now - DREAMING_IDLE_TIME
     await internal.checkAutomaticDreaming(now)
     expect(dreaming).toHaveBeenCalledTimes(resumes ? 1 : 0)
-    expect(start).toHaveBeenCalledTimes(resumes ? 1 : 0)
+    expect(start).not.toHaveBeenCalled()
   })
 
-  it('resumes a budget-paused automatic run after the daily limit is increased', async () => {
+  it('starts a new run after cleaning up a budget-paused run when the limit is increased', async () => {
     const f = await fixture(5)
     let run = await f.memory.startMemoryDreaming('old', 'automatic', {}, true, { directoryNeedsInitOrReview: true })
     if (!run) throw new Error('expected Dreaming run')
@@ -2316,7 +2327,9 @@ describe('Dreaming Agent orchestration and admin API', () => {
     await runtime.adminUpdateDreamingSettings(f.namespace, { dailyTokenBudget: 10_000_000 })
     await internal.checkAutomaticDreaming(now + 60_001)
     await vi.waitFor(() => expect(entered).toHaveBeenCalled())
-    expect((await runtime.adminDreamingStatus(f.namespace) as any).run).toMatchObject({ id: run.id, status: 'running' })
+    const restarted = (await runtime.adminDreamingStatus(f.namespace) as any).run
+    expect(restarted).toMatchObject({ status: 'running' })
+    expect(restarted.id).not.toBe(run.id)
   })
 
   it('skips an unavailable or archived workspace and schedules the next candidate', async () => {
@@ -3114,7 +3127,7 @@ describe('Dreaming Agent orchestration and admin API', () => {
       await vi.waitFor(async () => {
         const after = await runtime2.adminDreamingStatus(f.namespace) as { run?: { status?: string; reason?: string } }
         expect(after.run?.status).toBe('paused')
-        expect(after.run?.reason).toContain('今日已达上限')
+        expect(after.run?.reason).toContain('今日 Dreaming 额度已用完')
       }, { timeout: 3000 })
       expect(step).not.toHaveBeenCalled()
     } finally {
@@ -3435,7 +3448,7 @@ describe('Dreaming Agent orchestration and admin API', () => {
     await vi.waitFor(async () => {
       const status = await runtime.adminDreamingStatus('workspace-global-a') as { run?: { status?: string; reason?: string } }
       expect(status.run?.status).toBe('paused')
-      expect(status.run?.reason).toContain('今日已达上限')
+      expect(status.run?.reason).toContain('今日 Dreaming 额度已用完')
     }, { timeout: 3000 })
     expect(step).toHaveBeenCalledTimes(1)
   })
