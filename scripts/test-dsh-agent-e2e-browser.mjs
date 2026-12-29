@@ -460,7 +460,7 @@ try {
   await citationBar.waitFor({ state: 'visible', timeout: 45_000 })
   assert.match(await citationBar.innerText(), /参考记忆 · 1/)
   assert.equal(await citationBar.locator('.sg-ref-item').count(), 1)
-  assert.equal((await citationBar.locator('.sg-ref-num').innerText()).trim(), '1')
+  assert.equal((await citationBar.locator('.sg-ref-num').innerText()).trim(), '[1]')
   assert.equal(await citationBar.locator('.sg-ref-title').evaluate((el) => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight), true, 'Reference title must remain readable')
   const toggle = citationBar.locator('.sg-ref-more-toggle')
   assert.match(await toggle.innerText(), /查看检索过程/)
@@ -492,7 +492,7 @@ try {
   await page.reload({ waitUntil: 'domcontentloaded' })
   await citationBar.waitFor({ state: 'visible', timeout: 45_000 })
   assert.match(await citationBar.innerText(), /参考记忆 · 1/)
-  assert.equal((await citationBar.locator('.sg-ref-num').innerText()).trim(), '1')
+  assert.equal((await citationBar.locator('.sg-ref-num').innerText()).trim(), '[1]')
   await inlineCitation.waitFor({ state: 'visible', timeout: 45_000 })
   assert.equal((await inlineCitation.innerText()).trim(), '[1]')
   const report = { dbMode, host: desktopExe, toolCalls: llmTelemetry.toolCallsIssued, answers: llmTelemetry.answers, restoredAfterReload: true, screenshots: [chatScreenshot, dialogScreenshot] }

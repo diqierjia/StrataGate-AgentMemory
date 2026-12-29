@@ -1139,7 +1139,7 @@
                 title: citation.evidenceRef,
                 onClick: () => open(citation, true),
               },
-                h('span', { className: 'sg-ref-num' }, String(citation.displayIndex || '')),
+                h('span', { className: 'sg-ref-num' }, citationDisplayLabel(citation)),
                 h('span', { className: 'sg-ref-title' }, citation.title),
                 h('span', { className: 'sg-ref-meta' }, metaText)))
           })),
