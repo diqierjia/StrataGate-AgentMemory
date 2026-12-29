@@ -300,22 +300,62 @@
       return { value: happened || event.temporal?.mentionedAt || event.createdAt, known: Boolean(happened) }
     }
 
+    function NodeTypeIcon({ type, color }) {
+      const common = {
+        width: 12,
+        height: 12,
+        viewBox: '0 0 16 16',
+        fill: 'none',
+        stroke: color || 'currentColor',
+        strokeWidth: 1.75,
+        strokeLinecap: 'round',
+        strokeLinejoin: 'round',
+        className: 'sg-entity-icon',
+        'aria-hidden': 'true',
+      }
+      if (type === 'person') {
+        return h('svg', common,
+          h('circle', { cx: 8, cy: 5.2, r: 2.7 }),
+          h('path', { d: 'M3.2 13.5c.6-2.5 2.5-3.8 4.8-3.8s4.2 1.3 4.8 3.8' }))
+      }
+      if (type === 'project') {
+        return h('svg', common,
+          h('path', { d: 'M2.2 4.5a1.3 1.3 0 0 1 1.3-1.3h2.9l1.3 1.5h4.8a1.3 1.3 0 0 1 1.3 1.3v5.7a1.3 1.3 0 0 1-1.3 1.3h-9a1.3 1.3 0 0 1-1.3-1.3z' }))
+      }
+      if (type === 'organization') {
+        return h('svg', common,
+          h('rect', { x: 3, y: 2.5, width: 10, height: 11, rx: 1.4 }),
+          h('path', { d: 'M6 5.5h.01M10 5.5h.01M6 8.5h.01M10 8.5h.01M6.8 13.5V11h2.4v2.5' }))
+      }
+      if (type === 'tool') {
+        return h('svg', common,
+          h('path', { d: 'M10.8 2.6a3.3 3.3 0 0 0-3.7 4.6L3 11.3a1.2 1.2 0 0 0 1.7 1.7l4.1-4.1a3.3 3.3 0 0 0 4.6-3.7l-1.9 1.9-1.9-1.9 1.9-1.9z' }))
+      }
+      if (type === 'place') {
+        return h('svg', common,
+          h('path', { d: 'M8 14s4.5-3.6 4.5-7.4a4.5 4.5 0 1 0-9 0C3.5 10.4 8 14 8 14z' }),
+          h('circle', { cx: 8, cy: 6.6, r: 1.5 }))
+      }
+      return h('svg', common, h('circle', { cx: 8, cy: 8, r: 2.8 }))
+    }
+
     function NodePill({ node, onClick }) {
       const meta = NODE_META[node.type] || ['实体', '#64748b', '•']
       const props = {
-        className: 'sg-entity-pill',
+        className: 'sg-entity-pill sg-entity-pill-linked',
+        style: { '--sg-pill-color': meta[1] },
         onPointerDown: (event) => event.stopPropagation(),
         onClick: (event) => { event.stopPropagation(); onClick?.(event) },
-        title: '在知识图谱中查看 ' + node.name,
+        title: (meta[0] || '实体') + ' · 在知识图谱中查看 ' + node.name,
       }
-      const icon = h('span', { style: { color: meta[1] }, 'aria-hidden': 'true' }, meta[2])
-      if (DshPill) return h(DshPill, props, icon, node.name)
-      return h('button', { type: 'button', ...props }, icon, node.name)
+      const icon = h(NodeTypeIcon, { type: node.type, color: meta[1] })
+      return h('button', { type: 'button', ...props }, icon, h('span', null, node.name))
     }
 
     function StaticEntityPill({ name }) {
-      if (DshTag) return h(DshTag, { tone: 'neutral', className: 'sg-entity-pill sg-entity-pill-static' }, name)
-      return h('span', { className: 'sg-entity-pill sg-entity-pill-static' }, name)
+      return h('span', { className: 'sg-entity-pill sg-entity-pill-static' },
+        h(NodeTypeIcon, { type: 'person', color: 'currentColor' }),
+        h('span', null, name))
     }
 
     function NodeSummaryBubble({ node, x, y, width, height = 560, onViewDetails }) {

@@ -123,8 +123,12 @@ describe('StrataGate Web client contract', () => {
     expect(unquoted.citations).toHaveLength(0)
     stateValues.push(feed.snapshot)
     const rendered = MemoryCitationTail({ matched: { turn: 7, citations: [], retrievalGroups: [] }, sessionId: 'session-1', useSession: (select: any) => select({ turnEnds: new Map([[7, true]]), running: false }) })
-    expect(JSON.stringify(rendered)).toContain('本回答引用了 1 条记忆')
-    expect(JSON.stringify(rendered)).toContain('[1]')
+    const inlineTree = JSON.stringify(rendered)
+    expect(inlineTree).toContain('参考记忆 · 1')
+    expect(inlineTree).toContain('sg-ref-item')
+    expect(inlineTree).toContain('sg-ref-num')
+    expect(inlineTree).toContain('查看检索过程（另有 1 条未引用）')
+    expect(inlineTree.indexOf('sg-ref-list')).toBeLessThan(inlineTree.indexOf('sg-ref-more-toggle'))
     const session = (select: any) => select({ turnEnds: new Map([[7, true]]), running: false })
     const emptyFeed = { turns: new Map([[7, { ...snapshot, adoptedCites: [] }]]), loaded: true }
     const emptyTail = loadSupportHelpers([emptyFeed], { AbortController }).MemoryCitationTail({ matched: { turn: 7, citations: [], retrievalGroups: [] }, sessionId: 'empty', useSession: session })
@@ -150,16 +154,21 @@ describe('StrataGate Web client contract', () => {
     expect(result.retrievalGroups[1].memories[0].cite).toBe('[M1]')
   })
 
-  it('uses native Pill and Tag for entity and citation status', () => {
+  it('renders entity pills with vector icons and a soft citation status', () => {
     const Pill = function Pill() {}
     const Tag = function Tag() {}
     const selected = { id: 'e', kind: 'event', title: 'Event', cite: '[M5]', displayIndex: 1, adopted: true, inlineMode: true }
     const helpers = loadSupportHelpers([null, false, selected], { primitives: { Pill, Tag }, AbortController })
-    expect(helpers.NodePill({ node: { id: 'n', name: 'Node', type: 'project' }, onClick: () => {} })[0]).toBe(Pill)
-    expect(helpers.StaticEntityPill({ name: 'Alice' })[0]).toBe(Tag)
+    const linked = helpers.NodePill({ node: { id: 'n', name: 'Node', type: 'project' }, onClick: () => {} })
+    expect(linked[0]).toBe('button')
+    expect(linked[1].style['--sg-pill-color']).toBeTruthy()
+    expect(linked[2][0].name).toBe('NodeTypeIcon')
+    expect(linked[2][0](linked[2][1])[0]).toBe('svg')
+    const staticPill = helpers.StaticEntityPill({ name: 'Alice' })
+    expect(staticPill[0]).toBe('span')
+    expect(staticPill[2][0](staticPill[2][1])[0]).toBe('svg')
     const tree = helpers.MemoryCitationTail({ matched: { turn: 1, citations: [selected], retrievalGroups: [] } })
-    const hasTag = (value: any): boolean => Array.isArray(value) && (value[0] === Tag || value.some(hasTag))
-    expect(hasTag(tree)).toBe(true)
+    expect(JSON.stringify(tree)).toContain('sg-citation-status adopted')
   })
 
   it('uses the session-resolved namespace for chat and authoritative project titles', async () => {
@@ -1067,8 +1076,10 @@ describe('StrataGate Web client contract', () => {
     linkedPill[1].onClick({ stopPropagation: () => { stopped += 1 } })
     expect(opened).toBe(true)
     expect(stopped).toBe(2)
-    expect(linkedPill).toContain('StrataGate DSH')
-    expect(StaticEntityPill({ name: 'Alice' })).toEqual(['span', { className: 'sg-entity-pill sg-entity-pill-static' }, 'Alice'])
+    expect(JSON.stringify(linkedPill)).toContain('StrataGate DSH')
+    const staticPill = StaticEntityPill({ name: 'Alice' })
+    expect(staticPill[1].className).toContain('sg-entity-pill-static')
+    expect(JSON.stringify(staticPill)).toContain('Alice')
   })
 
   it('renders EventDetail in Plan B two-column research split with breadcrumbs, provenance tabs, rail, and trajectory', () => {

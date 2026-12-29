@@ -344,12 +344,12 @@ window.__ModuleLoader__.load({
     }
 
     const eventDetailCss = `
-      .sg-event-metadata{display:flex;align-items:center;gap:7px 14px;flex-wrap:wrap;margin-top:8px;color:var(--sg-muted);font-size:12px;line-height:1.45}.sg-event-metadata-item{display:inline-flex;align-items:center;gap:5px;min-width:0}.sg-event-metadata b{color:var(--sg-muted);font-weight:600}.sg-event-participants{display:inline-flex;align-items:center;gap:5px;flex-wrap:wrap}.sg-citation-dialog .sg-entity-pill{display:inline-flex;align-items:center;gap:4px;padding:2px 9px;border:1px solid color-mix(in srgb,var(--sg-border) 88%,transparent);border-radius:999px;background:color-mix(in srgb,var(--sg-soft) 72%,transparent);color:var(--sg-text);font:inherit;font-size:11px;line-height:18px;cursor:pointer;transition:border-color 140ms ease,background-color 140ms ease,color 140ms ease}.sg-citation-dialog .sg-entity-pill:hover{border-color:color-mix(in srgb,var(--sg-accent) 45%,var(--sg-border));background:color-mix(in srgb,var(--sg-accent) 8%,var(--sg-page));color:var(--sg-accent)}.sg-citation-dialog .sg-entity-pill-static{border-color:transparent;background:color-mix(in srgb,var(--sg-soft) 80%,transparent);color:var(--sg-muted);cursor:default;opacity:1}.sg-citation-dialog .sg-entity-pill-static:hover{border-color:transparent;background:color-mix(in srgb,var(--sg-soft) 80%,transparent);color:var(--sg-muted);transform:none!important}.sg-entity-pill-static{cursor:default;opacity:.85}.sg-entity-pill-static:hover{transform:none!important;background:transparent!important}.sg-event-section{display:grid;gap:9px;padding:17px 0;border-bottom:1px solid var(--sg-border)}.sg-event-section-title{margin:0;color:var(--sg-text);font-size:14px;font-weight:730}.sg-event-memory-copy{max-width:65ch;margin:0;color:var(--sg-text);font-size:14px;line-height:1.72;white-space:pre-wrap;overflow-wrap:anywhere;text-wrap:pretty}.sg-event-weight-section{gap:0}
+      .sg-event-metadata{display:flex;align-items:center;gap:8px 16px;flex-wrap:wrap;margin-top:10px;color:var(--sg-muted);font-size:12px;line-height:1.5}.sg-event-metadata-item{display:inline-flex;align-items:center;gap:6px;min-width:0}.sg-event-metadata b{color:var(--sg-muted);font-weight:580}.sg-event-participants{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}.sg-entity-icon{flex:0 0 auto;display:block;opacity:.88}.sg-citation-dialog .sg-entity-pill,.sg-event-metadata .sg-entity-pill{--sg-pill-color:var(--sg-muted);display:inline-flex;align-items:center;gap:5px;height:24px;padding:0 9px 0 7px;border:1px solid color-mix(in srgb,var(--sg-pill-color) 22%,transparent);border-radius:999px;background:color-mix(in srgb,var(--sg-pill-color) 9%,var(--sg-page));color:color-mix(in srgb,var(--sg-pill-color) 72%,var(--sg-text));font:inherit;font-size:12px;font-weight:540;line-height:1;cursor:pointer;transition:background-color 140ms ease,border-color 140ms ease,transform 140ms ease}.sg-citation-dialog .sg-entity-pill:hover,.sg-event-metadata .sg-entity-pill:hover{border-color:color-mix(in srgb,var(--sg-pill-color) 42%,transparent);background:color-mix(in srgb,var(--sg-pill-color) 15%,var(--sg-page));transform:translateY(-.5px)}.sg-citation-dialog .sg-entity-pill-static,.sg-event-metadata .sg-entity-pill-static{border-color:color-mix(in srgb,var(--sg-text) 10%,transparent);background:color-mix(in srgb,var(--sg-text) 4.5%,var(--sg-page));color:var(--sg-muted);font-weight:500;cursor:default;opacity:1}.sg-citation-dialog .sg-entity-pill-static:hover,.sg-event-metadata .sg-entity-pill-static:hover{border-color:color-mix(in srgb,var(--sg-text) 10%,transparent);background:color-mix(in srgb,var(--sg-text) 4.5%,var(--sg-page));color:var(--sg-muted);transform:none!important}.sg-event-section{display:grid;gap:9px;padding:17px 0;border-bottom:1px solid var(--sg-border)}.sg-event-section-title{margin:0;color:var(--sg-text);font-size:14px;font-weight:730}.sg-event-memory-copy{max-width:65ch;margin:0;color:var(--sg-text);font-size:14px;line-height:1.72;white-space:pre-wrap;overflow-wrap:anywhere;text-wrap:pretty}.sg-event-weight-section{gap:0}
       .sg-weight-header{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin-bottom:9px}.sg-weight-header .sg-section-title,.sg-long-detail .sg-weight-header h3{margin:0}.sg-weight-metrics{display:grid!important;grid-template-columns:1fr!important;gap:0!important;margin:0 0 13px!important}.sg-weight-metric{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:14px;min-width:0;padding:7px 2px!important;border-bottom:1px solid color-mix(in srgb,var(--sg-border) 72%,transparent);border-radius:0!important;background:transparent!important}.sg-weight-metric:last-child{border-bottom:0}.sg-weight-metric>span:first-child{color:var(--sg-muted);font-size:12px}.sg-weight-metric strong{margin:0!important;color:var(--sg-text);font-size:15px!important;font-weight:740;font-variant-numeric:tabular-nums;white-space:nowrap}.sg-weight-value{display:inline-flex!important;align-items:center;justify-content:flex-end;gap:6px;color:var(--sg-text)!important}
       .sg-info-disclosure{position:relative;display:inline-flex}.sg-info-trigger{display:grid;place-items:center;width:19px;height:19px;padding:0;border:0;border-radius:50%;background:transparent;color:var(--sg-muted);font-size:13px;line-height:1;cursor:pointer}.sg-info-trigger:hover,.sg-info-trigger[aria-expanded="true"]{background:var(--sg-soft);color:var(--sg-text)}.sg-info-popover{position:absolute;right:0;top:calc(100% + 7px);z-index:20;width:min(320px,calc(100vw - 40px));padding:13px 14px;border:1px solid color-mix(in srgb,var(--sg-accent) 20%,var(--sg-border));border-radius:9px;background:var(--sg-page);color:var(--sg-text);box-shadow:0 14px 36px color-mix(in srgb,var(--sg-text) 18%,transparent);font-size:12px;line-height:1.58;text-align:left}.sg-info-title{display:block;margin-bottom:7px;font-size:13px}.sg-info-popover p{margin:0;color:var(--sg-muted)}.sg-info-popover p+p{margin-top:7px}.sg-adoption-history{display:grid;gap:10px;margin:0;padding:0;list-style:none;counter-reset:history}.sg-adoption-history li{display:grid;gap:1px;padding-bottom:9px;border-bottom:1px solid var(--sg-border)}.sg-adoption-history li:last-child{padding-bottom:0;border-bottom:0}.sg-adoption-history time,.sg-adoption-history span{color:var(--sg-muted)}.sg-floor-table{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 14px;margin:10px 0 0;padding-top:9px;border-top:1px solid var(--sg-border)}.sg-floor-table dt,.sg-floor-table dd{margin:0;color:var(--sg-muted)}.sg-floor-table .current{color:var(--sg-accent);font-weight:720}
       .sg-weight-chart{position:relative;padding:10px 9px 3px!important;border:1px solid var(--sg-border);border-radius:9px;background:color-mix(in srgb,var(--sg-surface) 72%,transparent)}.sg-weight-chart svg{display:block;width:100%;height:auto;min-height:190px!important}.sg-weight-grid{stroke:var(--sg-border);stroke-width:1}.sg-weight-tick{stroke:var(--sg-border);stroke-width:1}.sg-weight-axis-label{fill:var(--sg-muted);font-size:11px}.sg-weight-line{fill:none;stroke:var(--sg-accent);stroke-width:3.2;stroke-linecap:round;stroke-linejoin:round}.sg-weight-line.incomplete{stroke:var(--sg-muted);stroke-width:2.4;opacity:.52}.sg-weight-line-hit{fill:none;stroke:transparent;stroke-width:16;pointer-events:stroke;cursor:help}.sg-weight-tooltip{position:absolute;z-index:4;max-width:250px;padding:8px 10px;border:1px solid color-mix(in srgb,var(--sg-accent) 22%,var(--sg-border));border-radius:7px;background:var(--sg-page);color:var(--sg-text);box-shadow:0 8px 24px color-mix(in srgb,var(--sg-text) 16%,transparent);font-size:11px;line-height:1.5;pointer-events:none;transform:translate(-50%,calc(-100% - 8px));white-space:normal}.sg-weight-tooltip.below{transform:translate(-50%,8px)}.sg-weight-tooltip small{display:block;color:var(--sg-muted);font-size:10px}.sg-weight-floor{stroke:color-mix(in srgb,var(--sg-accent) 58%,var(--sg-muted));stroke-width:1.5;stroke-dasharray:7 5}.sg-weight-floor-label{fill:var(--sg-muted);font-size:11px;font-weight:650}.sg-weight-node{fill:var(--sg-page);stroke:var(--sg-accent);stroke-width:2.5}.sg-weight-node.adoption{fill:var(--sg-accent);stroke:var(--sg-page);stroke-width:3}.sg-weight-node.current{fill:var(--sg-text);stroke:var(--sg-page);stroke-width:2.5}.sg-weight-node-label{fill:var(--sg-text);font-size:11px;font-weight:700}
       .sg-citation-disclosure{border-top:1px solid var(--sg-border)}.sg-citation-disclosure:last-child{border-bottom:1px solid var(--sg-border)}.sg-citation-disclosure summary{padding:11px 2px;color:var(--sg-muted);cursor:pointer;font-weight:650}.sg-citation-disclosure[open] summary{color:var(--sg-text)}.sg-citation-disclosure-body{padding:1px 2px 13px}.sg-provenance-note{margin:0 0 10px;color:var(--sg-muted);font-size:12px}.sg-citation-messages{display:grid;gap:8px}.sg-citation-message{padding:9px 10px;border-left:3px solid var(--sg-border);background:color-mix(in srgb,var(--sg-soft) 72%,transparent);white-space:pre-wrap;overflow-wrap:anywhere}.sg-citation-message-role{display:block;margin-bottom:3px;color:var(--sg-muted);font-size:11px;text-transform:uppercase}.sg-event-technical{display:grid;grid-template-columns:92px minmax(0,1fr);gap:8px 12px;margin:0;font-size:12px}.sg-event-technical dt{color:var(--sg-muted)}.sg-event-technical dd{display:flex;align-items:flex-start;gap:8px;min-width:0;margin:0}.sg-event-technical code{min-width:0;overflow-wrap:anywhere;color:var(--sg-muted);font:12px/1.55 ui-monospace,SFMono-Regular,Consolas,monospace}.sg-copy-id{flex:0 0 auto;padding:1px 6px;border:1px solid var(--sg-border);border-radius:5px;background:transparent;color:var(--sg-muted);font-size:11px;cursor:pointer}.sg-copy-id:hover{border-color:var(--sg-accent);color:var(--sg-accent)}
-      .sg-citation-dialog-heading{min-width:0;flex:1}.sg-citation-dialog-actions{display:flex;align-items:center;gap:6px;flex:0 0 auto}.sg-citation-status{display:inline-flex;align-items:center;padding:2px 9px;border:1px solid var(--sg-border);border-radius:999px;background:color-mix(in srgb,var(--sg-soft) 72%,transparent);color:var(--sg-muted);font-size:11px;font-weight:620;line-height:18px;white-space:nowrap}.sg-citation-status.adopted{border-color:color-mix(in srgb,var(--sg-accent) 26%,transparent);background:color-mix(in srgb,var(--sg-accent) 10%,var(--sg-page));color:var(--sg-accent)}.sg-status-info .sg-info-popover{right:-35px}.sg-event-detail-kicker{display:block;margin-bottom:3px;color:var(--sg-accent);font-size:11px;font-weight:720}.sg-event-detail-head h2{margin:0;font-size:16px;line-height:1.4}.sg-event-page-header .sg-event-detail-kicker{margin-bottom:4px}
+      .sg-citation-dialog-heading{min-width:0;flex:1}.sg-citation-dialog-actions{display:flex;align-items:center;gap:6px;flex:0 0 auto}.sg-citation-status{display:inline-flex;align-items:center;gap:6px;height:24px;padding:0 10px 0 8px;border:0;border-radius:999px;background:color-mix(in srgb,var(--sg-text) 6%,var(--sg-page));color:var(--sg-muted);font-size:12px;font-weight:580;line-height:1;white-space:nowrap}.sg-citation-status:before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor;opacity:.75}.sg-citation-status.adopted{background:color-mix(in srgb,var(--sg-accent) 11%,var(--sg-page));color:var(--sg-accent)}.sg-citation-status.adopted:before{opacity:1;box-shadow:0 0 0 2.5px color-mix(in srgb,var(--sg-accent) 20%,transparent)}.sg-status-info .sg-info-popover{right:-35px}.sg-event-detail-kicker{display:block;margin-bottom:3px;color:var(--sg-accent);font-size:11px;font-weight:720}.sg-event-detail-head h2{margin:0;font-size:16px;line-height:1.4}.sg-event-page-header .sg-event-detail-kicker{margin-bottom:4px}
       @media(max-width:560px){.sg-citation-dialog-head{align-items:flex-start}.sg-citation-dialog-actions{gap:2px}.sg-citation-status{font-size:10px}.sg-info-popover{position:fixed;left:12px;right:12px;top:auto;bottom:16px;width:auto}.sg-event-technical{grid-template-columns:1fr}.sg-weight-chart svg{min-height:170px!important}}
     `
 
@@ -585,9 +585,24 @@ window.__ModuleLoader__.load({
       .sg-answer-process-link{display:inline-flex;align-items:center;gap:4px;padding:1px 3px;border:0;border-radius:4px;background:transparent;color:var(--dsw-alias-label-tertiary,#8a8f98);font:inherit;cursor:pointer}
       .sg-answer-process-link:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(0,0,0,.04));color:var(--dsw-alias-label-secondary,#61666b)}
       .sg-inline-cite-host{display:inline}
-      .sg-inline-cite{display:inline-flex;align-items:center;justify-content:center;vertical-align:0.18em;margin:0 2px;padding:0 5px;min-height:18px;border:1px solid color-mix(in srgb,var(--dsw-alias-state-business-primary,#4176e6) 24%,transparent);border-radius:999px;background:color-mix(in srgb,var(--dsw-alias-state-business-primary,#4176e6) 10%,transparent);color:var(--dsw-alias-state-business-primary,#4176e6);font-family:inherit;font-size:11px;font-weight:680;line-height:16px;font-variant-numeric:tabular-nums;cursor:pointer;transition:background-color 140ms ease,border-color 140ms ease,color 140ms ease}
-      .sg-inline-cite:hover{border-color:color-mix(in srgb,var(--dsw-alias-state-business-primary,#4176e6) 55%,transparent);background:color-mix(in srgb,var(--dsw-alias-state-business-primary,#4176e6) 18%,transparent)}
+      .sg-inline-cite{display:inline-flex;align-items:center;justify-content:center;vertical-align:0.18em;margin:0 2px;padding:0 5px;min-height:18px;border:0;border-radius:999px;background:color-mix(in srgb,var(--dsw-alias-state-business-primary,#4176e6) 11%,transparent);color:var(--dsw-alias-state-business-primary,#4176e6);font-family:inherit;font-size:11px;font-weight:660;line-height:17px;font-variant-numeric:tabular-nums;cursor:pointer;transition:background-color 140ms ease,color 140ms ease}
+      .sg-inline-cite:hover{background:color-mix(in srgb,var(--dsw-alias-state-business-primary,#4176e6) 20%,transparent)}
       .sg-inline-cite:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary,#4176e6);outline-offset:1px}
+      .sg-ref-block{max-width:640px;margin-top:14px;padding-top:10px;border-top:1px solid color-mix(in srgb,var(--dsw-alias-border-l2,rgba(0,0,0,.08)) 80%,transparent);font-size:13px;line-height:20px;color:var(--dsw-alias-label-secondary,#61666b)}
+      .sg-ref-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px}
+      .sg-ref-label{color:var(--dsw-alias-label-tertiary,#8a8f98);font-size:12px;font-weight:600;letter-spacing:.01em}
+      .sg-ref-list{margin:0;padding:0;list-style:none;display:grid;gap:2px}
+      .sg-ref-item{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:8px;width:100%;padding:5px 8px;margin:0 -8px;border:0;border-radius:8px;background:transparent;color:var(--dsw-alias-label-secondary,#61666b);font:inherit;text-align:left;cursor:pointer;transition:background-color 140ms ease,color 140ms ease}
+      .sg-ref-item:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(0,0,0,.04));color:var(--dsw-alias-label-primary,#0f1115)}
+      .sg-ref-item:focus-visible,.sg-ref-more-toggle:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary,#4176e6);outline-offset:2px}
+      .sg-ref-num{display:inline-flex;align-items:center;justify-content:center;min-width:20px;height:20px;padding:0 5px;border-radius:999px;background:color-mix(in srgb,var(--dsw-alias-state-business-primary,#4176e6) 11%,transparent);color:var(--dsw-alias-state-business-primary,#4176e6);font-size:11px;font-weight:680;font-variant-numeric:tabular-nums}
+      .sg-ref-title{min-width:0;overflow-wrap:anywhere;white-space:normal;font-size:13px;color:var(--dsw-alias-label-primary,#0f1115)}
+      .sg-ref-meta{flex:0 0 auto;display:inline-flex;align-items:center;gap:6px;color:var(--dsw-alias-label-tertiary,#8a8f98);font-size:11px;white-space:nowrap}
+      .sg-ref-more{margin-top:6px}
+      .sg-ref-more-toggle{display:inline-flex;align-items:center;gap:5px;padding:2px 6px;margin-left:-6px;border:0;border-radius:6px;background:transparent;color:var(--dsw-alias-label-tertiary,#8a8f98);font:inherit;font-size:12px;cursor:pointer;transition:background-color 140ms ease,color 140ms ease}
+      .sg-ref-more-toggle:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(0,0,0,.04));color:var(--dsw-alias-label-secondary,#61666b)}
+      .sg-ref-more-chevron{display:inline-block;font-size:12px;line-height:1;transition:transform 160ms cubic-bezier(.22,1,.36,1)}
+      .sg-ref-more-chevron.open{transform:rotate(90deg)}
       .sg-answer-citations-list{display:flex;flex-wrap:wrap;gap:7px;min-width:0;margin-top:7px}
       .sg-answer-citation{display:inline-flex;align-items:center;gap:6px;max-width:min(100%,440px);min-width:0;padding:3px 10px;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.1));border-radius:999px;background:var(--dsw-alias-interactive-bg-hover,rgba(0,0,0,.04));color:var(--dsw-alias-label-secondary,#61666b);font:inherit;cursor:pointer;transition:border-color 140ms ease,background-color 140ms ease,color 140ms ease}
       .sg-answer-citation:hover{border-color:color-mix(in srgb,var(--dsw-alias-state-business-primary,#4176e6) 65%,transparent);background:color-mix(in srgb,var(--dsw-alias-state-business-primary,#4176e6) 6%,transparent);color:var(--dsw-alias-label-primary,#0f1115)}
@@ -3039,49 +3054,62 @@ window.__ModuleLoader__.load({
       const selectedKicker = selected
         ? (selected.inlineMode && selected.displayIndex ? '引用 ' + citationDisplayLabel(selected) + ' · ' : '') + citationKindLabel(selected)
         : ''
+      const uncitedCount = Math.max(0, retrievedCount - citations.length)
+      const inlineMoreLabel = uncitedCount > 0
+        ? '查看检索过程（另有 ' + uncitedCount + ' 条未引用）'
+        : '查看检索过程'
       return h(React.Fragment, null,
         shortTermStatusVisible(pluginSettings)
           ? h(ShortTermMemoryTurnStatus, { matched: legacyMatched, sessionId, useSession, useSessions, useWorkspaces })
           : null,
-        showRetrieval && citations.length ? h('div', { ref: tailRef, className: 'sg-answer-citations', 'data-testid': 'stratagate-answer-citations' },
+        showRetrieval && citations.length && isInline ? h('div', { ref: tailRef, className: 'sg-ref-block', 'data-testid': 'stratagate-answer-citations' },
+          h('div', { className: 'sg-ref-head' },
+            h('span', { className: 'sg-ref-label' }, '参考记忆 · ' + citations.length)),
+          h('ol', { className: 'sg-ref-list' }, citations.map((citation) => {
+            const action = citationActionLabel(citation) || (citation.origin === 'auto' ? '自动召回' : '')
+            const metaText = [citationKindLabel(citation), action].filter(Boolean).join(' · ')
+            return h('li', { key: citation.batchId + ':' + (citation.cite || citation.evidenceRef) },
+              h('button', {
+                type: 'button',
+                className: 'sg-ref-item',
+                title: citation.evidenceRef,
+                onClick: () => open(citation, true),
+              },
+                h('span', { className: 'sg-ref-num' }, String(citation.displayIndex || '')),
+                h('span', { className: 'sg-ref-title' }, citation.title),
+                h('span', { className: 'sg-ref-meta' }, metaText)))
+          })),
+          retrievalGroups.length ? h('div', { className: 'sg-ref-more' },
+            h('button', { type: 'button', className: 'sg-ref-more-toggle sg-answer-process-link', 'aria-expanded': showRetrieved, onClick: () => setShowRetrieved((value) => !value) },
+              h('span', { className: 'sg-ref-more-chevron ' + (showRetrieved ? 'open' : ''), 'aria-hidden': 'true' }, '▸'),
+              h('span', null, inlineMoreLabel)),
+            showRetrieved ? h(RetrievalProcessPanel, { retrievalGroups, retrievedCount, citations, open, mode: resolved.mode }) : null) : null) : null,
+        showRetrieval && citations.length && !isInline ? h('div', { ref: tailRef, className: 'sg-answer-citations', 'data-testid': 'stratagate-answer-citations' },
           h('div', { className: 'sg-answer-citations-head' },
-            h('span', { className: 'sg-answer-citations-label' }, isInline ? '本回答引用了 ' + citations.length + ' 条记忆' : '本回答采用了 ' + citations.length + ' 条记忆'),
+            h('span', { className: 'sg-answer-citations-label' }, '本回答采用了 ' + citations.length + ' 条记忆'),
             retrievalGroups.length ? h('button', { type: 'button', className: 'sg-answer-process-link', 'aria-expanded': showRetrieved, onClick: () => setShowRetrieved((value) => !value) },
-              h('span', null, isInline ? '· 查看本轮参考记忆' : '· 查看检索过程'),
+              h('span', null, '· 查看检索过程'),
               h('span', { className: 'sg-answer-retrieval-chevron ' + (showRetrieved ? 'open' : ''), 'aria-hidden': 'true' }, '›')) : null),
           h('div', { className: 'sg-answer-citations-list' }, citations.map((citation) => {
-            const action = citationActionLabel(citation) || (isInline && citation.origin === 'auto' ? '自动召回' : '')
-            const badge = isInline ? citationDisplayLabel(citation) : ''
-            const chipProps = {
-              key: citation.batchId + ':' + (citation.cite || citation.evidenceRef),
-              className: 'sg-answer-citation',
-              title: citation.evidenceRef,
-              onClick: () => open(citation, true),
-            }
-            const chipBody = [
-              badge ? h('span', { key: 'cite', className: 'sg-answer-citation-cite' }, badge) : null,
-              h('span', { key: 'kind', className: 'sg-answer-citation-kind' }, citationKindLabel(citation)),
-              h('span', { key: 'title', className: 'sg-answer-citation-title' }, citation.title),
-              action ? h('span', { key: 'action', className: 'sg-answer-citation-action' }, action) : null,
-            ]
-            return DshPill
-              ? h(DshPill, chipProps, ...chipBody)
-              : h('button', { type: 'button', ...chipProps }, ...chipBody)
+            const action = citationActionLabel(citation)
+            return h('button', { key: citation.batchId + ':' + citation.evidenceRef, type: 'button', className: 'sg-answer-citation', title: citation.evidenceRef, onClick: () => open(citation, true) },
+              h('span', { className: 'sg-answer-citation-kind' }, citationKindLabel(citation)),
+              h('span', { className: 'sg-answer-citation-title' }, citation.title),
+              action ? h('span', { className: 'sg-answer-citation-action' }, action) : null)
           })),
           showRetrieved && retrievalGroups.length ? h(RetrievalProcessPanel, { retrievalGroups, retrievedCount, citations, open, mode: resolved.mode }) : null) : null,
-        showRetrieval && citations.length === 0 && retrievalGroups.length > 0 ? h('div', { className: 'sg-answer-retrieval', 'data-testid': 'stratagate-answer-retrieval-note' },
-          h('button', { type: 'button', className: 'sg-answer-retrieval-toggle', 'aria-expanded': showRetrieved, onClick: () => setShowRetrieved((value) => !value) },
+        showRetrieval && citations.length === 0 && retrievalGroups.length > 0 ? h('div', { className: isInline ? 'sg-ref-block sg-answer-retrieval' : 'sg-answer-retrieval', 'data-testid': 'stratagate-answer-retrieval-note' },
+          h('button', { type: 'button', className: isInline ? 'sg-ref-more-toggle sg-answer-retrieval-toggle' : 'sg-answer-retrieval-toggle', 'aria-expanded': showRetrieved, onClick: () => setShowRetrieved((value) => !value) },
+            isInline ? h('span', { className: 'sg-ref-more-chevron ' + (showRetrieved ? 'open' : ''), 'aria-hidden': 'true' }, '▸') : null,
             h('span', null, isInline ? inlineReferenceToggleLabel(resolved) : '检索 ' + retrievalGroups.length + ' 轮 · 返回 ' + retrievedCount + ' 条 · 未采用'),
-            h('span', { className: 'sg-answer-retrieval-chevron ' + (showRetrieved ? 'open' : ''), 'aria-hidden': 'true' }, '›')),
+            !isInline ? h('span', { className: 'sg-answer-retrieval-chevron ' + (showRetrieved ? 'open' : ''), 'aria-hidden': 'true' }, '›') : null),
           showRetrieved ? h(RetrievalProcessPanel, { retrievalGroups, retrievedCount, citations, open, mode: resolved.mode }) : null) : null,
         showRetrieval && selected ? h('div', { className: 'sg-citation-overlay', onMouseDown: (event) => { if (event.target === event.currentTarget) close() } },
           h(InfoPopoverGroup, null, h('section', { className: 'sg-citation-dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': citationKindLabel(selected) + ' 详情' },
             h('header', { className: 'sg-citation-dialog-head' },
               h('div', { className: 'sg-citation-dialog-heading' }, h('div', { className: 'sg-citation-dialog-kicker' }, selectedKicker), h('h3', { className: 'sg-citation-dialog-title' }, (selected.kind === 'event' ? detail?.events?.find((item) => item.id === selected.id)?.title || detail?.events?.[0]?.title : '') || selected.title), selected.kind === 'event' ? h(EventMetadata, { event: detail?.events?.find((item) => item.id === selected.id) || detail?.events?.[0], nodes: detail?.relatedNodes || [], onNode: openGraphNode }) : null),
               h('div', { className: 'sg-citation-dialog-actions' },
-                DshTag
-                  ? h(DshTag, { tone: selected.adopted ? 'info' : 'neutral', className: 'sg-citation-status ' + (selected.adopted ? 'adopted' : 'retrieved') }, selectedStatusLabel)
-                  : h('span', { className: 'sg-citation-status ' + (selected.adopted ? 'adopted' : 'retrieved') }, selectedStatusLabel),
+                h('span', { className: 'sg-citation-status ' + (selected.adopted ? 'adopted' : 'retrieved') }, selectedStatusLabel),
                 selected.adopted ? h(InfoPopover, { label: '本次采用说明', className: 'sg-status-info' }, h('p', null, selected.inlineMode ? '回答通过编号显式引用了该记忆并已强化；关联信息和原文仅供核对。' : '只有标记为本次采用的记忆内容参与了本次回答；关联信息和来源内容仅用于查看与追溯依据。')) : null,
                 h('button', { type: 'button', className: 'sg-citation-close', onClick: close, 'aria-label': '关闭记忆详情' }, '×'))),
             h('div', { className: 'sg-citation-dialog-body' }, loading ? h('div', { className: 'sg-citation-loading' }, '正在读取来源…') : error ? h('div', { className: 'sg-citation-error' }, error) : h(CitationDetail, { citation: selected, detail, adopted: selected.adopted, onNode: openGraphNode }))))) : null)
@@ -3389,22 +3417,62 @@ window.__ModuleLoader__.load({
       return { value: happened || event.temporal?.mentionedAt || event.createdAt, known: Boolean(happened) }
     }
 
+    function NodeTypeIcon({ type, color }) {
+      const common = {
+        width: 12,
+        height: 12,
+        viewBox: '0 0 16 16',
+        fill: 'none',
+        stroke: color || 'currentColor',
+        strokeWidth: 1.75,
+        strokeLinecap: 'round',
+        strokeLinejoin: 'round',
+        className: 'sg-entity-icon',
+        'aria-hidden': 'true',
+      }
+      if (type === 'person') {
+        return h('svg', common,
+          h('circle', { cx: 8, cy: 5.2, r: 2.7 }),
+          h('path', { d: 'M3.2 13.5c.6-2.5 2.5-3.8 4.8-3.8s4.2 1.3 4.8 3.8' }))
+      }
+      if (type === 'project') {
+        return h('svg', common,
+          h('path', { d: 'M2.2 4.5a1.3 1.3 0 0 1 1.3-1.3h2.9l1.3 1.5h4.8a1.3 1.3 0 0 1 1.3 1.3v5.7a1.3 1.3 0 0 1-1.3 1.3h-9a1.3 1.3 0 0 1-1.3-1.3z' }))
+      }
+      if (type === 'organization') {
+        return h('svg', common,
+          h('rect', { x: 3, y: 2.5, width: 10, height: 11, rx: 1.4 }),
+          h('path', { d: 'M6 5.5h.01M10 5.5h.01M6 8.5h.01M10 8.5h.01M6.8 13.5V11h2.4v2.5' }))
+      }
+      if (type === 'tool') {
+        return h('svg', common,
+          h('path', { d: 'M10.8 2.6a3.3 3.3 0 0 0-3.7 4.6L3 11.3a1.2 1.2 0 0 0 1.7 1.7l4.1-4.1a3.3 3.3 0 0 0 4.6-3.7l-1.9 1.9-1.9-1.9 1.9-1.9z' }))
+      }
+      if (type === 'place') {
+        return h('svg', common,
+          h('path', { d: 'M8 14s4.5-3.6 4.5-7.4a4.5 4.5 0 1 0-9 0C3.5 10.4 8 14 8 14z' }),
+          h('circle', { cx: 8, cy: 6.6, r: 1.5 }))
+      }
+      return h('svg', common, h('circle', { cx: 8, cy: 8, r: 2.8 }))
+    }
+
     function NodePill({ node, onClick }) {
       const meta = NODE_META[node.type] || ['实体', '#64748b', '•']
       const props = {
-        className: 'sg-entity-pill',
+        className: 'sg-entity-pill sg-entity-pill-linked',
+        style: { '--sg-pill-color': meta[1] },
         onPointerDown: (event) => event.stopPropagation(),
         onClick: (event) => { event.stopPropagation(); onClick?.(event) },
-        title: '在知识图谱中查看 ' + node.name,
+        title: (meta[0] || '实体') + ' · 在知识图谱中查看 ' + node.name,
       }
-      const icon = h('span', { style: { color: meta[1] }, 'aria-hidden': 'true' }, meta[2])
-      if (DshPill) return h(DshPill, props, icon, node.name)
-      return h('button', { type: 'button', ...props }, icon, node.name)
+      const icon = h(NodeTypeIcon, { type: node.type, color: meta[1] })
+      return h('button', { type: 'button', ...props }, icon, h('span', null, node.name))
     }
 
     function StaticEntityPill({ name }) {
-      if (DshTag) return h(DshTag, { tone: 'neutral', className: 'sg-entity-pill sg-entity-pill-static' }, name)
-      return h('span', { className: 'sg-entity-pill sg-entity-pill-static' }, name)
+      return h('span', { className: 'sg-entity-pill sg-entity-pill-static' },
+        h(NodeTypeIcon, { type: 'person', color: 'currentColor' }),
+        h('span', null, name))
     }
 
     function NodeSummaryBubble({ node, x, y, width, height = 560, onViewDetails }) {

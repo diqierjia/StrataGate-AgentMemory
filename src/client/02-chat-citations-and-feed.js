@@ -1118,49 +1118,62 @@
       const selectedKicker = selected
         ? (selected.inlineMode && selected.displayIndex ? '引用 ' + citationDisplayLabel(selected) + ' · ' : '') + citationKindLabel(selected)
         : ''
+      const uncitedCount = Math.max(0, retrievedCount - citations.length)
+      const inlineMoreLabel = uncitedCount > 0
+        ? '查看检索过程（另有 ' + uncitedCount + ' 条未引用）'
+        : '查看检索过程'
       return h(React.Fragment, null,
         shortTermStatusVisible(pluginSettings)
           ? h(ShortTermMemoryTurnStatus, { matched: legacyMatched, sessionId, useSession, useSessions, useWorkspaces })
           : null,
-        showRetrieval && citations.length ? h('div', { ref: tailRef, className: 'sg-answer-citations', 'data-testid': 'stratagate-answer-citations' },
+        showRetrieval && citations.length && isInline ? h('div', { ref: tailRef, className: 'sg-ref-block', 'data-testid': 'stratagate-answer-citations' },
+          h('div', { className: 'sg-ref-head' },
+            h('span', { className: 'sg-ref-label' }, '参考记忆 · ' + citations.length)),
+          h('ol', { className: 'sg-ref-list' }, citations.map((citation) => {
+            const action = citationActionLabel(citation) || (citation.origin === 'auto' ? '自动召回' : '')
+            const metaText = [citationKindLabel(citation), action].filter(Boolean).join(' · ')
+            return h('li', { key: citation.batchId + ':' + (citation.cite || citation.evidenceRef) },
+              h('button', {
+                type: 'button',
+                className: 'sg-ref-item',
+                title: citation.evidenceRef,
+                onClick: () => open(citation, true),
+              },
+                h('span', { className: 'sg-ref-num' }, String(citation.displayIndex || '')),
+                h('span', { className: 'sg-ref-title' }, citation.title),
+                h('span', { className: 'sg-ref-meta' }, metaText)))
+          })),
+          retrievalGroups.length ? h('div', { className: 'sg-ref-more' },
+            h('button', { type: 'button', className: 'sg-ref-more-toggle sg-answer-process-link', 'aria-expanded': showRetrieved, onClick: () => setShowRetrieved((value) => !value) },
+              h('span', { className: 'sg-ref-more-chevron ' + (showRetrieved ? 'open' : ''), 'aria-hidden': 'true' }, '▸'),
+              h('span', null, inlineMoreLabel)),
+            showRetrieved ? h(RetrievalProcessPanel, { retrievalGroups, retrievedCount, citations, open, mode: resolved.mode }) : null) : null) : null,
+        showRetrieval && citations.length && !isInline ? h('div', { ref: tailRef, className: 'sg-answer-citations', 'data-testid': 'stratagate-answer-citations' },
           h('div', { className: 'sg-answer-citations-head' },
-            h('span', { className: 'sg-answer-citations-label' }, isInline ? '本回答引用了 ' + citations.length + ' 条记忆' : '本回答采用了 ' + citations.length + ' 条记忆'),
+            h('span', { className: 'sg-answer-citations-label' }, '本回答采用了 ' + citations.length + ' 条记忆'),
             retrievalGroups.length ? h('button', { type: 'button', className: 'sg-answer-process-link', 'aria-expanded': showRetrieved, onClick: () => setShowRetrieved((value) => !value) },
-              h('span', null, isInline ? '· 查看本轮参考记忆' : '· 查看检索过程'),
+              h('span', null, '· 查看检索过程'),
               h('span', { className: 'sg-answer-retrieval-chevron ' + (showRetrieved ? 'open' : ''), 'aria-hidden': 'true' }, '›')) : null),
           h('div', { className: 'sg-answer-citations-list' }, citations.map((citation) => {
-            const action = citationActionLabel(citation) || (isInline && citation.origin === 'auto' ? '自动召回' : '')
-            const badge = isInline ? citationDisplayLabel(citation) : ''
-            const chipProps = {
-              key: citation.batchId + ':' + (citation.cite || citation.evidenceRef),
-              className: 'sg-answer-citation',
-              title: citation.evidenceRef,
-              onClick: () => open(citation, true),
-            }
-            const chipBody = [
-              badge ? h('span', { key: 'cite', className: 'sg-answer-citation-cite' }, badge) : null,
-              h('span', { key: 'kind', className: 'sg-answer-citation-kind' }, citationKindLabel(citation)),
-              h('span', { key: 'title', className: 'sg-answer-citation-title' }, citation.title),
-              action ? h('span', { key: 'action', className: 'sg-answer-citation-action' }, action) : null,
-            ]
-            return DshPill
-              ? h(DshPill, chipProps, ...chipBody)
-              : h('button', { type: 'button', ...chipProps }, ...chipBody)
+            const action = citationActionLabel(citation)
+            return h('button', { key: citation.batchId + ':' + citation.evidenceRef, type: 'button', className: 'sg-answer-citation', title: citation.evidenceRef, onClick: () => open(citation, true) },
+              h('span', { className: 'sg-answer-citation-kind' }, citationKindLabel(citation)),
+              h('span', { className: 'sg-answer-citation-title' }, citation.title),
+              action ? h('span', { className: 'sg-answer-citation-action' }, action) : null)
           })),
           showRetrieved && retrievalGroups.length ? h(RetrievalProcessPanel, { retrievalGroups, retrievedCount, citations, open, mode: resolved.mode }) : null) : null,
-        showRetrieval && citations.length === 0 && retrievalGroups.length > 0 ? h('div', { className: 'sg-answer-retrieval', 'data-testid': 'stratagate-answer-retrieval-note' },
-          h('button', { type: 'button', className: 'sg-answer-retrieval-toggle', 'aria-expanded': showRetrieved, onClick: () => setShowRetrieved((value) => !value) },
+        showRetrieval && citations.length === 0 && retrievalGroups.length > 0 ? h('div', { className: isInline ? 'sg-ref-block sg-answer-retrieval' : 'sg-answer-retrieval', 'data-testid': 'stratagate-answer-retrieval-note' },
+          h('button', { type: 'button', className: isInline ? 'sg-ref-more-toggle sg-answer-retrieval-toggle' : 'sg-answer-retrieval-toggle', 'aria-expanded': showRetrieved, onClick: () => setShowRetrieved((value) => !value) },
+            isInline ? h('span', { className: 'sg-ref-more-chevron ' + (showRetrieved ? 'open' : ''), 'aria-hidden': 'true' }, '▸') : null,
             h('span', null, isInline ? inlineReferenceToggleLabel(resolved) : '检索 ' + retrievalGroups.length + ' 轮 · 返回 ' + retrievedCount + ' 条 · 未采用'),
-            h('span', { className: 'sg-answer-retrieval-chevron ' + (showRetrieved ? 'open' : ''), 'aria-hidden': 'true' }, '›')),
+            !isInline ? h('span', { className: 'sg-answer-retrieval-chevron ' + (showRetrieved ? 'open' : ''), 'aria-hidden': 'true' }, '›') : null),
           showRetrieved ? h(RetrievalProcessPanel, { retrievalGroups, retrievedCount, citations, open, mode: resolved.mode }) : null) : null,
         showRetrieval && selected ? h('div', { className: 'sg-citation-overlay', onMouseDown: (event) => { if (event.target === event.currentTarget) close() } },
           h(InfoPopoverGroup, null, h('section', { className: 'sg-citation-dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': citationKindLabel(selected) + ' 详情' },
             h('header', { className: 'sg-citation-dialog-head' },
               h('div', { className: 'sg-citation-dialog-heading' }, h('div', { className: 'sg-citation-dialog-kicker' }, selectedKicker), h('h3', { className: 'sg-citation-dialog-title' }, (selected.kind === 'event' ? detail?.events?.find((item) => item.id === selected.id)?.title || detail?.events?.[0]?.title : '') || selected.title), selected.kind === 'event' ? h(EventMetadata, { event: detail?.events?.find((item) => item.id === selected.id) || detail?.events?.[0], nodes: detail?.relatedNodes || [], onNode: openGraphNode }) : null),
               h('div', { className: 'sg-citation-dialog-actions' },
-                DshTag
-                  ? h(DshTag, { tone: selected.adopted ? 'info' : 'neutral', className: 'sg-citation-status ' + (selected.adopted ? 'adopted' : 'retrieved') }, selectedStatusLabel)
-                  : h('span', { className: 'sg-citation-status ' + (selected.adopted ? 'adopted' : 'retrieved') }, selectedStatusLabel),
+                h('span', { className: 'sg-citation-status ' + (selected.adopted ? 'adopted' : 'retrieved') }, selectedStatusLabel),
                 selected.adopted ? h(InfoPopover, { label: '本次采用说明', className: 'sg-status-info' }, h('p', null, selected.inlineMode ? '回答通过编号显式引用了该记忆并已强化；关联信息和原文仅供核对。' : '只有标记为本次采用的记忆内容参与了本次回答；关联信息和来源内容仅用于查看与追溯依据。')) : null,
                 h('button', { type: 'button', className: 'sg-citation-close', onClick: close, 'aria-label': '关闭记忆详情' }, '×'))),
             h('div', { className: 'sg-citation-dialog-body' }, loading ? h('div', { className: 'sg-citation-loading' }, '正在读取来源…') : error ? h('div', { className: 'sg-citation-error' }, error) : h(CitationDetail, { citation: selected, detail, adopted: selected.adopted, onNode: openGraphNode }))))) : null)
