@@ -431,10 +431,10 @@ describe('runtime, Dreaming tools, schedule, diagnostics, and admin HTTP integra
       }
 
       // 1) Main session expandEvent supports unambiguous 8-char short prefix and rejects ambiguous prefix
-      const expanded = await runtime.expandEvent(session, 'evt_f0e1d2c3') as { results: { id: string; title: string }; evidenceRefs: string[] }
+      const expanded = await runtime.expandEvent(session, 'evt_f0e1d2c3') as { results: { id: string; title: string; cite: string } }
       expect(expanded.results.id).toBe(evtC)
       expect(expanded.results.title).toBe('主会话预算提升到 2000 tokens')
-      expect(expanded.evidenceRefs).toEqual([`event:${evtC}`])
+      expect(expanded.results.cite).toMatch(/^\[M\d+\]$/)
       await expect(runtime.expandEvent(session, 'evt_a1b2c3d4')).rejects.toThrow(/Ambiguous event id prefix/)
 
       // 2) Dreaming start -> Orient payload exposes directoryMd & warehouse (3 items)

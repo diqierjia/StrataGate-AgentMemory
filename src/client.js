@@ -7,6 +7,10 @@ window.__ModuleLoader__.load({
     Object.defineProperty(exports, Symbol.toStringTag, { value: 'Module' })
     const React = require('react')
     const h = React.createElement
+    let dshPrimitives = null
+    try { dshPrimitives = require('@deepseek-ai/dsh-client-ui-primitives') } catch {}
+    const DshPill = typeof dshPrimitives?.Pill === 'function' ? dshPrimitives.Pill : null
+    const DshTag = typeof dshPrimitives?.Tag === 'function' ? dshPrimitives.Tag : null
     const cytoscape = globalThis.__StrataGateGraphLibraries?.cytoscape
     // Local AI feedback drafts stay available while GitHub navigation is dormant.
     // The client build checks Agent/client parity independently of the GitHub gate.
@@ -340,12 +344,12 @@ window.__ModuleLoader__.load({
     }
 
     const eventDetailCss = `
-      .sg-event-metadata{display:flex;align-items:center;gap:7px 16px;flex-wrap:wrap;margin-top:8px;color:var(--sg-muted);font-size:12px;line-height:1.45}.sg-event-metadata-item{display:inline-flex;align-items:center;gap:5px;min-width:0}.sg-event-metadata b{color:var(--sg-muted);font-weight:620}.sg-event-participants{display:inline-flex;align-items:center;gap:5px;flex-wrap:wrap}.sg-event-metadata .sg-entity-pill{padding:2px 7px}.sg-entity-pill-static{cursor:default;opacity:.82}.sg-entity-pill-static:hover{transform:none!important;background:transparent!important}.sg-event-section{display:grid;gap:9px;padding:17px 0;border-bottom:1px solid var(--sg-border)}.sg-event-section-title{margin:0;color:var(--sg-text);font-size:14px;font-weight:730}.sg-event-memory-copy{max-width:65ch;margin:0;color:var(--sg-text);font-size:14px;line-height:1.72;white-space:pre-wrap;overflow-wrap:anywhere;text-wrap:pretty}.sg-event-weight-section{gap:0}
+      .sg-event-metadata{display:flex;align-items:center;gap:8px 16px;flex-wrap:wrap;margin-top:10px;color:var(--sg-muted);font-size:12px;line-height:1.5}.sg-event-metadata-item{display:inline-flex;align-items:center;gap:6px;min-width:0}.sg-event-metadata b{color:var(--sg-muted);font-weight:580}.sg-event-participants{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}.sg-entity-icon{flex:0 0 auto;display:block;opacity:.88}.sg-citation-dialog .sg-entity-pill,.sg-event-metadata .sg-entity-pill{--sg-pill-color:var(--sg-muted);display:inline-flex;align-items:center;gap:5px;height:24px;padding:0 9px 0 7px;border:1px solid color-mix(in srgb,var(--sg-pill-color) 22%,transparent);border-radius:999px;background:color-mix(in srgb,var(--sg-pill-color) 9%,var(--sg-page));color:color-mix(in srgb,var(--sg-pill-color) 72%,var(--sg-text));font:inherit;font-size:12px;font-weight:540;line-height:1;cursor:pointer;transition:background-color 140ms ease,border-color 140ms ease,transform 140ms ease}.sg-citation-dialog .sg-entity-pill:hover,.sg-event-metadata .sg-entity-pill:hover{border-color:color-mix(in srgb,var(--sg-pill-color) 42%,transparent);background:color-mix(in srgb,var(--sg-pill-color) 15%,var(--sg-page));transform:translateY(-.5px)}.sg-citation-dialog .sg-entity-pill-static,.sg-event-metadata .sg-entity-pill-static{border-color:color-mix(in srgb,var(--sg-text) 10%,transparent);background:color-mix(in srgb,var(--sg-text) 4.5%,var(--sg-page));color:var(--sg-muted);font-weight:500;cursor:default;opacity:1}.sg-citation-dialog .sg-entity-pill-static:hover,.sg-event-metadata .sg-entity-pill-static:hover{border-color:color-mix(in srgb,var(--sg-text) 10%,transparent);background:color-mix(in srgb,var(--sg-text) 4.5%,var(--sg-page));color:var(--sg-muted);transform:none!important}.sg-event-section{display:grid;gap:9px;padding:17px 0;border-bottom:1px solid var(--sg-border)}.sg-event-section-title{margin:0;color:var(--sg-text);font-size:14px;font-weight:730}.sg-event-memory-copy{max-width:65ch;margin:0;color:var(--sg-text);font-size:14px;line-height:1.72;white-space:pre-wrap;overflow-wrap:anywhere;text-wrap:pretty}.sg-event-weight-section{gap:0}
       .sg-weight-header{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin-bottom:9px}.sg-weight-header .sg-section-title,.sg-long-detail .sg-weight-header h3{margin:0}.sg-weight-metrics{display:grid!important;grid-template-columns:1fr!important;gap:0!important;margin:0 0 13px!important}.sg-weight-metric{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:14px;min-width:0;padding:7px 2px!important;border-bottom:1px solid color-mix(in srgb,var(--sg-border) 72%,transparent);border-radius:0!important;background:transparent!important}.sg-weight-metric:last-child{border-bottom:0}.sg-weight-metric>span:first-child{color:var(--sg-muted);font-size:12px}.sg-weight-metric strong{margin:0!important;color:var(--sg-text);font-size:15px!important;font-weight:740;font-variant-numeric:tabular-nums;white-space:nowrap}.sg-weight-value{display:inline-flex!important;align-items:center;justify-content:flex-end;gap:6px;color:var(--sg-text)!important}
       .sg-info-disclosure{position:relative;display:inline-flex}.sg-info-trigger{display:grid;place-items:center;width:19px;height:19px;padding:0;border:0;border-radius:50%;background:transparent;color:var(--sg-muted);font-size:13px;line-height:1;cursor:pointer}.sg-info-trigger:hover,.sg-info-trigger[aria-expanded="true"]{background:var(--sg-soft);color:var(--sg-text)}.sg-info-popover{position:absolute;right:0;top:calc(100% + 7px);z-index:20;width:min(320px,calc(100vw - 40px));padding:13px 14px;border:1px solid color-mix(in srgb,var(--sg-accent) 20%,var(--sg-border));border-radius:9px;background:var(--sg-page);color:var(--sg-text);box-shadow:0 14px 36px color-mix(in srgb,var(--sg-text) 18%,transparent);font-size:12px;line-height:1.58;text-align:left}.sg-info-title{display:block;margin-bottom:7px;font-size:13px}.sg-info-popover p{margin:0;color:var(--sg-muted)}.sg-info-popover p+p{margin-top:7px}.sg-adoption-history{display:grid;gap:10px;margin:0;padding:0;list-style:none;counter-reset:history}.sg-adoption-history li{display:grid;gap:1px;padding-bottom:9px;border-bottom:1px solid var(--sg-border)}.sg-adoption-history li:last-child{padding-bottom:0;border-bottom:0}.sg-adoption-history time,.sg-adoption-history span{color:var(--sg-muted)}.sg-floor-table{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 14px;margin:10px 0 0;padding-top:9px;border-top:1px solid var(--sg-border)}.sg-floor-table dt,.sg-floor-table dd{margin:0;color:var(--sg-muted)}.sg-floor-table .current{color:var(--sg-accent);font-weight:720}
       .sg-weight-chart{position:relative;padding:10px 9px 3px!important;border:1px solid var(--sg-border);border-radius:9px;background:color-mix(in srgb,var(--sg-surface) 72%,transparent)}.sg-weight-chart svg{display:block;width:100%;height:auto;min-height:190px!important}.sg-weight-grid{stroke:var(--sg-border);stroke-width:1}.sg-weight-tick{stroke:var(--sg-border);stroke-width:1}.sg-weight-axis-label{fill:var(--sg-muted);font-size:11px}.sg-weight-line{fill:none;stroke:var(--sg-accent);stroke-width:3.2;stroke-linecap:round;stroke-linejoin:round}.sg-weight-line.incomplete{stroke:var(--sg-muted);stroke-width:2.4;opacity:.52}.sg-weight-line-hit{fill:none;stroke:transparent;stroke-width:16;pointer-events:stroke;cursor:help}.sg-weight-tooltip{position:absolute;z-index:4;max-width:250px;padding:8px 10px;border:1px solid color-mix(in srgb,var(--sg-accent) 22%,var(--sg-border));border-radius:7px;background:var(--sg-page);color:var(--sg-text);box-shadow:0 8px 24px color-mix(in srgb,var(--sg-text) 16%,transparent);font-size:11px;line-height:1.5;pointer-events:none;transform:translate(-50%,calc(-100% - 8px));white-space:normal}.sg-weight-tooltip.below{transform:translate(-50%,8px)}.sg-weight-tooltip small{display:block;color:var(--sg-muted);font-size:10px}.sg-weight-floor{stroke:color-mix(in srgb,var(--sg-accent) 58%,var(--sg-muted));stroke-width:1.5;stroke-dasharray:7 5}.sg-weight-floor-label{fill:var(--sg-muted);font-size:11px;font-weight:650}.sg-weight-node{fill:var(--sg-page);stroke:var(--sg-accent);stroke-width:2.5}.sg-weight-node.adoption{fill:var(--sg-accent);stroke:var(--sg-page);stroke-width:3}.sg-weight-node.current{fill:var(--sg-text);stroke:var(--sg-page);stroke-width:2.5}.sg-weight-node-label{fill:var(--sg-text);font-size:11px;font-weight:700}
       .sg-citation-disclosure{border-top:1px solid var(--sg-border)}.sg-citation-disclosure:last-child{border-bottom:1px solid var(--sg-border)}.sg-citation-disclosure summary{padding:11px 2px;color:var(--sg-muted);cursor:pointer;font-weight:650}.sg-citation-disclosure[open] summary{color:var(--sg-text)}.sg-citation-disclosure-body{padding:1px 2px 13px}.sg-provenance-note{margin:0 0 10px;color:var(--sg-muted);font-size:12px}.sg-citation-messages{display:grid;gap:8px}.sg-citation-message{padding:9px 10px;border-left:3px solid var(--sg-border);background:color-mix(in srgb,var(--sg-soft) 72%,transparent);white-space:pre-wrap;overflow-wrap:anywhere}.sg-citation-message-role{display:block;margin-bottom:3px;color:var(--sg-muted);font-size:11px;text-transform:uppercase}.sg-event-technical{display:grid;grid-template-columns:92px minmax(0,1fr);gap:8px 12px;margin:0;font-size:12px}.sg-event-technical dt{color:var(--sg-muted)}.sg-event-technical dd{display:flex;align-items:flex-start;gap:8px;min-width:0;margin:0}.sg-event-technical code{min-width:0;overflow-wrap:anywhere;color:var(--sg-muted);font:12px/1.55 ui-monospace,SFMono-Regular,Consolas,monospace}.sg-copy-id{flex:0 0 auto;padding:1px 6px;border:1px solid var(--sg-border);border-radius:5px;background:transparent;color:var(--sg-muted);font-size:11px;cursor:pointer}.sg-copy-id:hover{border-color:var(--sg-accent);color:var(--sg-accent)}
-      .sg-citation-dialog-heading{min-width:0;flex:1}.sg-citation-dialog-actions{display:flex;align-items:center;gap:5px;flex:0 0 auto}.sg-citation-status{display:inline-flex;align-items:center;padding:3px 8px;border:1px solid var(--sg-border);border-radius:6px;color:var(--sg-muted);font-size:11px;font-weight:690;white-space:nowrap}.sg-citation-status.adopted{border-color:color-mix(in srgb,var(--sg-accent) 25%,var(--sg-border));background:color-mix(in srgb,var(--sg-accent) 9%,var(--sg-page));color:var(--sg-accent)}.sg-status-info .sg-info-popover{right:-35px}.sg-event-detail-kicker{display:block;margin-bottom:3px;color:var(--sg-accent);font-size:11px;font-weight:720}.sg-event-detail-head h2{margin:0;font-size:16px;line-height:1.4}.sg-event-page-header .sg-event-detail-kicker{margin-bottom:4px}
+      .sg-citation-dialog-heading{min-width:0;flex:1}.sg-citation-dialog-actions{display:flex;align-items:center;gap:6px;flex:0 0 auto}.sg-citation-status{display:inline-flex;align-items:center;gap:6px;height:24px;padding:0 10px 0 8px;border:0;border-radius:999px;background:color-mix(in srgb,var(--sg-text) 6%,var(--sg-page));color:var(--sg-muted);font-size:12px;font-weight:580;line-height:1;white-space:nowrap}.sg-citation-status:before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor;opacity:.75}.sg-citation-status.adopted{background:color-mix(in srgb,var(--sg-accent) 11%,var(--sg-page));color:var(--sg-accent)}.sg-citation-status.adopted:before{opacity:1;box-shadow:0 0 0 2.5px color-mix(in srgb,var(--sg-accent) 20%,transparent)}.sg-status-info .sg-info-popover{right:-35px}.sg-event-detail-kicker{display:block;margin-bottom:3px;color:var(--sg-accent);font-size:11px;font-weight:720}.sg-event-detail-head h2{margin:0;font-size:16px;line-height:1.4}.sg-event-page-header .sg-event-detail-kicker{margin-bottom:4px}
       @media(max-width:560px){.sg-citation-dialog-head{align-items:flex-start}.sg-citation-dialog-actions{gap:2px}.sg-citation-status{font-size:10px}.sg-info-popover{position:fixed;left:12px;right:12px;top:auto;bottom:16px;width:auto}.sg-event-technical{grid-template-columns:1fr}.sg-weight-chart svg{min-height:170px!important}}
     `
 
@@ -580,13 +584,34 @@ window.__ModuleLoader__.load({
       .sg-answer-citations-label{color:var(--dsw-alias-label-secondary,#61666b);font-weight:620;white-space:nowrap}
       .sg-answer-process-link{display:inline-flex;align-items:center;gap:4px;padding:1px 3px;border:0;border-radius:4px;background:transparent;color:var(--dsw-alias-label-tertiary,#8a8f98);font:inherit;cursor:pointer}
       .sg-answer-process-link:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(0,0,0,.04));color:var(--dsw-alias-label-secondary,#61666b)}
+      .sg-inline-cite-host{display:inline}
+      .sg-inline-cite{display:inline;vertical-align:super;margin:0 1px;padding:.5em 1.5px;border:0;border-radius:3px;background:transparent;color:var(--dsw-alias-state-business-primary,#4176e6);font-family:inherit;font-size:.76em;font-weight:600;line-height:0;font-variant-numeric:tabular-nums;cursor:pointer;transition:background-color 140ms ease,color 140ms ease}
+      .sg-inline-cite:hover{background:color-mix(in srgb,var(--dsw-alias-state-business-primary,#4176e6) 10%,transparent);text-decoration:underline;text-underline-offset:2px}
+      .sg-inline-cite:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary,#4176e6);outline-offset:1px}
+      .sg-ref-block{max-width:640px;margin-top:14px;padding-top:10px;border-top:1px solid color-mix(in srgb,var(--dsw-alias-border-l2,rgba(0,0,0,.08)) 80%,transparent);font-size:12.5px;line-height:1.58;color:var(--dsw-alias-label-secondary,#61666b)}
+      .sg-ref-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px}
+      .sg-ref-label{color:var(--dsw-alias-label-tertiary,#8a8f98);font-size:12px;font-weight:600;letter-spacing:.01em}
+      .sg-ref-list{margin:0;padding:0;list-style:none;display:grid;gap:1px}
+      .sg-ref-item{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:baseline;gap:6px 8px;width:100%;padding:4px 6px;margin:0 -6px;border:0;border-radius:6px;background:transparent;color:var(--dsw-alias-label-secondary,#61666b);font:inherit;text-align:left;cursor:pointer;transition:background-color 140ms ease,color 140ms ease}
+      .sg-ref-item:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(0,0,0,.04));color:var(--dsw-alias-label-primary,#0f1115)}
+      .sg-ref-item:hover .sg-ref-title{color:var(--dsw-alias-state-business-primary,#4176e6)}
+      .sg-ref-item:focus-visible,.sg-ref-more-toggle:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary,#4176e6);outline-offset:2px}
+      .sg-ref-num{flex:0 0 auto;min-width:22px;color:var(--dsw-alias-state-business-primary,#4176e6);font-size:12px;font-weight:600;font-variant-numeric:tabular-nums}
+      .sg-ref-title{min-width:0;overflow-wrap:anywhere;white-space:normal;font-size:12.5px;color:var(--dsw-alias-label-primary,#0f1115);transition:color 140ms ease}
+      .sg-ref-meta{flex:0 0 auto;display:inline-flex;align-items:center;gap:6px;color:var(--dsw-alias-label-tertiary,#8a8f98);font-size:11px;white-space:nowrap}
+      .sg-ref-more{margin-top:6px}
+      .sg-ref-more-toggle{display:inline-flex;align-items:center;gap:5px;padding:2px 6px;margin-left:-6px;border:0;border-radius:6px;background:transparent;color:var(--dsw-alias-label-tertiary,#8a8f98);font:inherit;font-size:12px;cursor:pointer;transition:background-color 140ms ease,color 140ms ease}
+      .sg-ref-more-toggle:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(0,0,0,.04));color:var(--dsw-alias-label-secondary,#61666b)}
+      .sg-ref-more-chevron{display:inline-block;font-size:12px;line-height:1;transition:transform 160ms cubic-bezier(.22,1,.36,1)}
+      .sg-ref-more-chevron.open{transform:rotate(90deg)}
       .sg-answer-citations-list{display:flex;flex-wrap:wrap;gap:7px;min-width:0;margin-top:7px}
-      .sg-answer-citation{display:inline-flex;align-items:center;gap:6px;max-width:min(100%,420px);min-width:0;padding:2px 8px;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.1));border-radius:7px;background:var(--dsw-alias-interactive-bg-hover,rgba(0,0,0,.04));color:var(--dsw-alias-label-secondary,#61666b);font:inherit;cursor:pointer}
-      .sg-answer-citation:hover{border-color:var(--dsw-alias-state-business-primary,#4176e6);color:var(--dsw-alias-label-primary,#0f1115)}
+      .sg-answer-citation{display:inline-flex;align-items:center;gap:6px;max-width:min(100%,440px);min-width:0;padding:3px 10px;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.1));border-radius:999px;background:var(--dsw-alias-interactive-bg-hover,rgba(0,0,0,.04));color:var(--dsw-alias-label-secondary,#61666b);font:inherit;cursor:pointer;transition:border-color 140ms ease,background-color 140ms ease,color 140ms ease}
+      .sg-answer-citation:hover{border-color:color-mix(in srgb,var(--dsw-alias-state-business-primary,#4176e6) 65%,transparent);background:color-mix(in srgb,var(--dsw-alias-state-business-primary,#4176e6) 6%,transparent);color:var(--dsw-alias-label-primary,#0f1115)}
       .sg-answer-citation:focus-visible,.sg-answer-process-link:focus-visible,.sg-answer-retrieval-toggle:focus-visible,.sg-retrieved-memory:focus-visible,.sg-retrieved-group>summary:focus-visible,.sg-citation-close:focus-visible,.sg-citation-disclosure summary:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary,#4176e6);outline-offset:2px}
+      .sg-answer-citation-cite{flex:0 0 auto;display:inline-flex;align-items:center;padding:0 5px;border-radius:999px;background:color-mix(in srgb,var(--dsw-alias-state-business-primary,#4176e6) 12%,transparent);color:var(--dsw-alias-state-business-primary,#4176e6);font-size:11px;font-weight:700;line-height:17px;letter-spacing:.01em;font-variant-numeric:tabular-nums}
       .sg-answer-citation-kind{flex:0 0 auto;color:var(--dsw-alias-state-business-primary,#4176e6);font-weight:680}
       .sg-answer-citation-title{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-      .sg-answer-citation-action{flex:0 0 auto;color:var(--dsw-alias-label-tertiary,#8a8f98);font-size:12px}
+      .sg-answer-citation-action{flex:0 0 auto;color:var(--dsw-alias-label-tertiary,#8a8f98);font-size:11px}
       .sg-answer-retrieval{max-width:640px;margin-top:8px;color:var(--dsw-alias-label-tertiary,#8a8f98);font-size:11px;line-height:18px}
       .sg-answer-retrieval-toggle{display:inline-flex;align-items:center;gap:5px;padding:1px 3px;margin-left:-3px;border:0;border-radius:4px;background:transparent;color:inherit;font:inherit;cursor:pointer}
       .sg-answer-retrieval-toggle:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(0,0,0,.04));color:var(--dsw-alias-label-secondary,#61666b)}
@@ -599,9 +624,12 @@ window.__ModuleLoader__.load({
       .sg-retrieved-group>summary{display:flex;align-items:baseline;justify-content:space-between;gap:12px;padding:7px 8px;color:var(--dsw-alias-label-secondary,#61666b);cursor:pointer;list-style:none}.sg-retrieved-group>summary::-webkit-details-marker{display:none}.sg-retrieved-group>summary:before{content:'›';display:inline-block;flex:0 0 auto;color:var(--dsw-alias-label-tertiary,#8a8f98);transition:transform 180ms cubic-bezier(.22,1,.36,1)}.sg-retrieved-group[open]>summary:before{transform:rotate(90deg)}
       .sg-retrieved-group-title{min-width:0;flex:1;font-size:12px;font-weight:680}.sg-retrieved-gate{flex:0 0 auto;color:var(--dsw-alias-label-tertiary,#8a8f98);font-size:11px}.sg-retrieved-gate.sufficient{color:var(--dsw-alias-state-success-primary,#34865d)}
       .sg-retrieved-list{margin:0;padding:0;list-style:none}
-      .sg-retrieved-memory{display:grid;grid-template-columns:20px auto minmax(0,1fr) auto;align-items:center;gap:8px;width:100%;padding:7px 8px;border:0;border-bottom:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.1));background:transparent;color:var(--dsw-alias-label-secondary,#61666b);font:inherit;text-align:left;cursor:pointer}
+      .sg-retrieved-memory{display:grid;grid-template-columns:minmax(22px,auto) auto minmax(0,1fr) auto;align-items:center;gap:8px;width:100%;padding:7px 8px;border:0;border-bottom:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.1));background:transparent;color:var(--dsw-alias-label-secondary,#61666b);font:inherit;text-align:left;cursor:pointer;transition:background-color 120ms ease,color 120ms ease}
       .sg-retrieved-memory:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(0,0,0,.04));color:var(--dsw-alias-label-primary,#0f1115)}
-      .sg-retrieved-index{color:var(--dsw-alias-label-tertiary,#8a8f98);font-variant-numeric:tabular-nums;text-align:right}.sg-retrieved-memory-kind{color:var(--dsw-alias-label-tertiary,#8a8f98);font-weight:650}.sg-retrieved-memory-title{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px}.sg-retrieved-memory-state{color:var(--dsw-alias-label-tertiary,#8a8f98);white-space:nowrap}
+      .sg-retrieved-index{color:var(--dsw-alias-label-tertiary,#8a8f98);font-variant-numeric:tabular-nums;text-align:right}
+      .sg-retrieved-cite{display:inline-flex;align-items:center;justify-content:center;min-width:22px;padding:0;background:transparent;color:var(--dsw-alias-label-secondary,#61666b);font-size:11.5px;font-weight:600;line-height:18px;font-variant-numeric:tabular-nums}
+      .sg-retrieved-cite.adopted{background:transparent;color:var(--dsw-alias-state-business-primary,#4176e6)}
+      .sg-retrieved-memory-kind{color:var(--dsw-alias-label-tertiary,#8a8f98);font-weight:650}.sg-retrieved-memory-title{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px}.sg-retrieved-memory-state{color:var(--dsw-alias-label-tertiary,#8a8f98);white-space:nowrap;font-size:11px}.sg-retrieved-memory-state.adopted{color:var(--dsw-alias-state-business-primary,#4176e6);font-weight:620}
       .sg-retrieved-unavailable{padding:6px 8px;color:var(--dsw-alias-label-tertiary,#8a8f98)}
       .sg-retrieved-final{display:flex;justify-content:space-between;gap:12px;margin-top:6px;padding:8px;border-top:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.1));color:var(--dsw-alias-label-secondary,#61666b);font-weight:650}.sg-retrieved-final span:last-child{color:var(--dsw-alias-label-tertiary,#8a8f98);font-weight:500}
       @keyframes sg-retrieved-in{from{opacity:0;transform:translateY(-3px)}to{opacity:1;transform:translateY(0)}}
@@ -2610,44 +2638,376 @@ window.__ModuleLoader__.load({
         expanded ? h(ShortTermMemoryBlockDetail, { namespace: feed.payload.namespace, block }) : null)
     }
 
-    function RetrievalProcessPanel({ retrievalGroups, retrievedCount, citations, open }) {
-      const adoptedRefs = new Set(citations.map((citation) => citation.evidenceRef))
-      return h('section', { className: 'sg-retrieved-panel', 'aria-label': '本次记忆检索过程' },
+    const turnCitationsFeeds = new Map()
+
+    function turnCitationsFeed(sessionId) {
+      let feed = turnCitationsFeeds.get(sessionId)
+      if (feed) return feed
+      feed = {
+        sessionId,
+        snapshot: { turns: new Map(), loaded: false },
+        listeners: new Set(),
+        request: null,
+        controller: null,
+        signal: '',
+        queuedSignal: '',
+        settleTimer: null,
+      }
+      turnCitationsFeeds.set(sessionId, feed)
+      return feed
+    }
+
+    function publishTurnCitationsFeed(feed, turnsList) {
+      const turns = new Map()
+      for (const entry of Array.isArray(turnsList) ? turnsList : []) {
+        if (Number.isInteger(Number(entry?.turn))) turns.set(Number(entry.turn), entry)
+      }
+      feed.snapshot = { turns, loaded: true }
+      for (const listener of feed.listeners) listener(feed.snapshot)
+    }
+
+    function refreshTurnCitationsFeed(feed, signal, force = false) {
+      if (!force && feed.signal === signal && feed.snapshot.loaded) return feed.request || Promise.resolve()
+      if (feed.request) {
+        if (feed.signal !== signal) feed.queuedSignal = signal
+        return feed.request
+      }
+      feed.signal = signal
+      const controller = new AbortController()
+      feed.controller = controller
+      const run = api('turn-citations', { sessionId: feed.sessionId }, { signal: controller.signal })
+        .then((data) => publishTurnCitationsFeed(feed, data?.turns))
+        .catch(() => {})
+        .finally(() => {
+          if (feed.controller === controller) feed.controller = null
+          if (feed.request === run) feed.request = null
+          const queued = feed.queuedSignal
+          feed.queuedSignal = ''
+          if (queued && queued !== feed.signal) void refreshTurnCitationsFeed(feed, queued, true)
+        })
+      feed.request = run
+      return run
+    }
+
+    function useTurnCitationsSnapshot(sessionId, turnNumber, useSession, enabled) {
+      const hasSession = Boolean(enabled && sessionId && typeof useSession === 'function')
+      const sessionSignal = typeof useSession === 'function' ? useSession((state) => {
+        let latestTurn = 0
+        for (const t of state.turnEnds?.keys?.() || []) latestTurn = Math.max(latestTurn, Number(t) || 0)
+        return String(latestTurn) + ':' + (state.running ? 'running' : 'idle')
+      }) : ''
+      const feed = hasSession ? turnCitationsFeed(sessionId) : null
+      const [snapshot, setSnapshot] = React.useState(() => (feed ? feed.snapshot : null))
+      React.useEffect(() => {
+        if (!feed) return undefined
+        feed.listeners.add(setSnapshot)
+        setSnapshot(feed.snapshot)
+        return () => {
+          feed.listeners.delete(setSnapshot)
+          if (feed.listeners.size === 0) {
+            if (feed.settleTimer !== null) {
+              window.clearTimeout(feed.settleTimer)
+              feed.settleTimer = null
+            }
+            feed.controller?.abort()
+            feed.controller = null
+            feed.queuedSignal = ''
+          }
+        }
+      }, [feed])
+      React.useEffect(() => {
+        if (!feed) return undefined
+        void refreshTurnCitationsFeed(feed, sessionSignal, true)
+        if (sessionSignal.endsWith(':idle')) {
+          if (feed.settleTimer !== null) window.clearTimeout(feed.settleTimer)
+          feed.settleTimer = window.setTimeout(() => {
+            feed.settleTimer = null
+            void refreshTurnCitationsFeed(feed, sessionSignal, true)
+          }, 380)
+        }
+        return undefined
+      }, [feed, sessionSignal])
+      if (!hasSession || !snapshot) return null
+      return snapshot.turns.get(Number(turnNumber)) || null
+    }
+
+    function citeBadgeText(cite) {
+      return String(cite || '').replace(/^\[|\]$/g, '')
+    }
+
+    function citationDisplayLabel(citation) {
+      if (Number.isInteger(citation?.displayIndex) && citation.displayIndex > 0) return '[' + citation.displayIndex + ']'
+      return citation?.cite ? citeBadgeText(citation.cite) : ''
+    }
+
+    function normalizeInlineTurnSnapshot(snapshot) {
+      if (!snapshot || !Array.isArray(snapshot.items) || snapshot.items.length === 0) return null
+      const adoptedList = Array.isArray(snapshot.adoptedCites) ? snapshot.adoptedCites : []
+      const adoptedOrder = new Map()
+      for (const cite of adoptedList) {
+        if (!adoptedOrder.has(cite)) adoptedOrder.set(cite, adoptedOrder.size + 1)
+      }
+      const itemByCite = new Map()
+      const allMemories = []
+      for (const item of snapshot.items) {
+        const raw = item?.target?.citation
+        if (!raw) continue
+        const displayIndex = adoptedOrder.get(item.cite) || null
+        const memory = {
+          ...raw,
+          namespace: item.target?.namespace || raw.namespace || snapshot.namespace,
+          workspace: item.target?.workspace || raw.workspace,
+          cite: item.cite,
+          displayIndex,
+          origin: item.origin || 'search',
+          batchId: 'turn:' + snapshot.turn + ':' + (item.cite || raw.id),
+        }
+        itemByCite.set(item.cite, memory)
+        allMemories.push(memory)
+      }
+      const citations = allMemories
+        .filter((memory) => memory.displayIndex !== null)
+        .sort((left, right) => left.displayIndex - right.displayIndex)
+      const rawGroups = Array.isArray(snapshot.retrievalGroups) ? snapshot.retrievalGroups : []
+      let searchRound = 0
+      const seenBeforeExpand = new Set()
+      const retrievalGroups = []
+      for (let index = 0; index < rawGroups.length; index++) {
+        const group = rawGroups[index]
+        const origin = group?.origin || 'search'
+        const memories = (Array.isArray(group?.cites) ? group.cites : [])
+          .map((cite) => itemByCite.get(cite))
+          .filter(Boolean)
+        if (memories.length === 0) continue
+        if (origin === 'expand' && memories.every((memory) => seenBeforeExpand.has(memory.cite))) continue
+        for (const memory of memories) seenBeforeExpand.add(memory.cite)
+        if (origin === 'search') searchRound += 1
+        const title = origin === 'auto'
+          ? '自动召回 · 提供 ' + memories.length + ' 条'
+          : origin === 'expand'
+            ? '展开记忆详情 · ' + memories.length + ' 条'
+            : '第 ' + searchRound + ' 轮主动检索 · 返回 ' + memories.length + ' 条'
+        retrievalGroups.push({
+          batchId: 'inline:' + snapshot.turn + ':' + index + ':' + origin,
+          seq: index,
+          origin,
+          title,
+          count: memories.length,
+          memories,
+        })
+      }
+      if (retrievalGroups.length === 0 && allMemories.length > 0) {
+        retrievalGroups.push({
+          batchId: 'inline:' + snapshot.turn + ':all',
+          seq: 0,
+          origin: 'search',
+          title: '本轮参考记忆 · ' + allMemories.length + ' 条',
+          count: allMemories.length,
+          memories: allMemories,
+        })
+      }
+      const autoCount = allMemories.filter((memory) => memory.origin === 'auto').length
+      const searchCount = allMemories.length - autoCount
+      return {
+        mode: 'inline',
+        turn: snapshot.turn,
+        citations,
+        retrievedCount: allMemories.length,
+        autoCount,
+        searchCount,
+        retrievalGroups,
+      }
+    }
+
+    function decorateInlineCitationsInRoot(root, citeMap, onOpen, restorers) {
+      if (!root || typeof document === 'undefined' || typeof document.createTreeWalker !== 'function') return
+      const skipSelector = 'code, pre, a, button, textarea, input, script, style, [data-sg-inline-cite-host], [data-sg-inline-cite]'
+      const walker = document.createTreeWalker(root, 4)
+      const textNodes = []
+      let current = walker.nextNode()
+      while (current) {
+        const value = current.nodeValue || ''
+        if (value.includes('[M') || value.includes('[ M')) {
+          const parent = current.parentElement
+          if (parent && !parent.closest(skipSelector)) textNodes.push(current)
+        }
+        current = walker.nextNode()
+      }
+      const pattern = /\[\s*(M[1-9]\d*(?:\s*[,，、]\s*M[1-9]\d*)*)\s*\]/gu
+      for (const node of textNodes) {
+        const text = node.nodeValue || ''
+        pattern.lastIndex = 0
+        let lastIndex = 0
+        let matchedAny = false
+        const fragment = document.createDocumentFragment()
+        let match = pattern.exec(text)
+        while (match) {
+          const codes = [...match[1].matchAll(/M[1-9]\d*/gu)].map((item) => '[' + item[0] + ']')
+          const resolvedItems = codes.map((code) => ({ code, citation: citeMap.get(code) || null }))
+          if (resolvedItems.some((item) => item.citation)) {
+            if (match.index > lastIndex) fragment.appendChild(document.createTextNode(text.slice(lastIndex, match.index)))
+            for (const entry of resolvedItems) {
+              if (!entry.citation) {
+                fragment.appendChild(document.createTextNode(entry.code))
+                continue
+              }
+              const citation = entry.citation
+              const label = citationDisplayLabel(citation)
+              const button = document.createElement('button')
+              button.type = 'button'
+              button.className = 'sg-inline-cite'
+              button.dataset.sgInlineCite = String(citation.displayIndex || '')
+              button.dataset.sgCiteKey = citation.cite
+              button.textContent = label
+              button.title = '引用 ' + label + '：' + (citation.title || citationKindLabel(citation))
+              button.setAttribute('aria-label', '查看记忆引用 ' + label + '：' + (citation.title || ''))
+              button.addEventListener('click', (event) => {
+                event.preventDefault()
+                event.stopPropagation()
+                onOpen(citation)
+              })
+              fragment.appendChild(button)
+            }
+            matchedAny = true
+            lastIndex = match.index + match[0].length
+          }
+          match = pattern.exec(text)
+        }
+        if (!matchedAny || !node.parentNode) continue
+        if (lastIndex < text.length) fragment.appendChild(document.createTextNode(text.slice(lastIndex)))
+        const host = document.createElement('span')
+        host.className = 'sg-inline-cite-host'
+        host.dataset.sgInlineCiteHost = 'true'
+        host.appendChild(fragment)
+        node.parentNode.replaceChild(host, node)
+        restorers.push({ host, original: node })
+      }
+    }
+
+    function useInlineProseCitations(tailRef, turnNumber, citations, enabled, openRef) {
+      const signature = enabled && Array.isArray(citations) && citations.length
+        ? citations.map((item) => item.cite + '=' + item.displayIndex + ':' + (item.title || '')).join('|')
+        : ''
+      React.useEffect(() => {
+        if (!signature || typeof document === 'undefined') return undefined
+        const tailEl = tailRef.current
+        if (!tailEl || typeof tailEl.closest !== 'function') return undefined
+        const turnText = String(turnNumber)
+        const citeMap = new Map(citations.map((item) => [item.cite, item]))
+        const restorers = []
+        const applyPass = () => {
+          try {
+            const seat = tailEl.closest('[data-chat-turn]')
+            const list = seat?.parentElement || document
+            const targets = Array.from(list.querySelectorAll('[data-chat-turn="' + turnText + '"][data-chat-flow-kind="assistant-step"]'))
+            for (const target of targets) {
+              decorateInlineCitationsInRoot(target, citeMap, (citation) => openRef.current?.(citation, true), restorers)
+            }
+          } catch {}
+        }
+        applyPass()
+        let observer = null
+        try {
+          const seat = tailEl.closest('[data-chat-turn]')
+          const list = seat?.parentElement
+          if (list && typeof MutationObserver === 'function') {
+            let scheduled = false
+            observer = new MutationObserver(() => {
+              if (scheduled) return
+              scheduled = true
+              window.requestAnimationFrame(() => {
+                scheduled = false
+                applyPass()
+              })
+            })
+            observer.observe(list, { childList: true, subtree: true, characterData: true })
+          }
+        } catch {}
+        return () => {
+          observer?.disconnect()
+          for (let index = restorers.length - 1; index >= 0; index--) {
+            const entry = restorers[index]
+            try {
+              if (entry.host.parentNode) entry.host.parentNode.replaceChild(entry.original, entry.host)
+            } catch {}
+          }
+        }
+      }, [signature, turnNumber])
+    }
+
+    function inlineReferenceToggleLabel(matched) {
+      const total = Number(matched.retrievedCount || 0)
+      const autoCount = Number(matched.autoCount || 0)
+      const searchCount = Number(matched.searchCount || 0)
+      if (autoCount > 0 && searchCount > 0) {
+        return '本轮参考 ' + total + ' 条记忆（自动召回 ' + autoCount + ' · 主动检索 ' + searchCount + '）· 未引用'
+      }
+      if (autoCount > 0) return '自动召回 ' + autoCount + ' 条参考记忆 · 未引用'
+      return '主动检索 ' + total + ' 条参考记忆 · 未引用'
+    }
+
+    function RetrievalProcessPanel({ retrievalGroups, retrievedCount, citations, open, mode = 'legacy' }) {
+      const isInline = mode === 'inline'
+      const adoptedRefs = new Set(citations.map((citation) => isInline && citation.cite ? citation.cite : citation.evidenceRef))
+      const inlineCountText = retrievalGroups.length > 1
+        ? retrievalGroups.length + ' 步 · 共参考 ' + retrievedCount + ' 条'
+        : '共参考 ' + retrievedCount + ' 条'
+      return h('section', { className: 'sg-retrieved-panel', 'aria-label': isInline ? '本轮参考记忆' : '本次记忆检索过程' },
         h('div', { className: 'sg-retrieved-heading' },
-          h('strong', null, '检索过程'),
-          h('span', null, retrievalGroups.length + ' 轮 · 共返回 ' + retrievedCount + ' 条')),
+          h('strong', null, isInline ? '本轮参考记忆' : '检索过程'),
+          h('span', null, isInline
+            ? inlineCountText
+            : retrievalGroups.length + ' 轮 · 共返回 ' + retrievedCount + ' 条')),
         retrievalGroups.map((group, groupIndex) => {
-          const gateLabel = evidenceGateLabel(group)
-          return h('details', { key: group.batchId || group.seq, className: 'sg-retrieved-group' },
+          const gateLabel = isInline ? '' : evidenceGateLabel(group)
+          const groupTitle = group.title || (retrievalGroupLabel(groupIndex) + ' · 返回 ' + group.count + ' 条')
+          return h('details', { key: group.batchId || group.seq, className: 'sg-retrieved-group', open: isInline && retrievalGroups.length <= 2 ? true : undefined },
             h('summary', null,
-              h('span', { className: 'sg-retrieved-group-title' }, retrievalGroupLabel(groupIndex) + ' · 返回 ' + group.count + ' 条'),
+              h('span', { className: 'sg-retrieved-group-title' }, groupTitle),
               gateLabel ? h('span', { className: 'sg-retrieved-gate ' + (group.verdict === 'sufficient' ? 'sufficient' : '') }, gateLabel) : null),
             group.memories.length ? h('ol', { className: 'sg-retrieved-list' }, group.memories.map((memory, memoryIndex) => {
               const action = citationActionLabel(memory)
-              const adopted = adoptedRefs.has(memory.evidenceRef)
-              const state = adopted ? '最终采用' : '检索到 · 未采用'
-              return h('li', { key: memory.batchId + ':' + memory.evidenceRef }, h('button', { type: 'button', className: 'sg-retrieved-memory', title: memory.evidenceRef, onClick: () => open(memory, adopted) },
-                h('span', { className: 'sg-retrieved-index', 'aria-hidden': 'true' }, memoryIndex + 1 + '.'),
+              const adoptedKey = isInline && memory.cite ? memory.cite : memory.evidenceRef
+              const adopted = adoptedRefs.has(adoptedKey)
+              const state = isInline
+                ? adopted ? '回答引用' : (memory.origin === 'auto' ? '自动召回 · 未引用' : '检索参考 · 未引用')
+                : adopted ? '最终采用' : '检索到 · 未采用'
+              return h('li', { key: (memory.batchId || group.batchId) + ':' + (memory.cite || memory.evidenceRef) }, h('button', { type: 'button', className: 'sg-retrieved-memory', title: memory.evidenceRef, onClick: () => open(memory, adopted) },
+                isInline
+                  ? (adopted && memory.displayIndex
+                    ? h('span', { className: 'sg-retrieved-cite adopted' }, citationDisplayLabel(memory))
+                    : h('span', { className: 'sg-retrieved-index', 'aria-hidden': 'true' }, '•'))
+                  : h('span', { className: 'sg-retrieved-index', 'aria-hidden': 'true' }, memoryIndex + 1 + '.'),
                 h('span', { className: 'sg-retrieved-memory-kind' }, citationKindLabel(memory)),
                 h('span', { className: 'sg-retrieved-memory-title' }, memory.title),
-                h('span', { className: 'sg-retrieved-memory-state' }, action ? action + ' · ' + state : state)))
+                h('span', { className: 'sg-retrieved-memory-state' + (isInline && adopted ? ' adopted' : '') }, action ? action + ' · ' + state : state)))
             })) : h('div', { className: 'sg-retrieved-unavailable' }, group.count === 0 ? '本轮检索没有返回匹配记忆。' : '这条历史回执未保存候选摘要。'))
         }),
-        h('div', { className: 'sg-retrieved-final' }, h('span', null, '最终采用 ' + citations.length + ' 条'), h('span', null, '检索命中不会自动强化记忆')))
+        h('div', { className: 'sg-retrieved-final' },
+          h('span', null, isInline ? '回答引用 ' + citations.length + ' 条' : '最终采用 ' + citations.length + ' 条'),
+          h('span', null, isInline ? '仅回答引用的记忆会强化' : '检索命中不会自动强化记忆')))
     }
 
     function MemoryCitationTail({ matched, turn, seq, sessionId, useSession, useSessions, useWorkspaces, usePluginSettings, onOpenGraphNode }) {
       // DSH 0.1.7 renders this list slot with owner props; older chain slots supply matched.
-      matched = matched || selectMemoryCitations({ turn, seq })
-      const citations = matched.citations
-      const retrievedCount = matched.retrievedCount
-      const retrievalGroups = matched.retrievalGroups
+      const legacyMatched = matched || selectMemoryCitations({ turn, seq })
       const pluginSettings = usePluginSettings ? usePluginSettings((state) => state) : null
+      const showRetrieval = retrievalStatusVisible(pluginSettings)
+      const hasLegacyData = legacyMatched.citations.length > 0 || legacyMatched.retrievalGroups.length > 0
+      const inlineSnapshot = useTurnCitationsSnapshot(sessionId, legacyMatched.turn, useSession, showRetrieval && !hasLegacyData)
+      const inlineMatched = normalizeInlineTurnSnapshot(inlineSnapshot)
+      const resolved = hasLegacyData ? { ...legacyMatched, mode: 'legacy' } : (inlineMatched || { ...legacyMatched, mode: 'legacy' })
+      const isInline = resolved.mode === 'inline'
+      const citations = resolved.citations
+      const retrievedCount = resolved.retrievedCount
+      const retrievalGroups = resolved.retrievalGroups
       const [showRetrieved, setShowRetrieved] = React.useState(false)
       const [selected, setSelected] = React.useState(null)
       const [detail, setDetail] = React.useState(null)
       const [loading, setLoading] = React.useState(false)
       const [error, setError] = React.useState('')
+      const tailRef = typeof React.useRef === 'function' ? React.useRef(null) : { current: null }
+      const openRef = typeof React.useRef === 'function' ? React.useRef(null) : { current: null }
       const close = () => { setSelected(null); setDetail(null); setError(''); setLoading(false) }
       const openGraphNode = (nodeId, event) => {
         event?.stopPropagation?.()
@@ -2666,7 +3026,7 @@ window.__ModuleLoader__.load({
         }).catch((reason) => setError('暂时无法打开对应的知识图谱节点：' + String(reason?.message || reason)))
       }
       const open = (citation, adopted = true) => {
-        setSelected({ ...citation, adopted })
+        setSelected({ ...citation, adopted, inlineMode: isInline })
         setDetail(null)
         setError('')
         setLoading(true)
@@ -2675,6 +3035,8 @@ window.__ModuleLoader__.load({
           .catch((reason) => setError(String(reason?.message || reason)))
           .finally(() => setLoading(false))
       }
+      openRef.current = open
+      useInlineProseCitations(tailRef, resolved.turn, citations, showRetrieval && isInline && citations.length > 0, openRef)
       React.useEffect(() => {
         if (!selected) return undefined
         const onKeyDown = (event) => {
@@ -2685,11 +3047,45 @@ window.__ModuleLoader__.load({
         document.addEventListener('keydown', onKeyDown)
         return () => document.removeEventListener('keydown', onKeyDown)
       }, [selected])
+      const selectedStatusLabel = selected
+        ? selected.inlineMode
+          ? (selected.adopted ? '回答已引用' : (selected.origin === 'auto' ? '自动召回 · 未引用' : '检索参考 · 未引用'))
+          : (selected.adopted ? '已用于回答' : '检索候选 · 未采用')
+        : ''
+      const selectedKicker = selected
+        ? (selected.inlineMode && selected.displayIndex ? '引用 ' + citationDisplayLabel(selected) + ' · ' : '') + citationKindLabel(selected)
+        : ''
+      const uncitedCount = Math.max(0, retrievedCount - citations.length)
+      const inlineMoreLabel = uncitedCount > 0
+        ? '查看检索过程（另有 ' + uncitedCount + ' 条未引用）'
+        : '查看检索过程'
       return h(React.Fragment, null,
         shortTermStatusVisible(pluginSettings)
-          ? h(ShortTermMemoryTurnStatus, { matched, sessionId, useSession, useSessions, useWorkspaces })
+          ? h(ShortTermMemoryTurnStatus, { matched: legacyMatched, sessionId, useSession, useSessions, useWorkspaces })
           : null,
-        retrievalStatusVisible(pluginSettings) && citations.length ? h('div', { className: 'sg-answer-citations', 'data-testid': 'stratagate-answer-citations' },
+        showRetrieval && citations.length && isInline ? h('div', { ref: tailRef, className: 'sg-ref-block', 'data-testid': 'stratagate-answer-citations' },
+          h('div', { className: 'sg-ref-head' },
+            h('span', { className: 'sg-ref-label' }, '参考记忆 · ' + citations.length)),
+          h('ol', { className: 'sg-ref-list' }, citations.map((citation) => {
+            const action = citationActionLabel(citation) || (citation.origin === 'auto' ? '自动召回' : '')
+            const metaText = [citationKindLabel(citation), action].filter(Boolean).join(' · ')
+            return h('li', { key: citation.batchId + ':' + (citation.cite || citation.evidenceRef) },
+              h('button', {
+                type: 'button',
+                className: 'sg-ref-item',
+                title: citation.evidenceRef,
+                onClick: () => open(citation, true),
+              },
+                h('span', { className: 'sg-ref-num' }, citationDisplayLabel(citation)),
+                h('span', { className: 'sg-ref-title' }, citation.title),
+                h('span', { className: 'sg-ref-meta' }, metaText)))
+          })),
+          retrievalGroups.length ? h('div', { className: 'sg-ref-more' },
+            h('button', { type: 'button', className: 'sg-ref-more-toggle sg-answer-process-link', 'aria-expanded': showRetrieved, onClick: () => setShowRetrieved((value) => !value) },
+              h('span', { className: 'sg-ref-more-chevron ' + (showRetrieved ? 'open' : ''), 'aria-hidden': 'true' }, '▸'),
+              h('span', null, inlineMoreLabel)),
+            showRetrieved ? h(RetrievalProcessPanel, { retrievalGroups, retrievedCount, citations, open, mode: resolved.mode }) : null) : null) : null,
+        showRetrieval && citations.length && !isInline ? h('div', { ref: tailRef, className: 'sg-answer-citations', 'data-testid': 'stratagate-answer-citations' },
           h('div', { className: 'sg-answer-citations-head' },
             h('span', { className: 'sg-answer-citations-label' }, '本回答采用了 ' + citations.length + ' 条记忆'),
             retrievalGroups.length ? h('button', { type: 'button', className: 'sg-answer-process-link', 'aria-expanded': showRetrieved, onClick: () => setShowRetrieved((value) => !value) },
@@ -2702,19 +3098,20 @@ window.__ModuleLoader__.load({
               h('span', { className: 'sg-answer-citation-title' }, citation.title),
               action ? h('span', { className: 'sg-answer-citation-action' }, action) : null)
           })),
-          showRetrieved && retrievalGroups.length ? h(RetrievalProcessPanel, { retrievalGroups, retrievedCount, citations, open }) : null) : null,
-        retrievalStatusVisible(pluginSettings) && citations.length === 0 && retrievalGroups.length > 0 ? h('div', { className: 'sg-answer-retrieval', 'data-testid': 'stratagate-answer-retrieval-note' },
-          h('button', { type: 'button', className: 'sg-answer-retrieval-toggle', 'aria-expanded': showRetrieved, onClick: () => setShowRetrieved((value) => !value) },
-            h('span', null, '检索 ' + retrievalGroups.length + ' 轮 · 返回 ' + retrievedCount + ' 条 · 未采用'),
-            h('span', { className: 'sg-answer-retrieval-chevron ' + (showRetrieved ? 'open' : ''), 'aria-hidden': 'true' }, '›')),
-          showRetrieved ? h(RetrievalProcessPanel, { retrievalGroups, retrievedCount, citations, open }) : null) : null,
-        retrievalStatusVisible(pluginSettings) && selected ? h('div', { className: 'sg-citation-overlay', onMouseDown: (event) => { if (event.target === event.currentTarget) close() } },
+          showRetrieved && retrievalGroups.length ? h(RetrievalProcessPanel, { retrievalGroups, retrievedCount, citations, open, mode: resolved.mode }) : null) : null,
+        showRetrieval && citations.length === 0 && retrievalGroups.length > 0 ? h('div', { className: isInline ? 'sg-ref-block sg-answer-retrieval' : 'sg-answer-retrieval', 'data-testid': 'stratagate-answer-retrieval-note' },
+          h('button', { type: 'button', className: isInline ? 'sg-ref-more-toggle sg-answer-retrieval-toggle' : 'sg-answer-retrieval-toggle', 'aria-expanded': showRetrieved, onClick: () => setShowRetrieved((value) => !value) },
+            isInline ? h('span', { className: 'sg-ref-more-chevron ' + (showRetrieved ? 'open' : ''), 'aria-hidden': 'true' }, '▸') : null,
+            h('span', null, isInline ? inlineReferenceToggleLabel(resolved) : '检索 ' + retrievalGroups.length + ' 轮 · 返回 ' + retrievedCount + ' 条 · 未采用'),
+            !isInline ? h('span', { className: 'sg-answer-retrieval-chevron ' + (showRetrieved ? 'open' : ''), 'aria-hidden': 'true' }, '›') : null),
+          showRetrieved ? h(RetrievalProcessPanel, { retrievalGroups, retrievedCount, citations, open, mode: resolved.mode }) : null) : null,
+        showRetrieval && selected ? h('div', { className: 'sg-citation-overlay', onMouseDown: (event) => { if (event.target === event.currentTarget) close() } },
           h(InfoPopoverGroup, null, h('section', { className: 'sg-citation-dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': citationKindLabel(selected) + ' 详情' },
             h('header', { className: 'sg-citation-dialog-head' },
-              h('div', { className: 'sg-citation-dialog-heading' }, h('div', { className: 'sg-citation-dialog-kicker' }, citationKindLabel(selected)), h('h3', { className: 'sg-citation-dialog-title' }, (selected.kind === 'event' ? detail?.events?.find((item) => item.id === selected.id)?.title || detail?.events?.[0]?.title : '') || selected.title), selected.kind === 'event' ? h(EventMetadata, { event: detail?.events?.find((item) => item.id === selected.id) || detail?.events?.[0], nodes: detail?.relatedNodes || [], onNode: openGraphNode }) : null),
+              h('div', { className: 'sg-citation-dialog-heading' }, h('div', { className: 'sg-citation-dialog-kicker' }, selectedKicker), h('h3', { className: 'sg-citation-dialog-title' }, (selected.kind === 'event' ? detail?.events?.find((item) => item.id === selected.id)?.title || detail?.events?.[0]?.title : '') || selected.title), selected.kind === 'event' ? h(EventMetadata, { event: detail?.events?.find((item) => item.id === selected.id) || detail?.events?.[0], nodes: detail?.relatedNodes || [], onNode: openGraphNode }) : null),
               h('div', { className: 'sg-citation-dialog-actions' },
-                h('span', { className: 'sg-citation-status ' + (selected.adopted ? 'adopted' : 'retrieved') }, selected.adopted ? '已用于回答' : '检索候选 · 未采用'),
-                selected.adopted ? h(InfoPopover, { label: '本次采用说明', className: 'sg-status-info' }, h('p', null, '只有标记为本次采用的记忆内容参与了本次回答；关联信息和来源内容仅用于查看与追溯依据。')) : null,
+                h('span', { className: 'sg-citation-status ' + (selected.adopted ? 'adopted' : 'retrieved') }, selectedStatusLabel),
+                selected.adopted ? h(InfoPopover, { label: '本次采用说明', className: 'sg-status-info' }, h('p', null, selected.inlineMode ? '回答通过编号显式引用了该记忆并已强化；关联信息和原文仅供核对。' : '只有标记为本次采用的记忆内容参与了本次回答；关联信息和来源内容仅用于查看与追溯依据。')) : null,
                 h('button', { type: 'button', className: 'sg-citation-close', onClick: close, 'aria-label': '关闭记忆详情' }, '×'))),
             h('div', { className: 'sg-citation-dialog-body' }, loading ? h('div', { className: 'sg-citation-loading' }, '正在读取来源…') : error ? h('div', { className: 'sg-citation-error' }, error) : h(CitationDetail, { citation: selected, detail, adopted: selected.adopted, onNode: openGraphNode }))))) : null)
     }
@@ -3021,19 +3418,62 @@ window.__ModuleLoader__.load({
       return { value: happened || event.temporal?.mentionedAt || event.createdAt, known: Boolean(happened) }
     }
 
+    function NodeTypeIcon({ type, color }) {
+      const common = {
+        width: 12,
+        height: 12,
+        viewBox: '0 0 16 16',
+        fill: 'none',
+        stroke: color || 'currentColor',
+        strokeWidth: 1.75,
+        strokeLinecap: 'round',
+        strokeLinejoin: 'round',
+        className: 'sg-entity-icon',
+        'aria-hidden': 'true',
+      }
+      if (type === 'person') {
+        return h('svg', common,
+          h('circle', { cx: 8, cy: 5.2, r: 2.7 }),
+          h('path', { d: 'M3.2 13.5c.6-2.5 2.5-3.8 4.8-3.8s4.2 1.3 4.8 3.8' }))
+      }
+      if (type === 'project') {
+        return h('svg', common,
+          h('path', { d: 'M2.2 4.5a1.3 1.3 0 0 1 1.3-1.3h2.9l1.3 1.5h4.8a1.3 1.3 0 0 1 1.3 1.3v5.7a1.3 1.3 0 0 1-1.3 1.3h-9a1.3 1.3 0 0 1-1.3-1.3z' }))
+      }
+      if (type === 'organization') {
+        return h('svg', common,
+          h('rect', { x: 3, y: 2.5, width: 10, height: 11, rx: 1.4 }),
+          h('path', { d: 'M6 5.5h.01M10 5.5h.01M6 8.5h.01M10 8.5h.01M6.8 13.5V11h2.4v2.5' }))
+      }
+      if (type === 'tool') {
+        return h('svg', common,
+          h('path', { d: 'M10.8 2.6a3.3 3.3 0 0 0-3.7 4.6L3 11.3a1.2 1.2 0 0 0 1.7 1.7l4.1-4.1a3.3 3.3 0 0 0 4.6-3.7l-1.9 1.9-1.9-1.9 1.9-1.9z' }))
+      }
+      if (type === 'place') {
+        return h('svg', common,
+          h('path', { d: 'M8 14s4.5-3.6 4.5-7.4a4.5 4.5 0 1 0-9 0C3.5 10.4 8 14 8 14z' }),
+          h('circle', { cx: 8, cy: 6.6, r: 1.5 }))
+      }
+      return h('svg', common, h('circle', { cx: 8, cy: 8, r: 2.8 }))
+    }
+
     function NodePill({ node, onClick }) {
       const meta = NODE_META[node.type] || ['实体', '#64748b', '•']
-      return h('button', {
-        type: 'button',
-        className: 'sg-entity-pill',
+      const props = {
+        className: 'sg-entity-pill sg-entity-pill-linked',
+        style: { '--sg-pill-color': meta[1] },
         onPointerDown: (event) => event.stopPropagation(),
         onClick: (event) => { event.stopPropagation(); onClick?.(event) },
-        title: '在知识图谱中查看 ' + node.name,
-      }, h('span', { style: { color: meta[1] }, 'aria-hidden': 'true' }, meta[2]), node.name)
+        title: (meta[0] || '实体') + ' · 在知识图谱中查看 ' + node.name,
+      }
+      const icon = h(NodeTypeIcon, { type: node.type, color: meta[1] })
+      return h('button', { type: 'button', ...props }, icon, h('span', null, node.name))
     }
 
     function StaticEntityPill({ name }) {
-      return h('span', { className: 'sg-entity-pill sg-entity-pill-static' }, name)
+      return h('span', { className: 'sg-entity-pill sg-entity-pill-static' },
+        h(NodeTypeIcon, { type: 'person', color: 'currentColor' }),
+        h('span', null, name))
     }
 
     function NodeSummaryBubble({ node, x, y, width, height = 560, onViewDetails }) {

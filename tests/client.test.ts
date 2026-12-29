@@ -48,7 +48,7 @@ function loadSupportHelpers(stateValues: unknown[] = [], globals: Record<string,
     "    exports.name = 'stratagate-dsh'",
     "    exports.__test = { feedbackEmailUrl, copyReportAndComposeEmail, handleFeedbackEmailResult, HeaderStarLink, loadStarCount, formatStarCount, GitHubMarkIcon, StrataGateMark, GITHUB_FEEDBACK_ENABLED, FEEDBACK_EMAIL, EMAIL_BODY_HINT, feedbackDraftMarkdown, restoreFeedbackDraftValues, shouldExpandFeedbackPreview, handleFeedbackIssueResult, issueUrl, buildSupportReport, copyReportAndOpenIssue, downloadSupportReport, readFeedbackDeepLink, readFeedbackNavigationState, readNewFeedbackNavigationState, readGraphNodeNavigationState, readGraphNodeDeepLink, consumeFeedbackDeepLink, consumeGraphNodeDeepLink, feedbackLinkTarget, navigateToFeedback, navigateToGraphNode, installFeedbackLinkNavigation, NodePill, StaticEntityPill, EventMetadata, MemoryWeightTrajectory, ProcessingStatus, summaryUnavailable, SummaryUnavailable, TopicBootstrapNotice, taskStatus, OverviewPage, ProfilePage, ProfileLimitSettings, SettingsPage, SupportPage, ISSUE_URL, ISSUE_BODY_HINT, FEEDBACK_AI_PROMPT, apply }; exports.name = 'stratagate-dsh'",
   ).replace('exports.__test = {', 'exports.__test = { hostSessionOrder, mostRecentlyMessagedSessionId, readHostStorage, workspaceOptionLabel, shortTermFeed, refreshShortTermFeed, workspaceProjectKey, projectName, RetrievalModelSettings, MoreHome, DisplayPage, DailyNotesPage, DailyNotesSettings, renderDailyMarkdown, dailyRelative, dailyInline, DreamingPanel, overviewRuntimeState, MemoryPage, LongTermPage, ShortTermPage, BlockLayerPanel, visibleBlockLevel, BlockSelectionFeedback,')
-  .replace('exports.__test = {', 'exports.__test = { SystemPage, EventDetail, EventMemoryDetails, EventProvenanceTabs, EventDossierRail,')
+  .replace('exports.__test = {', 'exports.__test = { turnCitationsFeed, refreshTurnCitationsFeed, normalizeInlineTurnSnapshot, MemoryCitationTail, RetrievalProcessPanel, SystemPage, EventDetail, EventMemoryDetails, EventProvenanceTabs, EventDossierRail,')
   let definition: any
   runInNewContext(instrumented, {
     Blob,
@@ -70,6 +70,7 @@ function loadSupportHelpers(stateValues: unknown[] = [], globals: Record<string,
     useRef: (initial: unknown) => ({ current: initial }),
   }
   const plugin = definition.factory((name: string) => {
+    if (name === '@deepseek-ai/dsh-client-ui-primitives' && globals.primitives) return globals.primitives
     if (name !== 'react') throw new Error(`unexpected client dependency: ${name}`)
     return React
   })
@@ -100,6 +101,76 @@ function deepElementProps(tree: unknown): any[] {
 }
 
 describe('StrataGate Web client contract', () => {
+  it('renders inline citations from the turn snapshot and keeps unquoted references collapsed', async () => {
+    const items = ['auto', 'search'].map((origin, index) => ({
+      cite: `[M${index + 1}]`, origin,
+      target: { namespace: 'workspace', citation: { kind: 'event', id: `e${index}`, title: `记忆${index}`, detailKind: 'eventId', evidenceRef: `event:e${index}` } },
+    }))
+    const snapshot = { turn: 7, items, adoptedCites: ['[M1]'], retrievalGroups: [{ origin: 'auto', cites: ['[M1]'] }, { origin: 'search', cites: ['[M2]'] }] }
+    const fetch = vi.fn(async (_url: string) => ({ ok: true, json: async () => ({ turns: [snapshot] }) }))
+    const stateValues: unknown[] = []
+    const { turnCitationsFeed, refreshTurnCitationsFeed, normalizeInlineTurnSnapshot, MemoryCitationTail, RetrievalProcessPanel } = loadSupportHelpers(stateValues, { fetch, AbortController })
+    const feed = turnCitationsFeed('session-1')
+    await refreshTurnCitationsFeed(feed, '7:idle')
+    expect(fetch.mock.calls[0]?.[0]).toContain('/api/stratagate/turn-citations?sessionId=session-1')
+    const matched = normalizeInlineTurnSnapshot(feed.snapshot.turns.get(7))
+    expect(matched.citations[0].cite).toBe('[M1]')
+    const panel = JSON.stringify(RetrievalProcessPanel({ ...matched, open: () => {}, mode: 'inline' }))
+    expect(panel).toContain('自动召回 · 提供 1 条')
+    expect(panel).toContain('第 1 轮主动检索 · 返回 1 条')
+    expect(panel).toContain('仅回答引用的记忆会强化')
+    const unquoted = normalizeInlineTurnSnapshot({ ...snapshot, adoptedCites: [] })
+    expect(unquoted.citations).toHaveLength(0)
+    stateValues.push(feed.snapshot)
+    const rendered = MemoryCitationTail({ matched: { turn: 7, citations: [], retrievalGroups: [] }, sessionId: 'session-1', useSession: (select: any) => select({ turnEnds: new Map([[7, true]]), running: false }) })
+    const inlineTree = JSON.stringify(rendered)
+    expect(inlineTree).toContain('参考记忆 · 1')
+    expect(inlineTree).toContain('sg-ref-item')
+    expect(inlineTree).toContain('sg-ref-num')
+    expect(inlineTree).toContain('查看检索过程（另有 1 条未引用）')
+    expect(inlineTree.indexOf('sg-ref-list')).toBeLessThan(inlineTree.indexOf('sg-ref-more-toggle'))
+    const session = (select: any) => select({ turnEnds: new Map([[7, true]]), running: false })
+    const emptyFeed = { turns: new Map([[7, { ...snapshot, adoptedCites: [] }]]), loaded: true }
+    const emptyTail = loadSupportHelpers([emptyFeed], { AbortController }).MemoryCitationTail({ matched: { turn: 7, citations: [], retrievalGroups: [] }, sessionId: 'empty', useSession: session })
+    expect(JSON.stringify(emptyTail)).toContain('本轮参考 2 条记忆（自动召回 1 · 主动检索 1）· 未引用')
+    expect(JSON.stringify(emptyTail)).not.toContain('sg-retrieved-panel')
+    for (const [selected, label] of [
+      [{ ...matched.citations[0], inlineMode: true, adopted: true }, '回答已引用'],
+      [{ ...matched.retrievalGroups[0].memories[0], inlineMode: true, adopted: false }, '自动召回 · 未引用'],
+      [{ ...matched.retrievalGroups[1].memories[0], inlineMode: true, adopted: false }, '检索参考 · 未引用'],
+    ] as const) {
+      const tree = loadSupportHelpers([feed.snapshot, false, selected], { AbortController }).MemoryCitationTail({ matched: { turn: 7, citations: [], retrievalGroups: [] }, sessionId: 'dialog', useSession: session })
+      expect(JSON.stringify(tree)).toContain(label)
+    }
+  })
+  it('renumbers adopted citations and hides duplicate expand groups', () => {
+    const { normalizeInlineTurnSnapshot } = loadSupportHelpers()
+    const item = (cite: string) => ({ cite, target: { citation: { id: cite, kind: 'event' } } })
+    const result = normalizeInlineTurnSnapshot({ turn: 1, items: [item('[M1]'), item('[M5]')], adoptedCites: ['[M5]', '[M1]'], retrievalGroups: [
+      { origin: 'search', cites: ['[M5]'] }, { origin: 'expand', cites: ['[M5]'] }, { origin: 'expand', cites: ['[M1]'] },
+    ] })
+    expect(result.citations.map((citation: any) => [citation.cite, citation.displayIndex])).toEqual([['[M5]', 1], ['[M1]', 2]])
+    expect(result.retrievalGroups.map((group: any) => group.origin)).toEqual(['search', 'expand'])
+    expect(result.retrievalGroups[1].memories[0].cite).toBe('[M1]')
+  })
+
+  it('renders entity pills with vector icons and a soft citation status', () => {
+    const Pill = function Pill() {}
+    const Tag = function Tag() {}
+    const selected = { id: 'e', kind: 'event', title: 'Event', cite: '[M5]', displayIndex: 1, adopted: true, inlineMode: true }
+    const helpers = loadSupportHelpers([null, false, selected], { primitives: { Pill, Tag }, AbortController })
+    const linked = helpers.NodePill({ node: { id: 'n', name: 'Node', type: 'project' }, onClick: () => {} })
+    expect(linked[0]).toBe('button')
+    expect(linked[1].style['--sg-pill-color']).toBeTruthy()
+    expect(linked[2][0].name).toBe('NodeTypeIcon')
+    expect(linked[2][0](linked[2][1])[0]).toBe('svg')
+    const staticPill = helpers.StaticEntityPill({ name: 'Alice' })
+    expect(staticPill[0]).toBe('span')
+    expect(staticPill[2][0](staticPill[2][1])[0]).toBe('svg')
+    const tree = helpers.MemoryCitationTail({ matched: { turn: 1, citations: [selected], retrievalGroups: [] } })
+    expect(JSON.stringify(tree)).toContain('sg-citation-status adopted')
+  })
+
   it('uses the session-resolved namespace for chat and authoritative project titles', async () => {
     const fetch = vi.fn(async (_url: string) => ({ ok: true, json: async () => ({ namespace: 'dsh:workspace:B', activeThreadId: 'session-b', items: [], total: 0 }) }))
     const { shortTermFeed, refreshShortTermFeed, projectName } = loadSupportHelpers([], { fetch, AbortController, DOMException })
@@ -1005,8 +1076,10 @@ describe('StrataGate Web client contract', () => {
     linkedPill[1].onClick({ stopPropagation: () => { stopped += 1 } })
     expect(opened).toBe(true)
     expect(stopped).toBe(2)
-    expect(linkedPill).toContain('StrataGate DSH')
-    expect(StaticEntityPill({ name: 'Alice' })).toEqual(['span', { className: 'sg-entity-pill sg-entity-pill-static' }, 'Alice'])
+    expect(JSON.stringify(linkedPill)).toContain('StrataGate DSH')
+    const staticPill = StaticEntityPill({ name: 'Alice' })
+    expect(staticPill[1].className).toContain('sg-entity-pill-static')
+    expect(JSON.stringify(staticPill)).toContain('Alice')
   })
 
   it('renders EventDetail in Plan B two-column research split with breadcrumbs, provenance tabs, rail, and trajectory', () => {

@@ -1177,6 +1177,11 @@ const ADMIN_ROUTES = new Map<string, AdminRouteHandler>([
 ])
 
 const READ_ONLY_GET_ROUTES = new Map<string, ReadOnlyRouteHandler>([
+  ['/api/stratagate/turn-citations', async (runtime, url, _req, res) => {
+    const sessionId = url.searchParams.get('sessionId')?.trim()
+    if (!sessionId) throw new AdminHttpError(400, 'sessionId is required')
+    sendJson(res, 200, { sessionId, turns: runtime.listTurnCitations(sessionId) })
+  }],
   ['/api/stratagate/dashboard', async (runtime, url, req, res) => sendDashboard(res, await dashboard(runtime, url, requestHeader(req, 'if-none-match')))],
   ['/api/stratagate/overview', async (runtime, _url, _req, res) => sendJson(res, 200, await overview(runtime))],
   ['/api/stratagate/memories', async (runtime, url, _req, res) => sendJson(res, 200, await memories(runtime, url))],

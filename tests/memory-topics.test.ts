@@ -34,11 +34,11 @@ interface TopicPage {
 }
 
 interface EventBatch {
-  batchId: string
-  evidenceRefs: string[]
-  groups: Array<{ items: Array<{ id: string }> }>
+  groups: Array<{ items: Array<{ id: string; cite: string }> }>
 }
 const eventItems = (batch: EventBatch) => batch.groups.flatMap(group => group.items)
+const finalizeCitations = (runtime: StrataGateRuntime, session: Session, text: string) =>
+  (runtime as unknown as { finalizeTurnCitations(session: Session, turn: number, text: string): Promise<void> }).finalizeTurnCitations(session, 0, text)
 
 interface TopicEventBatch extends EventBatch {
   totalSourceEvents: number | null
@@ -254,7 +254,7 @@ describe('memory topic runtime boundaries', () => {
     }
   })
 
-  it('limits topic retrieval to its Event sources and retains the existing assessment/adoption gate', async () => {
+  it('limits topic retrieval to its Event sources and reinforces only cited sources', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'stratagate-topic-evidence-'))
     const database = join(directory, 'memory.db')
     const session = makeSession('topic-evidence')
@@ -266,14 +266,8 @@ describe('memory topic runtime boundaries', () => {
       const before = (await runtime.adminSnapshot(namespace))!
       const batch = await runtime.searchEvents(session, 'pnpm', { topicId: topic.id }) as EventBatch
       expect(new Set(eventItems(batch).map(({ id }) => id))).toEqual(new Set(['event-pnpm', 'event-migration']))
-      expect(batch.evidenceRefs.every((ref) => ref.startsWith('event:'))).toBe(true)
-      expect(batch.evidenceRefs).not.toContain(`topic:${topic.id}`)
-      await expect(runtime.recordUse(session, 'premature', batch.evidenceRefs, batch.batchId)).rejects.toThrow()
-      await runtime.assess(session, {
-        verdict: 'sufficient', evidence_refs: ['event:event-pnpm'],
-        fit: '原事件记录了选择。', missing: '', next_strategy: 'answer',
-      }, batch.batchId)
-      await runtime.recordUse(session, 'selected-event', ['event:event-pnpm'], batch.batchId)
+      expect(eventItems(batch).every(({ cite }) => /^\[M\d+\]$/.test(cite))).toBe(true)
+      await finalizeCitations(runtime, session, `原事件记录了选择。${eventItems(batch).find(({ id }) => id === 'event-pnpm')!.cite}`)
       const after = (await runtime.adminSnapshot(namespace))!
       const mentions = (snapshot: StrataGateSnapshot, id: string) => snapshot.events.find((event) => event.id === id)!.weight.mentionCount
       expect(mentions(after, 'event-pnpm')).toBe(mentions(before, 'event-pnpm') + 1)
@@ -412,11 +406,7 @@ describe('memory topic runtime boundaries', () => {
       expect(secondBefore).toMatchObject({ totalSourceEvents: 25, offset: 20, nextOffset: null })
       expect(eventItems(secondBefore)).toHaveLength(5)
       expect(new Set([...eventItems(first), ...eventItems(secondBefore)].map(({ id }) => id)).size).toBe(25)
-      await runtime.assess(session, {
-        verdict: 'sufficient', evidence_refs: [first.evidenceRefs[0]!],
-        fit: '采用这一原始事件。', missing: '', next_strategy: 'answer',
-      }, first.batchId)
-      await runtime.recordUse(session, 'first-page-adoption', [first.evidenceRefs[0]!], first.batchId)
+      await finalizeCitations(runtime, session, `采用这一原始事件。${eventItems(first)[0]!.cite}`)
       const secondAfter = await runtime.searchEvents(session, '', { topicId: topic!.id, offset: 20, limit: 20 }) as TopicEventBatch
       expect(eventItems(secondAfter).map(({ id }) => id)).toEqual(eventItems(secondBefore).map(({ id }) => id))
       const firstAfter = await runtime.searchEvents(session, '', { topicId: topic!.id, offset: 0, limit: 20 }) as TopicEventBatch

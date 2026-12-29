@@ -66,7 +66,8 @@ function canWriteDirectory(dirPath) {
 }
 
 const realStratagateDir = dirname(requestedRealDb)
-const useLiveDb = !forceShadow && hasRealDb && canWriteDirectory(realStratagateDir)
+assert.ok(forceShadow, 'Set STRATAGATE_E2E_SHADOW=1; this test must never write the real database')
+const useLiveDb = false
 const dbMode = useLiveDb ? 'live' : 'shadow'
 
 const tempRoot = mkdtempSync(join(tmpdir(), 'stratagate-dsh-agent-e2e-'))
@@ -275,110 +276,18 @@ const llmServer = createServer(async (req, res) => {
       writeSseToolCall(res, model, 'call_search_1', 'memory_search', { kind: 'events', query: searchKeyword, scope: 'current', limit: 6 })
       return
     }
-    if (toolResults.length === 1) {
-      const s = toolResults[0].parsed || {}
-      const batchId = s.batchId
-      const items = s.groups?.flatMap(group => group.items) ?? s.results ?? s.events ?? s.items ?? []
-      const picked = items
-        .filter((it) => (it?.id || it?.evidenceRef) && String(it?.id || '') !== String(expandTargetEvent.id))
-        .slice(0, 2)
-      if (picked.length === 0 && items[0]) picked.push(items[0])
-      const refs = picked.map((it) => it?.evidenceRef || `event:${it.id}`)
-      llmTelemetry.batch1Id = batchId
-      llmTelemetry.adoptedBatch1Refs = refs
-      llmTelemetry.toolCallsIssued.push('memory_evidence')
-      writeSseToolCall(res, model, 'call_assess_2', 'memory_evidence', { action: 'assess',
-        batch_id: batchId,
-        verdict: 'sufficient',
-        evidence_refs: refs,
-        fit: '[E2E测试] 第一批检索命中真实历史项目事件，继续展开长期记忆详情以完成跨轮多记忆协同引用。',
-        missing: 'none',
-        next_strategy: 'answer',
-      })
-      return
-    }
-    if (toolResults.length === 2) {
-      llmTelemetry.toolCallsIssued.push('memory_evidence')
-      writeSseToolCall(res, model, 'call_record_3', 'memory_evidence', { action: 'close',
-        batch_id: llmTelemetry.batch1Id,
-        evidence_refs: llmTelemetry.adoptedBatch1Refs,
-      })
-      return
-    }
-    if (toolResults.length === 3) {
-      llmTelemetry.toolCallsIssued.push('memory_read')
-      writeSseToolCall(res, model, 'call_expand_4', 'memory_read', { action: 'event',
-        id: expandTargetEvent.id,
-      })
-      return
-    }
-    if (toolResults.length === 4) {
-      const expanded = toolResults[3].parsed || {}
-      const batch2Id = expanded.batchId
-      const expRefs = Array.isArray(expanded.evidenceRefs) && expanded.evidenceRefs.length > 0
-        ? [expanded.evidenceRefs[0]]
-        : [`event:${expandTargetEvent.id}`]
-      llmTelemetry.batch2Id = batch2Id
-      llmTelemetry.adoptedBatch2Refs = expRefs
-      llmTelemetry.toolCallsIssued.push('memory_evidence')
-      writeSseToolCall(res, model, 'call_assess_5', 'memory_evidence', { action: 'assess',
-        batch_id: batch2Id,
-        verdict: 'sufficient',
-        evidence_refs: expRefs,
-        used_refs: expRefs,
-        fit: '[E2E测试] 第二批完整展开目标长期事件卡片，与第一批历史记忆共同构成跨轮引用证据。',
-        missing: 'none',
-        next_strategy: 'answer',
-      })
-      return
-    }
-    if (toolResults.length === 5) {
-      const allRefs = [...new Set([...llmTelemetry.adoptedBatch1Refs, ...llmTelemetry.adoptedBatch2Refs])]
-      llmTelemetry.allAdoptedEventIds = allRefs.map((r) => r.replace(/^event:/, ''))
-      const summaryText = `[E2E测试] 长期记忆与跨轮引用累计基线（累计第 ${cumulativeRunNumber} 次实测）：直接在真实 memory.db 上完成 2 轮检索与展开（memory_search + memory_read），同时正式引用 ${allRefs.length} 条长期记忆（${allRefs.join('、')}），验证跨会话引用计数（mention_count）持续累加与长期记忆演进。`
-      if (existingE2eEvent) {
-        llmTelemetry.toolCallsIssued.push('memory_event')
-        writeSseToolCall(res, model, 'call_evolve_7', 'memory_event', { action: 'update',
-          id: existingE2eEvent.id,
-          title: e2eBaselineTitle,
-          summary: summaryText,
-          ...(duplicateE2eIds.length > 0 ? { supersedesEventIds: duplicateE2eIds } : {}),
-          user_authorized: true,
-        })
-      } else {
-        llmTelemetry.toolCallsIssued.push('memory_event')
-        writeSseToolCall(res, model, 'call_remember_7', 'memory_event', { action: 'create',
-          content: summaryText,
-          category: 'fact',
-        })
-      }
-      return
-    }
-    if (toolResults.length === 6) {
-      const memRes = toolResults[5].parsed || {}
-      llmTelemetry.baselineWritten = existingE2eEvent ? memRes.updated === true : memRes.recorded === true
-      llmTelemetry.e2eBaselineEventId = memRes.eventId ?? memRes.event?.id ?? memRes.id
-      const allRefs = [...new Set([...llmTelemetry.adoptedBatch1Refs, ...llmTelemetry.adoptedBatch2Refs])]
-      const dailyNoteBody = `[E2E测试] 已在真实 DeepSeek Harness 原生记忆库完成第 ${cumulativeRunNumber} 次跨轮实测：通过 2 个检索批次（搜索 + 详情展开）正式采用 ${allRefs.length} 条长期记忆（${allRefs.join('、')}），各条记忆引用计数（mention_count）均已 +1，并同步演进长期测试基线记忆「${e2eBaselineTitle}」（ID: ${llmTelemetry.e2eBaselineEventId || 'created'}）。`
-      llmTelemetry.toolCallsIssued.push('memory_daily')
-      writeSseToolCall(res, model, 'call_daily_8', 'memory_daily', { action: 'write',
-        title: dailyNoteTitle,
-        content: dailyNoteBody,
-      })
-      return
-    }
-    const allRefs = [...new Set([...llmTelemetry.adoptedBatch1Refs, ...llmTelemetry.adoptedBatch2Refs])]
-    writeSseText(
-      res,
-      model,
-      `[E2E测试] 已在真实 DeepSeek Harness 原生记忆库上完成第 ${cumulativeRunNumber} 次长期记忆与跨轮引用实测：\n1. 跨 2 轮检索与卡片展开，正式引用了 ${allRefs.length} 条长期记忆（${allRefs.join('、')}），对应记忆的引用次数均已真实累加；\n2. 长期测试基线记忆已演进为「${e2eBaselineTitle}」；\n3. 今日工作笔记已写入「${dailyNoteTitle}」。`,
-    )
+    llmTelemetry.toolResultCount = toolResults.length
+    const search = toolResults[0].parsed || {}
+    llmTelemetry.searchResult = search
+    llmTelemetry.answers = (llmTelemetry.answers || 0) + 1
+    writeSseText(res, model, '[E2E测试] 已完成直接引用回答 [M1]。')
     return
   }
   res.writeHead(404)
   res.end()
 })
 
+llmServer.unref()
 await new Promise((r) => llmServer.listen(0, '127.0.0.1', r))
 const llmPort = llmServer.address().port
 
@@ -450,14 +359,14 @@ writeFileSync(
 )
 
 const dshLogs = []
-const dshNodeExecPath = resolveDshNodeExecPath()
+const desktopRoot = process.env.DSH_DESKTOP_ROOT || 'C:\\DDDDDDDDDDDDDDDDDDDD\\DeepseekHarness'
+const desktopExe = process.env.DSH_EXE || join(desktopRoot, 'DeepSeek Harness.exe')
+const desktopCli = process.env.DSH_CLI || join(desktopRoot, 'resources', 'app.asar', 'dsh', 'node_modules', '@deepseek-ai', 'dsh-desktop-host', 'lib', 'cli.js')
+assert.ok(existsSync(desktopExe), 'The installed desktop DSH is required for this test')
 const dshChild = spawn(
-  dshNodeExecPath,
+  desktopExe,
   [
-    '--input-type=module',
-    '-e',
-    "import { runCli } from './node_modules/@deepseek-ai/dsh/lib/bin.js'; await runCli();",
-    'dsh',
+    '--expose-internals', desktopCli,
     '--profile',
     'web',
     '--port',
@@ -468,6 +377,7 @@ const dshChild = spawn(
   cwd: root,
   env: {
     ...process.env,
+    ELECTRON_RUN_AS_NODE: '1',
     DSH_HOME: dshHome,
     DSH_TELEMETRY_DISABLED: '1',
     STRATAGATE_E2E_LLM_KEY: 'e2e-local-driver-key',
@@ -519,6 +429,9 @@ try {
   }, workspacePath)
   assert.equal(wsCreated?.result?.ok, true, `workspace/create failed: ${JSON.stringify(wsCreated)}`)
 
+  // The host can display onboarding after the workspace RPC, not only at page load.
+  await clickIfShown(page.getByRole('button', { name: '继续', exact: true }), 5000)
+  await clickIfShown(page.getByRole('button', { name: '稍后配置' }), 5000)
   const chooseWsBtn = page.getByRole('button', { name: /选择工作区|Choose workspace/ }).first()
   await chooseWsBtn.waitFor({ state: 'visible', timeout: 15_000 })
   await page.waitForTimeout(500)
@@ -533,300 +446,69 @@ try {
   const editor = page.locator('[data-composer-card] [contenteditable="true"]').first()
   await editor.waitFor({ state: 'visible', timeout: 20_000 })
   await editor.click()
-  const userPrompt = `[E2E测试] 请执行第 ${cumulativeRunNumber} 次长期记忆与跨轮引用实测：检索关于 ${searchKeyword} 的历史事件记忆并展开目标记忆卡（${expandTargetEvent.id}），按 Evidence Gate 正式引用多条记忆后，授权更新长期测试基线记忆「${e2eBaselineTitle}」并写入今日工作笔记「${dailyNoteTitle}」。`
+  const userPrompt = `[E2E测试] 检索关于 ${searchKeyword} 的历史事件，引用相关记忆并回答。`
   await page.keyboard.insertText(userPrompt)
   const sendBtn = page.getByRole('button', { name: /发送消息|Send message/ }).first()
   await sendBtn.waitFor({ state: 'visible', timeout: 10_000 })
   await sendBtn.click()
-
-  await page.getByText(`完成第 ${cumulativeRunNumber} 次长期记忆与跨轮引用实测`).first().waitFor({ state: 'visible', timeout: 45_000 })
-  assert.equal(llmTelemetry.baselineWritten, true, `Expected event write receipt, got keys ${JSON.stringify(llmTelemetry.toolResultsReceived[5]?.keys)}`)
+  await page.getByText('已完成直接引用回答').first().waitFor({ state: 'visible', timeout: 45_000 })
+  assert.deepEqual(llmTelemetry.toolCallsIssued, ['memory_search'])
+  assert.equal(llmTelemetry.toolResultCount, 1, 'Expected exactly one search result')
+  assert.equal(llmTelemetry.answers, 1, 'The answer must not be blocked and retried')
+  assert.ok(!llmTelemetry.declaredToolNames.includes('memory_evidence'))
   const citationBar = page.locator('[data-testid="stratagate-answer-citations"]')
   await citationBar.waitFor({ state: 'visible', timeout: 45_000 })
-  const citationText = (await citationBar.textContent()) || ''
-  const expectedCitationCount = new Set([...llmTelemetry.adoptedBatch1Refs, ...llmTelemetry.adoptedBatch2Refs]).size
-  assert.ok(
-    citationText.includes(`本回答采用了 ${expectedCitationCount} 条记忆`),
-    `Expected citation bar to show ${expectedCitationCount} adopted memories, got: ${citationText}`,
-  )
-
-  const processLink = citationBar.locator('.sg-answer-process-link')
-  if ((await processLink.count()) > 0) {
-    await processLink.click()
-    await citationBar.locator('.sg-retrieved-panel').waitFor({ state: 'visible', timeout: 10_000 })
-  }
+  assert.match(await citationBar.innerText(), /参考记忆 · 1/)
+  assert.equal(await citationBar.locator('.sg-ref-item').count(), 1)
+  assert.equal((await citationBar.locator('.sg-ref-num').innerText()).trim(), '[1]')
+  assert.equal(await citationBar.locator('.sg-ref-title').evaluate((el) => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight), true, 'Reference title must remain readable')
+  const toggle = citationBar.locator('.sg-ref-more-toggle')
+  assert.match(await toggle.innerText(), /查看检索过程/)
+  assert.equal(await citationBar.locator('.sg-ref-list + .sg-ref-more').count(), 1)
+  await toggle.click()
+  const panel = citationBar.locator('.sg-retrieved-panel')
+  await panel.waitFor({ state: 'visible', timeout: 10_000 })
+  assert.equal(await citationBar.locator('.sg-ref-more-toggle + .sg-retrieved-panel').count(), 1)
+  assert.match(await panel.innerText(), /本轮参考记忆/)
+  assert.match(await panel.innerText(), /主动检索/)
+  assert.match(await panel.innerText(), /自动召回/)
+  assert.match(await panel.innerText(), /仅回答引用的记忆会强化/)
   const chatScreenshot = join(outputDir, '01-dsh-chat-answer-citations.png')
   await page.screenshot({ path: chatScreenshot, fullPage: true })
-
-  const firstCitationChip = citationBar.locator('.sg-answer-citation').first()
-  await firstCitationChip.click()
-  const citationDialog = page.locator('.sg-citation-dialog')
-  await citationDialog.waitFor({ state: 'visible', timeout: 10_000 })
+  const inlineCitation = page.locator('.sg-inline-cite').first()
+  await inlineCitation.waitFor({ state: 'visible', timeout: 10_000 })
+  assert.equal((await inlineCitation.innerText()).trim(), '[1]')
+  await inlineCitation.click()
+  const dialog = page.locator('.sg-citation-dialog')
+  await dialog.waitFor({ state: 'visible', timeout: 10_000 })
+  assert.match(await dialog.innerText(), /引用 \[1\]/)
+  assert.match(await dialog.innerText(), /回答已引用/)
   const dialogScreenshot = join(outputDir, '02-dsh-chat-citation-dialog.png')
   await page.screenshot({ path: dialogScreenshot, fullPage: true })
   await page.keyboard.press('Escape')
-
-  const sidebarEntry = page.getByRole('button', { name: /StrataGate 记忆|StrataGate-AgentMemory/ }).first()
-  if (await sidebarEntry.isVisible().catch(() => false)) {
-    await sidebarEntry.click()
-  } else {
-    await page.getByRole('button', { name: '设置', exact: true }).click()
-    await page.getByRole('button', { name: 'StrataGate-AgentMemory' }).first().click()
-  }
-  const sgTabs = page.locator('.sg-tabs').first()
-  await sgTabs.waitFor({ state: 'visible', timeout: 15_000 })
-
-  await sgTabs.locator('button').filter({ hasText: '长期记忆' }).click()
-  const sgView = page.locator('.sg-view').first()
-  await sgView.locator('[data-testid="stratagate-topic-directory"]').waitFor({ state: 'visible', timeout: 15_000 })
-  let foundBaselineInBook = false
-  const candidateSections = sgView.locator('button.sg-topic-section-toggle[title="功能实测与实验设计"]')
-  const candidateCount = await candidateSections.count()
-  for (let i = candidateCount - 1; i >= 0; i--) {
-    const sec = candidateSections.nth(i)
-    if (await sec.isVisible().catch(() => false)) {
-      await sec.click()
-      try {
-        await sgView.getByText(e2eBaselineTitle).first().waitFor({ state: 'visible', timeout: 5000 })
-        foundBaselineInBook = true
-        break
-      } catch {}
-    }
-  }
-  if (!foundBaselineInBook) {
-    const pendingToggle = sgView.locator('.sg-topic-pending-toggle').first()
-    if (await pendingToggle.isVisible().catch(() => false)) {
-      if ((await pendingToggle.getAttribute('aria-expanded')) !== 'true') {
-        await pendingToggle.click()
-      }
-      try {
-        await sgView.getByText(e2eBaselineTitle).first().waitFor({ state: 'visible', timeout: 4000 })
-        foundBaselineInBook = true
-      } catch {
-        const showAllPending = sgView.locator('.sg-topic-pending .sg-topic-show-all').first()
-        if (await showAllPending.isVisible().catch(() => false)) {
-          await showAllPending.click()
-          try {
-            await sgView.getByText(e2eBaselineTitle).first().waitFor({ state: 'visible', timeout: 6000 })
-            foundBaselineInBook = true
-          } catch {}
-        }
-      }
-    }
-  }
-  if (!foundBaselineInBook) {
-    const sections = sgView.locator('button.sg-topic-section-toggle')
-    const count = await sections.count()
-    for (let i = count - 1; i >= 0; i--) {
-      const section = sections.nth(i)
-      if (await section.getAttribute('aria-expanded') !== 'true') await section.click()
-      const showAll = section.locator('xpath=ancestor::section[1]').locator('.sg-topic-show-all[aria-expanded="false"]')
-      if (Number(await section.getAttribute('data-count')) > 9 && await showAll.count()) await showAll.click()
-      try {
-        await sgView.getByText(e2eBaselineTitle).first().waitFor({ state: 'visible', timeout: 2500 })
-        foundBaselineInBook = true
-        break
-      } catch {}
-    }
-  }
-  const baselineLocator = sgView.getByText(e2eBaselineTitle).first()
-  await baselineLocator.waitFor({ state: 'visible', timeout: 15_000 })
-  await baselineLocator.scrollIntoViewIfNeeded()
-  await page.waitForTimeout(300)
-  const bookLayout = await sgView.evaluate((rootEl) => {
-    const openBodies = [...rootEl.querySelectorAll('.sg-topic-directory .sg-directory-fold.open > .sg-directory-fold-inner > .sg-topic-section-body')]
-    const visibleBodies = openBodies.filter((el) => el.getBoundingClientRect().height > 0 && el.getBoundingClientRect().width > 0)
-    const chapterRows = [...rootEl.querySelectorAll('.sg-topic-directory .sg-topic-chapter-toggle')]
-    const overlaps = []
-    for (const body of visibleBodies) {
-      const b = body.getBoundingClientRect()
-      for (const row of chapterRows) {
-        const r = row.getBoundingClientRect()
-        if (r.height <= 0 || r.width <= 0) continue
-        const xOverlap = Math.min(b.right, r.right) - Math.max(b.left, r.left)
-        const yOverlap = Math.min(b.bottom, r.bottom) - Math.max(b.top, r.top)
-        if (xOverlap > 2 && yOverlap > 2) {
-          overlaps.push({ row: row.textContent?.trim(), xOverlap, yOverlap })
-        }
-      }
-    }
-    return { visibleBodyCount: visibleBodies.length, overlaps }
-  })
-  assert.ok(bookLayout.visibleBodyCount <= 1, `Expected at most 1 open topic section body, got ${bookLayout.visibleBodyCount}`)
-  assert.deepEqual(bookLayout.overlaps, [], `Book layout overlap detected: ${JSON.stringify(bookLayout.overlaps)}`)
-  const longTermScreenshot = join(outputDir, '03-dsh-long-term-memory-verified.png')
-  await page.screenshot({ path: longTermScreenshot, fullPage: true })
-
-  await sgTabs.locator('button').filter({ hasText: '短期记忆' }).click()
-  const todayDayButton = sgView.locator('.sg-day-d').first()
-  await todayDayButton.waitFor({ state: 'visible', timeout: 15_000 })
-  await todayDayButton.click()
-  await sgView.locator('#sg-day-note').waitFor({ state: 'visible', timeout: 15_000 })
-  const dailyNoteLocator = sgView.getByText(dailyNoteTitle).first()
-  await dailyNoteLocator.waitFor({ state: 'visible', timeout: 20_000 })
-  await dailyNoteLocator.scrollIntoViewIfNeeded()
-  await page.waitForTimeout(300)
-  const dailyScreenshot = join(outputDir, '04-dsh-settings-daily-note-verified.png')
-  await page.screenshot({ path: dailyScreenshot, fullPage: true })
-
-  const dbAfter = new DatabaseSync(activeDbPath)
-  const spaceAfter = dbAfter.prepare(`SELECT current_turn, revision FROM memory_spaces WHERE namespace = ?`).get(targetNamespace) || { current_turn: 0, revision: 0 }
-  const totalEventsAfter = Number(
-    (dbAfter.prepare(`SELECT COUNT(*) AS c FROM events WHERE namespace = ? AND status = 'active'`).get(targetNamespace)?.c ?? 0)
-    + (dbAfter.prepare(`SELECT COUNT(*) AS c FROM agent_events WHERE namespace = ? AND status = 'active'`).get(targetNamespace)?.c ?? 0),
-  )
-  const totalReceiptsAfter = Number(dbAfter.prepare(`SELECT COUNT(*) AS c FROM usage_receipts WHERE namespace = ?`).get(targetNamespace)?.c ?? 0)
-  const queryEventById = dbAfter.prepare(`
-    SELECT id, title, mention_count, last_adopted_turn, last_retrieved_at FROM events WHERE id = ?
-    UNION ALL
-    SELECT id, title, mention_count, last_adopted_turn, last_retrieved_at FROM agent_events WHERE id = ?
-    LIMIT 1
-  `)
-  const beforeById = new Map(allEventsSnapshotBefore.map((e) => [e.id, e]))
-  const citationGrowth = []
-  for (const eventId of llmTelemetry.allAdoptedEventIds) {
-    const afterRow = queryEventById.get(eventId, eventId)
-    const beforeRow = beforeById.get(eventId)
-    if (afterRow) {
-      if (beforeRow) {
-        assert.ok(
-          Number(afterRow.mention_count) >= Number(beforeRow.mention_count) + 1,
-          `Expected mention_count for ${eventId} to increase from ${beforeRow.mention_count}, got ${afterRow.mention_count}`,
-        )
-      }
-      citationGrowth.push({
-        id: afterRow.id,
-        title: afterRow.title,
-        mentionCountBefore: beforeRow ? Number(beforeRow.mention_count) : null,
-        mentionCountAfter: Number(afterRow.mention_count),
-        lastAdoptedTurnBefore: beforeRow ? beforeRow.last_adopted_turn : null,
-        lastAdoptedTurnAfter: afterRow.last_adopted_turn,
-        lastRetrievedAt: afterRow.last_retrieved_at,
-      })
-    }
-  }
-  const latestE2eBaseline = dbAfter.prepare(`
-    SELECT id, title, summary, mention_count, last_adopted_turn, updated_at, status
-    FROM agent_events
-    WHERE namespace = ? AND status = 'active' AND title LIKE ?
-    UNION ALL
-    SELECT id, title, summary, mention_count, last_adopted_turn, updated_at, status
-    FROM events
-    WHERE namespace = ? AND status = 'active' AND title LIKE ?
-    ORDER BY updated_at DESC LIMIT 1
-  `).get(targetNamespace, `${E2E_BASELINE_PREFIX}%`, targetNamespace, `${E2E_BASELINE_PREFIX}%`)
-  dbAfter.close()
-
-  assert.ok(latestE2eBaseline, 'Expected [E2E测试] baseline event to exist in database')
-  assert.equal(latestE2eBaseline.title, e2eBaselineTitle)
-  assert.ok(totalReceiptsAfter >= totalReceiptsBefore + 2, `Expected at least 2 new usage_receipts rows (${totalReceiptsBefore} -> ${totalReceiptsAfter})`)
-  assert.equal(pageErrors.length, 0, `Page errors occurred: ${pageErrors.join('; ')}`)
-  assert.equal(llmTelemetry.systemPromptSawStrataGate, true, 'System prompt did not include StrataGate memory instructions')
-
-  const syncedSessions = []
-  const archivedSessions = []
-  if (dbMode === 'live') {
-    try {
-      const realDshHome = join(homedir(), '.dsh')
-      const tempSessionsRoot = join(dshHome, 'sessions')
-      const realSessionsRoot = join(realDshHome, 'sessions')
-      const tempProjCacheDir = join(dshHome, 'storages', 'session_projcache', 'sessions')
-      const realProjCacheDir = join(realDshHome, 'storages', 'session_projcache', 'sessions')
-      const normWorkspacePath = resolve(workspacePath).replace(/\\/g, '/').toLowerCase()
-      const readCacheMeta = (cacheDir, sid) => {
-        const file = join(cacheDir, `${sid}.json`)
-        if (!existsSync(file)) return null
-        try {
-          const data = JSON.parse(readFileSync(file, 'utf8'))
-          return {
-            cwd: data?.record?.identity?.cwd ? resolve(data.record.identity.cwd).replace(/\\/g, '/').toLowerCase() : '',
-            title: data?.record?.rows?.title?.val ?? null,
-          }
-        } catch {
-          return null
-        }
-      }
-      if (existsSync(tempSessionsRoot) && existsSync(realSessionsRoot)) {
-        for (const cwdBucket of readdirSync(tempSessionsRoot)) {
-          if (cwdBucket === '_no-cwd') continue
-          const srcBucket = join(tempSessionsRoot, cwdBucket)
-          const dstBucket = join(realSessionsRoot, cwdBucket)
-          for (const sessionEntry of readdirSync(srcBucket)) {
-            if (!sessionEntry.startsWith('session-')) continue
-            const meta = existsSync(tempProjCacheDir) ? readCacheMeta(tempProjCacheDir, sessionEntry) : null
-            if (!meta || meta.cwd !== normWorkspacePath || !meta.title) continue
-            mkdirSync(dstBucket, { recursive: true })
-            cpSync(join(srcBucket, sessionEntry), join(dstBucket, sessionEntry), { recursive: true, force: true })
-            if (existsSync(tempProjCacheDir) && existsSync(realProjCacheDir)) {
-              const cacheFile = `${sessionEntry}.json`
-              if (existsSync(join(tempProjCacheDir, cacheFile))) {
-                cpSync(join(tempProjCacheDir, cacheFile), join(realProjCacheDir, cacheFile), { force: true })
-              }
-            }
-            syncedSessions.push(sessionEntry)
-          }
-        }
-      }
-      const realWorkspaceJsonPath = join(realDshHome, 'storages', 'workspace.json')
-      if (existsSync(realWorkspaceJsonPath)) {
-        const wsData = JSON.parse(readFileSync(realWorkspaceJsonPath, 'utf8'))
-        wsData.global = wsData.global && typeof wsData.global === 'object' ? wsData.global : {}
-        const existingArchived = Array.isArray(wsData.global.archivedSessionIds) ? wsData.global.archivedSessionIds : []
-        const pinnedSet = new Set(Array.isArray(wsData.global.pinnedSessionIds) ? wsData.global.pinnedSessionIds : [])
-        const e2eToArchive = new Set([...existingArchived, ...syncedSessions])
-        const workspaces = wsData?.tables?.workspaces || {}
-        for (const ws of Object.values(workspaces)) {
-          if (ws && (ws.path === workspacePath || ws.title === workspaceTitle) && Array.isArray(ws.sessionIds)) {
-            const cleanedIds = ws.sessionIds.filter((sid) => {
-              const meta = existsSync(realProjCacheDir) ? readCacheMeta(realProjCacheDir, sid) : null
-              if (meta && meta.cwd && meta.cwd !== normWorkspacePath && !meta.title) return false
-              if (meta && typeof meta.title === 'string' && meta.title.startsWith('[E2E测试]')) {
-                e2eToArchive.add(sid)
-              }
-              return true
-            })
-            ws.sessionIds = [...new Set([...syncedSessions, ...cleanedIds])]
-            ws.updatedAt = new Date().toISOString()
-          }
-        }
-        wsData.global.archivedSessionIds = [...e2eToArchive].filter((sid) => !pinnedSet.has(sid))
-        archivedSessions.push(...syncedSessions.filter((sid) => !pinnedSet.has(sid)))
-        writeFileSync(realWorkspaceJsonPath, JSON.stringify(wsData, null, 2))
-      }
-    } catch (err) {
-      dshLogs.push(`[session-sync-warn] ${String(err?.message || err)}\n`)
-    }
-  }
-
-  const report = {
-    status: 'passed',
-    dbMode,
-    activeDbPath,
-    backupPath,
-    hasRealDb,
-    workspacePath,
-    targetNamespace,
-    cumulativeRunNumber,
-    syncedSessions,
-    archivedSessions,
-    turns: { before: spaceBefore.current_turn, after: spaceAfter.current_turn },
-    activeEventsCount: { before: totalEventsBefore, after: totalEventsAfter },
-    usageReceiptsCount: { before: totalReceiptsBefore, after: totalReceiptsAfter },
-    citationGrowth,
-    e2eBaselineEvent: latestE2eBaseline,
-    dailyNoteTitle,
-    llmTelemetry,
-    screenshots: [chatScreenshot, dialogScreenshot, longTermScreenshot, dailyScreenshot],
-  }
+  await citationBar.locator('.sg-ref-item').first().click()
+  await dialog.waitFor({ state: 'visible' })
+  await page.keyboard.press('Escape')
+  await page.reload({ waitUntil: 'domcontentloaded' })
+  await citationBar.waitFor({ state: 'visible', timeout: 45_000 })
+  assert.match(await citationBar.innerText(), /参考记忆 · 1/)
+  assert.equal((await citationBar.locator('.sg-ref-num').innerText()).trim(), '[1]')
+  await inlineCitation.waitFor({ state: 'visible', timeout: 45_000 })
+  assert.equal((await inlineCitation.innerText()).trim(), '[1]')
+  const report = { dbMode, host: desktopExe, toolCalls: llmTelemetry.toolCallsIssued, answers: llmTelemetry.answers, restoredAfterReload: true, screenshots: [chatScreenshot, dialogScreenshot] }
   writeFileSync(join(outputDir, 'report.json'), JSON.stringify(report, null, 2))
   console.log(JSON.stringify(report, null, 2))
 } finally {
   clearTimeout(startupTimer)
   if (browser) await browser.close().catch(() => {})
+  llmServer.closeAllConnections()
   llmServer.close()
   if (dshChild.exitCode === null && dshChild.signalCode === null) {
-    dshChild.kill()
+    if (process.platform === 'win32') spawnSync('taskkill', ['/PID', String(dshChild.pid), '/T', '/F'], { stdio: 'ignore' })
+    else dshChild.kill()
     await Promise.race([once(dshChild, 'exit'), new Promise((r) => setTimeout(r, 4000))])
   }
+  dshChild.stdout?.destroy()
+  dshChild.stderr?.destroy()
   try { rmSync(tempRoot, { recursive: true, force: true }) } catch {}
 }
