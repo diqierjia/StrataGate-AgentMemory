@@ -325,6 +325,51 @@ describe('Issue #128 indexed background discovery', () => {
     } finally { await runtime.close() }
   })
 
+  it('does not write or record failure when Profile maintenance is cancelled in flight', async () => {
+    const database = await databasePath()
+    let release!: () => void
+    let started!: () => void
+    const entered = new Promise<void>(resolve => { started = resolve })
+    const gate = new Promise<void>(resolve => { release = resolve })
+    const maintainProfile = vi.fn(async (profile: PersistentProfile) => { started(); await gate; return { ...profile, responsePreferences: 'short' } })
+    const runtime = runtimeFor(database, { maintainProfile })
+    try {
+      runtime.updatePersistentProfile('responsePreferences', 'x'.repeat(800), 'user_explicit')
+      const before = runtime.profileMaintenanceSignal()
+      const controller = new AbortController()
+      const running = runtime.runProfileMaintenance(Date.now(), { signal: controller.signal })
+      await entered
+      controller.abort(new Error('stopped'))
+      release()
+      await expect(running).rejects.toThrow('stopped')
+      expect(runtime.getPersistentProfile().responsePreferences).toBe('x'.repeat(800))
+      expect(runtime.profileMaintenanceSignal()).toEqual(before)
+    } finally { release?.(); await runtime.close() }
+  })
+
+  it('does not write or record failure when the active check detects auto Dreaming was disabled', async () => {
+    const database = await databasePath()
+    let release!: () => void
+    let started!: () => void
+    const entered = new Promise<void>(resolve => { started = resolve })
+    const gate = new Promise<void>(resolve => { release = resolve })
+    let enabled = true
+    const runtime = runtimeFor(database, { maintainProfile: async (profile: PersistentProfile) => {
+      started(); await gate; return { ...profile, responsePreferences: 'short' }
+    } })
+    try {
+      runtime.updatePersistentProfile('responsePreferences', 'x'.repeat(800), 'user_explicit')
+      const before = runtime.profileMaintenanceSignal()
+      const running = runtime.runProfileMaintenance(Date.now(), { assertActive: () => { if (!enabled) throw new Error('auto disabled') } })
+      await entered
+      enabled = false
+      release()
+      await expect(running).rejects.toThrow('auto disabled')
+      expect(runtime.getPersistentProfile().responsePreferences).toBe('x'.repeat(800))
+      expect(runtime.profileMaintenanceSignal()).toEqual(before)
+    } finally { release?.(); await runtime.close() }
+  })
+
   it('does not run Profile maintenance from the background worker even when capacity is due', async () => {
     const database = await databasePath()
     const maintainProfile = vi.fn(async (profile: PersistentProfile) => ({ ...profile, responsePreferences: '简洁。' }))

@@ -3138,8 +3138,11 @@ describe('Dreaming Agent orchestration and admin API', () => {
       expect(status.usage.budgetExceeded).toBe(false)
 
       // Simulate already-spent today's Dreaming tokens above budget -> run suspends before issuing model step.
-      runtime2.diagnostics.record({ namespace: f.namespace, stage: 'dreamingStep' }, { modelCalls: 1, totalTokens: 120_000, totalTokenCalls: 1 })
-      expect(runtime2.dreamingDailyUsage().budgetExceeded).toBe(true)
+      runtime2.updatePersistentProfile('responsePreferences', 'x'.repeat(800), 'user_explicit')
+      const profileMaintenance = vi.spyOn(runtime2, 'runProfileMaintenance')
+      runtime2.diagnostics.record({ namespace: f.namespace, stage: 'dreamingStep' }, { modelCalls: 1, totalTokens: 80_000, totalTokenCalls: 1 })
+      runtime2.diagnostics.record({ namespace: f.namespace, stage: 'profileMaintenance' }, { modelCalls: 1, totalTokens: 40_000, totalTokenCalls: 1 })
+      expect(runtime2.dreamingDailyUsage()).toMatchObject({ effectiveTokens: 120_000, budgetExceeded: true })
       await runtime2.adminDreamingControl(f.namespace, 'start')
       await vi.waitFor(async () => {
         const after = await runtime2.adminDreamingStatus(f.namespace) as { run?: { status?: string; reason?: string } }
@@ -3147,6 +3150,7 @@ describe('Dreaming Agent orchestration and admin API', () => {
         expect(after.run?.reason).toContain('今日 Dreaming 额度已用完')
       }, { timeout: 3000 })
       expect(step).not.toHaveBeenCalled()
+      expect(profileMaintenance).not.toHaveBeenCalled()
     } finally {
       await runtime2.close()
     }

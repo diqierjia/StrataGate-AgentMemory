@@ -552,13 +552,13 @@ describe('DSH plugin composition', () => {
         properties: {
           kind: { type: 'string', enum: ['events', 'experiences', 'raw'] },
           query: { type: 'string', description: 'Use names, versions, decisions or outcomes. May be empty to browse topic_id.' },
-          topic_id: { type: 'string' },
-          offset: { type: 'integer' },
+          topic_id: { type: 'string', description: 'events only' },
+          offset: { type: 'integer', description: 'events/experiences only' },
           limit: { type: 'integer', description: '1-20' },
-          temporalIntent: { type: 'string', enum: ['first', 'latest'] },
-          eventType: { type: 'string' },
-          participants: { type: 'array', items: { type: 'string' } },
-          scope: { type: 'string', enum: ['all', 'current', 'namespace', 'session'] },
+          temporalIntent: { type: 'string', enum: ['first', 'latest'], description: 'events only' },
+          eventType: { type: 'string', description: 'events only' },
+          participants: { type: 'array', items: { type: 'string' }, description: 'events only' },
+          scope: { type: 'string', enum: ['all', 'current', 'namespace', 'session'], description: 'all/current; raw also supports namespace/session' },
           workspace: { type: 'string', description: '工作区名称或 namespace。' },
         },
         required: ['kind', 'query'],
@@ -662,13 +662,13 @@ describe('DSH plugin composition', () => {
       await expect(profileUpdate!.execute({ action: 'profile', user_authorized: true, field: 'preferredLanguage', value: 'x'.repeat(101) }, { agent, callId: 'too-long' } as never))
         .rejects.toThrow(/100 characters/)
       await expect(profileUpdate!.execute({ action: 'profile', user_authorized: true, field: 'preferredLanguage', value: 'English', userPreferredName: 'wrong' } as never, { agent, callId: 'two-fields' } as never))
-        .rejects.toThrow(/Unsupported for this operation/)
+        .rejects.toThrow(/Unsupported for memory_write\(profile\)/)
       expect(profileUpdate!.parameters).toMatchObject({ required: ['action'], properties: { field: { type: 'string' }, value: { type: 'string' } } })
       expect(profileUpdate!.parameters).toMatchObject({ properties: { field: { enum: expect.arrayContaining(['reasoningLanguage']) } } })
       if (AGENT_FEEDBACK_ENABLED) expect(feedbackPrepare).toBeDefined()
       else expect(feedbackPrepare).toBeUndefined()
       expect(ctx.tools.get('memory_evidence')).toBeUndefined()
-      expect(eventTool.description).toContain('create: save one cohesive durable event')
+      expect(eventTool.description).toContain('create: save a durable Event')
       expect(eventTool.description).toContain('user_authorized=true')
       expect(eventTool.description).toContain('Original messages are preserved')
       const remembered = await eventTool.execute({

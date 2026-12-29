@@ -944,15 +944,24 @@ export class StrataGateRuntime {
     return this.profileStore().profileMaintenanceSignal(now)
   }
 
-  async runProfileMaintenance(now = Date.now()): Promise<boolean> {
+  async runProfileMaintenance(now = Date.now(), options?: { signal?: AbortSignal; assertActive?: () => void }): Promise<boolean> {
+    const assertActive = () => {
+      if (this.closed) throw new Error('Host closed')
+      options?.signal?.throwIfAborted()
+      options?.assertActive?.()
+    }
+    assertActive()
     if (this.profileMaintenanceRun) return this.profileMaintenanceRun
     if (this.closed || !this.models.isReady() || !this.profileStore().profileMaintenanceDue(now)) return false
     const run = (async () => {
       const current = this.profileStore().getPersistentProfile()
       try {
-        const proposed = await this.models.runDetached('stratagate-profile-maintenance', () => this.models.maintainProfile(current, this.profileTotalMaxLength))
+        assertActive()
+        const proposed = await this.models.runDetached('stratagate-profile-maintenance', () => this.models.maintainProfile(current, this.profileTotalMaxLength, { assertActive }), options?.signal)
+        assertActive()
         return this.profileStore().applyProfileMaintenance(current, proposed, new Date(now).toISOString())
       } catch (error) {
+        assertActive()
         this.profileStore().recordProfileMaintenanceFailure(current, now)
         throw error
       }
@@ -4177,7 +4186,9 @@ export class StrataGateRuntime {
 
   dreamingDailyUsage(additionalEstimatedTokens = 0, now = Date.now()) {
     const settings = this.dreamingSettings()
-    const usage = this.diagnostics.todayStageUsage('dreamingStep', { now })
+    const dreaming = this.diagnostics.todayStageUsage('dreamingStep', { now })
+    const profile = this.diagnostics.todayStageUsage('profileMaintenance', { now })
+    const usage = { ...dreaming, cacheReadTokens: dreaming.cacheReadTokens + profile.cacheReadTokens, rawReportedTokens: dreaming.rawReportedTokens + profile.rawReportedTokens, reportedTokens: dreaming.reportedTokens + profile.reportedTokens, estimatedTokens: dreaming.estimatedTokens + profile.estimatedTokens, effectiveTokens: dreaming.effectiveTokens + profile.effectiveTokens, calls: dreaming.calls + profile.calls }
     const budgetExceeded = settings.dailyTokenBudget > 0
       && (usage.effectiveTokens + Math.max(0, additionalEstimatedTokens)) >= settings.dailyTokenBudget
     return {
@@ -4976,8 +4987,21 @@ export class StrataGateRuntime {
           return
         }
         try {
-          if (this.profileStore().profileMaintenanceDue()) await this.runProfileMaintenance()
-        } catch (error) { this.onIngestError(error) }
+          const budget = this.dreamingDailyUsage()
+          if (this.profileStore().profileMaintenanceDue() && (!budget.budget || budget.effectiveTokens < budget.budget)) {
+            await this.runProfileMaintenance(Date.now(), { signal: controller.signal, assertActive: () => {
+              const reason = this.dreamingAutoStopReason(ready, namespace)
+              if (reason) throw new Error(reason)
+            } })
+          }
+        } catch (error) {
+          if (!controller.signal.aborted && !this.closed && !this.dreamingAutoStopReason(ready, namespace)) this.onIngestError(error)
+        }
+        const profileStop = this.dreamingAutoStopReason(ready, namespace)
+        if (controller.signal.aborted || this.closed || profileStop) {
+          await suspendIfActive(this.closed ? '宿主已关闭，进度已保存' : (profileStop ?? abortReasonText() ?? '任务已暂停，进度已保存'), this.closed && initial.scope === 'memory')
+          return
+        }
         if (this.dreamingHost) {
           await this.dreamingHost.run(namespace, ready, controller.signal)
           return

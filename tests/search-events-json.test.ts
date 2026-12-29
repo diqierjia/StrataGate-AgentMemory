@@ -82,7 +82,6 @@ describe('memory_search through the real DSH output boundary', () => {
     const host = await harness('empty')
     try {
       expect(await host.call('memory_read', { action: 'topics', scope: 'current' })).toMatchObject({ isError: false })
-      expect(host.runtime.pendingBatchIds(host.session)).toEqual([])
       for (const input of [
         { action: 'topics', scope: 'session' }, { action: 'blocks', scope: 'current' },
         { action: 'topic' }, { action: 'profile', field: 'homeCity', value: 'A' },

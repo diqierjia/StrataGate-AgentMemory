@@ -139,9 +139,9 @@ function requireField<Value>(value: Value | undefined, field: string): Value {
   return value
 }
 
-function checkFields(args: object, allowed: string[]): void {
+function checkFields(args: object, allowed: string[], operation: string, complete: string[]): void {
   const unexpected = Object.entries(args).filter(([key, value]) => value !== undefined && !allowed.includes(key)).map(([key]) => key)
-  if (unexpected.length) throw new Error(`Unsupported for this operation: ${unexpected.join(', ')}`)
+  if (unexpected.length) throw new Error(`Unsupported for ${operation}: ${unexpected.join(', ')}. Allowed: ${complete.join(', ')}.`)
 }
 
 function registerRetrievalTools(ctx: Context, runtime: StrataGateRuntime): () => void {
@@ -153,27 +153,28 @@ function registerRetrievalTools(ctx: Context, runtime: StrataGateRuntime): () =>
     parameters: {
       kind: { type: 'string', enum: ['events', 'experiences', 'raw'] as const, required: true },
       query: { type: 'string', required: true, description: 'Use names, versions, decisions or outcomes. May be empty to browse topic_id.' },
-      topic_id: { type: 'string' },
-      offset: { type: 'integer' },
+      topic_id: { type: 'string', description: 'events only' },
+      offset: { type: 'integer', description: 'events/experiences only' },
       limit: { type: 'integer', description: '1-20' },
-      temporalIntent: { type: 'string', enum: ['first', 'latest'] as const },
-      eventType: { type: 'string' },
-      participants: { type: 'array', items: { type: 'string' } },
-      scope: { type: 'string', enum: ['all', 'current', 'namespace', 'session'] as const },
+      temporalIntent: { type: 'string', enum: ['first', 'latest'] as const, description: 'events only' },
+      eventType: { type: 'string', description: 'events only' },
+      participants: { type: 'array', items: { type: 'string' }, description: 'events only' },
+      scope: { type: 'string', enum: ['all', 'current', 'namespace', 'session'] as const, description: 'all/current; raw also supports namespace/session' },
       workspace: { type: 'string', description: '工作区名称或 namespace。' },
     },
     output: jsonOutput,
     execute: async ({ kind, query, scope, workspace, limit, offset, ...filters }, exec) => {
       const session = sessionOf(exec)
       if (kind === 'raw') {
-        checkFields({ ...filters, offset }, [])
+        checkFields({ ...filters, offset }, [], 'memory_search(raw)', ['kind', 'query', 'scope', 'workspace', 'limit'])
         return runtime.searchRaw(session, query, limit, scope, workspace) as never
       }
       if (scope === 'session' || scope === 'namespace') throw new Error('Only raw supports scope=session or namespace.')
       if (kind === 'experiences') {
-        checkFields(filters, [])
+        checkFields(filters, [], 'memory_search(experiences)', ['kind', 'query', 'scope', 'workspace', 'limit', 'offset'])
         return runtime.searchExperiences(session, query, limit, offset, { scope, workspace }) as never
       }
+      checkFields(filters, ['topic_id', 'temporalIntent', 'eventType', 'participants'], 'memory_search(events)', ['kind', 'query', 'scope', 'workspace', 'limit', 'offset', 'topic_id', 'temporalIntent', 'eventType', 'participants'])
       const { topic_id, ...eventFilters } = filters
       return runtime.searchEvents(session, query, {
         ...eventFilters, scope, workspace,
@@ -199,34 +200,34 @@ function registerRetrievalTools(ctx: Context, runtime: StrataGateRuntime): () =>
     parameters: {
       action: { type: 'string', enum: ['topics', 'topic', 'event', 'blocks', 'block'] as const, required: true },
       workspace: { type: 'string' },
-      id: { type: 'string' },
-      target: { oneOf: [{ type: 'string' }, { type: 'integer' }], description: '"L0" title, "L1" summary, "L2" key points, "L3" condensed, "L4" near-verbatim, "L5" full messages and tool records, or "next".' },
-      scope: { type: 'string', enum: ['session', 'namespace', 'all', 'current'] as const },
-      query: { type: 'string' },
-      category: { type: 'string', enum: ['preferences', 'decisions', 'work', 'relationships', 'other'] as const },
-      offset: { type: 'integer' },
-      limit: { type: 'integer' },
-      order: { type: 'string', enum: ['oldest', 'latest'] as const },
+      id: { type: 'string', description: 'topic/event/block only' },
+      target: { oneOf: [{ type: 'string' }, { type: 'integer' }], description: 'block only; "L0" title, "L1" summary, "L2" key points, "L3" condensed, "L4" near-verbatim, "L5" full messages/tools, or "next".' },
+      scope: { type: 'string', enum: ['session', 'namespace', 'all', 'current'] as const, description: 'topics (all/current) or blocks (session/namespace/all) only' },
+      query: { type: 'string', description: 'topics only' },
+      category: { type: 'string', enum: ['preferences', 'decisions', 'work', 'relationships', 'other'] as const, description: 'topics only' },
+      offset: { type: 'integer', description: 'topics/blocks only' },
+      limit: { type: 'integer', description: 'topics/blocks only' },
+      order: { type: 'string', enum: ['oldest', 'latest'] as const, description: 'blocks only' },
     },
     output: jsonOutput,
     execute: async ({ action, workspace, ...args }, exec) => {
       const session = sessionOf(exec)
       if (action === 'topics') {
-        checkFields(args, ['query', 'category', 'offset', 'limit', 'scope'])
+        checkFields(args, ['query', 'category', 'offset', 'limit', 'scope'], 'memory_read(topics)', ['action', 'query', 'category', 'offset', 'limit', 'scope', 'workspace'])
         if (args.scope === 'session' || args.scope === 'namespace') throw new Error('topics supports scope=all or current only.')
         const { query, category, offset, limit, scope } = args
         return runtime.listTopics(session, { ...(query !== undefined ? { query } : {}), ...(category !== undefined ? { category } : {}), ...(offset !== undefined ? { offset } : {}), ...(limit !== undefined ? { limit } : {}), ...(scope !== undefined ? { scope } : {}), ...(workspace !== undefined ? { workspace } : {}) }) as never
       }
       if (action === 'topic') {
-        checkFields(args, ['id'])
+        checkFields(args, ['id'], 'memory_read(topic)', ['action', 'id', 'workspace'])
         return runtime.expandTopic(session, requireField(args.id, 'id'), workspace) as never
       }
       if (action === 'blocks') {
-        checkFields(args, ['scope', 'offset', 'limit', 'order'])
+        checkFields(args, ['scope', 'offset', 'limit', 'order'], 'memory_read(blocks)', ['action', 'scope', 'offset', 'limit', 'order', 'workspace'])
         if (args.scope === 'current') throw new Error('blocks supports scope=session, namespace or all only.')
         return runtime.blocks(session, args.scope, { ...args, ...(workspace !== undefined ? { workspace } : {}) }) as never
       }
-      checkFields(args, action === 'block' ? ['id', 'target'] : ['id'])
+      checkFields(args, action === 'block' ? ['id', 'target'] : ['id'], `memory_read(${action})`, action === 'block' ? ['action', 'id', 'target', 'workspace'] : ['action', 'id', 'workspace'])
       const id = requireField(args.id, 'id')
       return (action === 'block' ? runtime.expandBlock(session, id, args.target, workspace) : runtime.expandEvent(session, id, workspace)) as never
     },
@@ -269,11 +270,11 @@ function registerDailyTool(ctx: Context, runtime: StrataGateRuntime, scope: Dail
     parameters: {
       action: { type: 'string', enum: ['read', 'write'] as const, required: true },
       date: { type: 'string', description: 'YYYY-MM-DD, defaults to today for writes.' },
-      query: { type: 'string' },
-      offset: { type: 'number' },
-      title: { type: 'string' },
-      content: { type: 'string' },
-      old_text: { type: 'string' },
+      query: { type: 'string', description: 'read only' },
+      offset: { type: 'number', description: 'read only' },
+      title: { type: 'string', description: 'write only' },
+      content: { type: 'string', description: 'write only' },
+      old_text: { type: 'string', description: 'write edit only' },
     },
     output: jsonOutput,
     execute: async ({ action, ...args }, exec) => {
@@ -282,11 +283,11 @@ function registerDailyTool(ctx: Context, runtime: StrataGateRuntime, scope: Dail
       await runtime.ensureSessionNamespace(session)
       const namespace = runtime.namespaceFor(session)
       if (action === 'read') {
-        checkFields(args, ['date', 'query', 'offset'])
+        checkFields(args, ['date', 'query', 'offset'], 'memory_daily(read)', ['action', 'date', 'query', 'offset'])
         return runtime.dailyNotes.read(namespace, args) as never
       }
       if (action !== 'write') throw new Error('Expected read or write.')
-      checkFields(args, ['date', 'title', 'content', 'old_text'])
+      checkFields(args, ['date', 'title', 'content', 'old_text'], 'memory_daily(write)', ['action', 'date', 'title', 'content', 'old_text'])
       return runtime.writeSessionDailyNote(session, {
         ...args, title: requireField(args.title, 'title'), content: requireField(args.content, 'content'),
       }) as never
@@ -300,41 +301,43 @@ function registerEventTool(ctx: Context, runtime: StrataGateRuntime, create: boo
     description: `This tool is provided by the StrataGate plugin. ${create ? 'create: save a durable Event in content, including topic/project preferences or facts retrieved on demand. ' : ''}update changes title or summary, or supersedes Events; forget excludes an Event from recall. update and forget require id. profile updates one persistent Profile field automatically injected each model turn; value replaces the whole field, empty clears it. Fields: responsePreferences, standingInstructions (collaboration); userPreferredName, assistantPreferredName, userBackground, longTermGoals, persistentNotes (names and background); preferredLanguage (final answer) and reasoningLanguage (visible thinking, not hidden reasoning) are independent; defaultLocation (default), homeCity (residence) and currentCity (current, including travel, retained until changed or cleared) are independent, never infer or overwrite one from another; for unspecified local tasks prefer currentCity then defaultLocation. update, forget, profile and create with supersedesEventIds require explicit user consent and user_authorized=true. Single-turn details need no storage. Original messages are preserved.`,
     parameters: {
       action: { type: 'string', enum: create ? ['create', 'update', 'forget', 'profile'] as const : ['update', 'forget', 'profile'] as const, required: true },
-      field: { type: 'string', enum: ['userPreferredName', 'assistantPreferredName', 'preferredLanguage', 'reasoningLanguage', 'defaultLocation', 'homeCity', 'currentCity', 'responsePreferences', 'standingInstructions', 'userBackground', 'longTermGoals', 'persistentNotes'] as const },
-      value: { type: 'string' },
-      id: { type: 'string' },
-      workspace: { type: 'string' },
-      title: { type: 'string' },
-      content: { type: 'string' },
-      category: { type: 'string', enum: ['preference', 'decision', 'correction', 'fact'] as const },
-      summary: { type: 'string' },
-      supersedesEventIds: { type: 'array', items: { type: 'string' } },
-      user_authorized: { type: 'boolean' },
-      reason: { type: 'string' },
+      field: { type: 'string', enum: ['userPreferredName', 'assistantPreferredName', 'preferredLanguage', 'reasoningLanguage', 'defaultLocation', 'homeCity', 'currentCity', 'responsePreferences', 'standingInstructions', 'userBackground', 'longTermGoals', 'persistentNotes'] as const, description: 'profile only' },
+      value: { type: 'string', description: 'profile only; empty clears' },
+      id: { type: 'string', description: 'update/forget only' },
+      workspace: { type: 'string', description: 'update/forget only; create writes to current workspace' },
+      title: { type: 'string', description: 'create/update only' },
+      content: { type: 'string', description: 'create only' },
+      category: { type: 'string', enum: ['preference', 'decision', 'correction', 'fact'] as const, description: 'create only' },
+      summary: { type: 'string', description: 'update only; create uses content' },
+      supersedesEventIds: { type: 'array', items: { type: 'string' }, description: 'create/update only' },
+      user_authorized: { type: 'boolean', description: 'required=true for update/forget/profile and replacing create' },
+      reason: { type: 'string', description: 'create/forget only' },
     },
     output: jsonOutput,
     execute: async ({ action, user_authorized, ...args }, exec) => {
       const session = sessionOf(exec)
       if (action === 'profile') {
-        checkFields(args, ['field', 'value'])
+        checkFields(args, ['field', 'value'], 'memory_write(profile)', ['action', 'field', 'value', 'user_authorized'])
         if (user_authorized !== true) throw new Error('Profile update requires explicit user authorization (user_authorized=true).')
         return runtime.updatePersistentProfileFromTool(requireField(args.field, 'field'), requireField(args.value, 'value')) as never
       }
       if (action === 'create') {
-        checkFields(args, ['title', 'content', 'category', 'supersedesEventIds', 'reason'])
+        checkFields(args, ['title', 'content', 'category', 'supersedesEventIds', 'reason'], 'memory_write(create)', ['action', 'title', 'content', 'category', 'supersedesEventIds', 'reason', 'user_authorized'])
         const { content, category, ...options } = args
         return runtime.recordAgentMemory(session, requireField(content, 'content'), category, {
           ...options, ...(user_authorized !== undefined ? { userAuthorized: user_authorized } : {}),
         }) as never
       }
-      const id = requireField(args.id, 'id')
-      const userAuthorized = requireField(user_authorized, 'user_authorized')
       if (action === 'forget') {
-        checkFields(args, ['id', 'workspace', 'reason'])
+        checkFields(args, ['id', 'workspace', 'reason'], 'memory_write(forget)', ['action', 'id', 'workspace', 'reason', 'user_authorized'])
+        const id = requireField(args.id, 'id')
+        const userAuthorized = requireField(user_authorized, 'user_authorized')
         return runtime.forgetAgentMemory(session, id, userAuthorized, args.reason, args.workspace) as never
       }
       if (action !== 'update') throw new Error('Unknown event operation.')
-      checkFields(args, ['id', 'workspace', 'title', 'summary', 'supersedesEventIds'])
+      checkFields(args, ['id', 'workspace', 'title', 'summary', 'supersedesEventIds'], 'memory_write(update)', ['action', 'id', 'workspace', 'title', 'summary', 'supersedesEventIds', 'user_authorized'])
+      const id = requireField(args.id, 'id')
+      const userAuthorized = requireField(user_authorized, 'user_authorized')
       return runtime.updateAgentMemoryEvent(session, { ...args, id, userAuthorized }) as never
     },
   }))
