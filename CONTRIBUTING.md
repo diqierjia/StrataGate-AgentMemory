@@ -57,15 +57,13 @@ npm run test:workbuddy
 ```
 
 DSH compatibility checks are tiered. Pull requests run the oldest supported
-0.1 host (`0.1.7-rc.2`) and the current
-hosts (`0.3.0-rc.4`, `0.3.0-rc.5`, and `0.4.0-alpha.1`) on Ubuntu and Windows. The 0.2 migration boundary
+0.1 host (`0.1.7-rc.2`) and representative newer
+hosts (`0.3.0-rc.4`, `0.3.0-rc.5`, `0.4.0-rc.2`, and `0.4.1-alpha.1`) on Ubuntu and Windows. The 0.2 migration boundary
 (`0.2.0-rc.2`) stays in the historical matrix because its Windows tests are
 timing/lock sensitive. The complete historical matrix runs nightly from
 `.github/workflows/dsh-compatibility-full.yml`; release verification can opt
 into it with the `full_dsh_matrix` input when a change affects host interfaces,
-migrations, storage, installation, or package structure. A new DSH patch
-version replaces the current-host slot instead of being added permanently to
-the matrix.
+migrations, storage, installation, or package structure.
 
 ## Making a change
 
@@ -98,4 +96,4 @@ Evaluation claims should be reproducible. Record the dataset or subset, model an
 
 By contributing, you agree that your contributions will be licensed under the project's [MIT License](LICENSE).
 
-PR compatibility hosts: 0.1.7-rc.2, 0.3.0-rc.4, 0.3.0-rc.5, and 0.4.0-alpha.1 on Ubuntu and Windows. DSH 0.4 requires Node ^24.22.3 || >=26.13.1.
+PR compatibility hosts: 0.1.7-rc.2, 0.3.0-rc.4, 0.3.0-rc.5, 0.4.0-rc.2, and 0.4.1-alpha.1 on Ubuntu and Windows. DSH 0.4 requires Node ^24.22.3 || >=26.13.1.

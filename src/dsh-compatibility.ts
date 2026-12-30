@@ -154,7 +154,7 @@ export function classifyDshRuntime(packageVersions: DshRuntimePackageVersions): 
   const verifiedDshRange = validDshVersion && satisfies(dshVersion, DSH_VERIFIED_RUNTIME_RANGE, SEMVER_OPTIONS)
   const dsh04 = validDshVersion && satisfies(dshVersion, '>=0.4.0-0 <0.5.0-0', SEMVER_OPTIONS)
   const verifiedVendors = dsh04
-    ? satisfies(cordisVersion, '>=4.2.2-alpha.3 <4.3.0-0', SEMVER_OPTIONS) && satisfies(schemasteryVersion, '>=3.20.2-alpha.3 <3.21.0-0', SEMVER_OPTIONS)
+    ? satisfies(cordisVersion, '>=4.2.2-alpha.3 <4.4.0-0', SEMVER_OPTIONS) && satisfies(schemasteryVersion, '>=3.20.2-alpha.3 <3.22.0-0', SEMVER_OPTIONS)
     : dsh03OrNewer
     ? isCompatiblePatch(cordisVersion, 4, 2, 0) && isCompatiblePatch(schemasteryVersion, 3, 20, 0)
     : dsh022VendorFamily
