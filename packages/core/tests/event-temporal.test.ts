@@ -140,7 +140,7 @@ describe('EventTemporal runtime boundaries', () => {
       memory = undefined;
       const db = new DatabaseSync(filename);
       try {
-        db.prepare(`UPDATE ${table} SET temporal_json = ? WHERE namespace = ? AND id = ?`).run(
+        db.prepare(`UPDATE memory_items SET temporal_json = ? WHERE namespace = ? AND id = ?`).run(
           JSON.stringify({ eventType: 'decision', participants: { item: ['用户', '助手'] }, originalText: 'Yesterday' }),
           namespace, dirtyId,
         );

@@ -766,7 +766,7 @@ describe('agent event persistence', () => {
       const raw = new DatabaseSync(database)
       const tables = raw.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('events', 'agent_events')").all() as Array<{ name: string }>
       expect(tables.map(({ name }) => name).sort()).toEqual(['agent_events', 'events'])
-      expect(raw.prepare('SELECT COUNT(*) AS n FROM agent_events').get()).toMatchObject({ n: 1 })
+      expect(raw.prepare("SELECT COUNT(*) AS n FROM memory_items WHERE legacy_pool = 'agent_events'").get()).toMatchObject({ n: 1 })
       expect(raw.prepare('SELECT COUNT(*) AS n FROM events').get()).toMatchObject({ n: 0 })
       raw.close()
 
@@ -822,7 +822,7 @@ describe('agent event persistence', () => {
 
       const storage = new SqliteStorage({ filename: database })
       const loaded = await storage.load(options.namespace)
-      expect(loaded?.snapshot.schemaVersion).toBe(14)
+      expect(loaded?.snapshot.schemaVersion).toBe(15)
       expect(loaded?.snapshot.agentEvents).toEqual([])
       expect(loaded?.snapshot.events).toEqual(before.events)
       await storage.close()

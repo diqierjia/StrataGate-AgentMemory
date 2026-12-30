@@ -15,28 +15,28 @@
   },
   {
     "name": "load_events_order_position",
-    "sql": "SELECT * FROM events WHERE namespace = ? ORDER BY position",
+    "sql": "SELECT * FROM memory_items WHERE namespace = ? AND kind = 'fact' AND legacy_pool = 'events' ORDER BY position",
     "args": [
       "ns"
     ]
   },
   {
     "name": "load_agent_events_order_position",
-    "sql": "SELECT * FROM agent_events WHERE namespace = ? ORDER BY position",
+    "sql": "SELECT * FROM memory_items WHERE namespace = ? AND kind = 'fact' AND legacy_pool = 'agent_events' ORDER BY position",
     "args": [
       "ns"
     ]
   },
   {
     "name": "load_event_sources",
-    "sql": "SELECT event_id, message_id, position FROM event_sources WHERE namespace = ? ORDER BY event_id, position",
+    "sql": "SELECT s.item_id AS event_id, s.source_id AS message_id, s.position FROM memory_item_sources s JOIN memory_items i ON i.namespace = s.namespace AND i.id = s.item_id WHERE s.namespace = ? AND s.source_kind = 'message' AND i.kind = 'fact' AND i.legacy_pool = 'events' ORDER BY s.item_id, s.position",
     "args": [
       "ns"
     ]
   },
   {
     "name": "load_agent_event_sources",
-    "sql": "SELECT event_id, message_id, position FROM agent_event_sources WHERE namespace = ? ORDER BY event_id, position",
+    "sql": "SELECT s.item_id AS event_id, s.source_id AS message_id, s.position FROM memory_item_sources s JOIN memory_items i ON i.namespace = s.namespace AND i.id = s.item_id WHERE s.namespace = ? AND s.source_kind = 'message' AND i.kind = 'fact' AND i.legacy_pool = 'agent_events' ORDER BY s.item_id, s.position",
     "args": [
       "ns"
     ]
@@ -124,7 +124,7 @@
   },
   {
     "name": "event_exists_check",
-    "sql": "SELECT 1 FROM events WHERE namespace = ? AND id = ?",
+    "sql": "SELECT 1 FROM memory_items WHERE namespace = ? AND id = ? AND kind = 'fact'",
     "args": [
       "ns",
       "id"

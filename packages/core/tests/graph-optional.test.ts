@@ -40,6 +40,8 @@ describe('optional Graph policy', () => {
       };
       while (await project()) { /* seed existing projections */ }
       expect(memory.listGraphNodes().map(node => node.name)).toEqual(expect.arrayContaining([wrong.title, corrected.title]));
+      const original = structuredClone(corrected);
+      const rankingBefore = (await memory.searchEvents('Wrong interpretation', { trackRetrieval: false })).map(hit => hit.event.id);
       const run = (await memory.startMemoryDreaming('owner', 'manual', {}))!;
       const claim = { id: run.id, owner: 'owner', epoch: run.epoch };
       await memory.dreaming({ ...claim, kind: 'checkpoint', evidenceIds: [wrong.id, corrected.id], estimatedTokens: 0, trace: {
@@ -56,6 +58,12 @@ describe('optional Graph policy', () => {
       expect(await project()).toBeNull();
       expect(memory.listGraphNodes()).toMatchObject([{ name: 'Keep the queue', sourceEventIds: [corrected.id] }]);
       expect(memory.listBlocks()[0]!.l5Raw[0]).toEqual(message);
+      const update = memory.listDreamingSnapshots(run.id).find(item => item.primaryEventId === corrected.id)!;
+      expect((await memory.revertDreamingEventChange(run.id, update.changeId)).restoredEventIds).toContain(corrected.id);
+      expect(memory.listEvents().find(event => event.id === corrected.id)).toMatchObject({ title: original.title, summary: original.summary, weight: original.weight });
+      const reloaded = (await (memory as unknown as { storage: SqliteStorage }).storage.load('dreaming-graph'))!.snapshot;
+      expect(reloaded.events.find(event => event.id === corrected.id)).toMatchObject({ title: original.title, summary: original.summary, weight: original.weight });
+      expect((await memory.searchEvents('Wrong interpretation', { trackRetrieval: false })).map(hit => hit.event.id)).toEqual(rankingBefore.filter(id => id !== wrong.id));
     } finally { await memory.close(); }
   });
 
@@ -114,7 +122,7 @@ describe('optional Graph policy', () => {
       await seed.close();
       const db = new DatabaseSync(database);
       const before = db.prepare('SELECT nodes_json, edges_json, jobs_json FROM graph_state').all();
-      const eventsBefore = db.prepare('SELECT * FROM events').all();
+      const eventsBefore = db.prepare("SELECT * FROM memory_items WHERE kind = 'fact'").all();
       const sourcesBefore = db.prepare('SELECT * FROM event_sources').all();
       db.exec('ALTER TABLE memory_spaces DROP COLUMN graph_enabled; ALTER TABLE memory_spaces DROP COLUMN graph_epoch; DROP TABLE stratagate_graph_policy_migrations');
       db.close();
@@ -123,7 +131,7 @@ describe('optional Graph policy', () => {
       await migrated.close();
       const verify = new DatabaseSync(database);
       expect(verify.prepare('SELECT nodes_json, edges_json, jobs_json FROM graph_state').all()).toEqual(before);
-      expect(verify.prepare('SELECT * FROM events').all()).toEqual(eventsBefore);
+      expect(verify.prepare("SELECT * FROM memory_items WHERE kind = 'fact'").all()).toEqual(eventsBefore);
       expect(verify.prepare('SELECT * FROM event_sources').all()).toEqual(sourcesBefore);
       expect(verify.prepare('SELECT COUNT(*) AS n FROM stratagate_graph_policy_migrations').get()).toMatchObject({ n: 1 });
       verify.close();

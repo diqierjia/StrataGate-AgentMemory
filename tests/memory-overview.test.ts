@@ -13,7 +13,7 @@ const receipt = (id: string, day: string, sessionId: string | undefined, turn: n
 
 function snapshot(usageReceipts: UsageReceipt[]): StrataGateSnapshot {
   return {
-    schemaVersion: 14,
+    schemaVersion: 15,
     currentTurn: 8,
     blockTurnSize: 6,
     blockDecayLambda: 0.3,

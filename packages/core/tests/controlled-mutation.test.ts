@@ -338,7 +338,7 @@ describe('extraction completion record transaction', () => {
         if (mutation.kind === 'extraction-complete') {
           before = { snapshot: structuredClone(f.memory.exportSnapshot()), baseline: structuredClone(f.internals.committedMetadata),
             revision: f.internals.revision, wake: structuredClone(f.internals.cachedTopicWakeTimes) };
-          f.db.exec("CREATE TRIGGER fail_extraction BEFORE INSERT ON events BEGIN SELECT RAISE(ABORT, 'injected completion'); END");
+          f.db.exec("CREATE TRIGGER fail_extraction BEFORE INSERT ON memory_items BEGIN SELECT RAISE(ABORT, 'injected completion'); END");
         }
         return original(namespace, revision, mutation);
       });

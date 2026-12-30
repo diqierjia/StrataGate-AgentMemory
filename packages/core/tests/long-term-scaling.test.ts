@@ -196,11 +196,13 @@ describe('Issue #265 lexical read and append', () => {
     try {
       database.exec('PRAGMA foreign_keys = OFF');
       expect(storage.hasNamespaceMemory('empty')).toBe(false);
-      for (const table of ['events', 'agent_events', 'blocks']) {
+      for (const table of ['memory_items', 'blocks']) {
         const columns = database.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string; type: string; notnull: number; dflt_value: unknown }>;
         const required = columns.filter(column => column.notnull && column.dflt_value === null);
         const values = required.map(column => column.name === 'namespace' ? table
           : column.name === 'processing_status' ? 'pending'
+          : column.name === 'kind' ? 'fact'
+          : column.name === 'legacy_pool' ? 'events'
             : column.type === 'TEXT' ? 'x' : 0);
         database.prepare(`INSERT INTO ${table} (${required.map(column => column.name).join(', ')}) VALUES (${required.map(() => '?').join(', ')})`).run(...values);
         expect(storage.hasNamespaceMemory(table)).toBe(true);

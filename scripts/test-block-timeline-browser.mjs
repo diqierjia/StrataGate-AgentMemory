@@ -175,7 +175,7 @@ try {
   })
   let memoryUI = await openUI(url)
   const before = await compare('before-recovery')
-  assert.equal(before.snapshot.schemaVersion, 14)
+  assert.equal(before.snapshot.schemaVersion, 15)
   assert.equal(before.snapshot.blocks.filter(b => b.processingStatus === 'pending').length, 10)
   let legacyRank = 0
   for (const block of before.snapshot.blocks.filter(b => b.threadId === 'timeline-a')) {
@@ -235,7 +235,7 @@ try {
   assert.deepEqual(errors, [])
   checks.push('All 10 model calls went only to in-process synthetic provider; no real credentials or model billing')
   const verify = new DatabaseSync(database, { readOnly: true })
-  assert.equal(verify.prepare('PRAGMA user_version').get().user_version, 14)
+  assert.equal(verify.prepare('PRAGMA user_version').get().user_version, 15)
   assert.equal(verify.prepare('PRAGMA integrity_check').get().integrity_check, 'ok')
   assert.deepEqual(verify.prepare('PRAGMA foreign_key_check').all(), [])
   verify.close()

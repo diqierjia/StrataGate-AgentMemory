@@ -123,44 +123,36 @@ if (!existsSync(activeDbPath)) {
 }
 
 const E2E_BASELINE_PREFIX = '[E2E测试] 长期记忆与跨轮引用累计基线'
+// Migrate the selected test database before taking its baseline.
+const { StrataGate: BaselineStorage } = await import('../packages/core/dist/index.js')
+const baselineStorage = await BaselineStorage.open({ database: activeDbPath, namespace: targetNamespace })
+await baselineStorage.close()
 const dbInspect = new DatabaseSync(activeDbPath)
 const spaceBefore = dbInspect.prepare(`SELECT current_turn, revision FROM memory_spaces WHERE namespace = ?`).get(targetNamespace) || { current_turn: 0, revision: 0 }
 const existingE2eEvents = dbInspect.prepare(`
   SELECT id, title, summary, mention_count, last_adopted_turn, last_retrieved_at, updated_at
-  FROM agent_events
-  WHERE namespace = ? AND status = 'active' AND title LIKE ?
-  UNION ALL
-  SELECT id, title, summary, mention_count, last_adopted_turn, last_retrieved_at, updated_at
-  FROM events
-  WHERE namespace = ? AND status = 'active' AND title LIKE ?
+  FROM memory_items WHERE namespace = ? AND kind = 'fact' AND status = 'active' AND title LIKE ?
   ORDER BY updated_at DESC
-`).all(targetNamespace, `${E2E_BASELINE_PREFIX}%`, targetNamespace, `${E2E_BASELINE_PREFIX}%`)
+`).all(targetNamespace, `${E2E_BASELINE_PREFIX}%`)
 const existingE2eEvent = existingE2eEvents[0] || null
 const duplicateE2eIds = existingE2eEvents.slice(1).map((e) => e.id)
 
 let historicalEvents = dbInspect.prepare(`
   SELECT id, title, summary, mention_count, last_adopted_turn, last_retrieved_at
-  FROM events
-  WHERE namespace = ? AND status = 'active' AND title NOT LIKE '[E2E测试]%'
+  FROM memory_items WHERE namespace = ? AND kind = 'fact' AND legacy_pool = 'events' AND status = 'active' AND title NOT LIKE '[E2E测试]%'
   ORDER BY mention_count DESC, updated_at DESC LIMIT 5
 `).all(targetNamespace)
 if (historicalEvents.length === 0) {
   historicalEvents = dbInspect.prepare(`
     SELECT id, title, summary, mention_count, last_adopted_turn, last_retrieved_at
-    FROM events
-    WHERE status = 'active' AND title NOT LIKE '[E2E测试]%'
+    FROM memory_items WHERE kind = 'fact' AND legacy_pool = 'events' AND status = 'active' AND title NOT LIKE '[E2E测试]%'
     ORDER BY mention_count DESC, updated_at DESC LIMIT 5
   `).all()
 }
 const allEventsSnapshotBefore = dbInspect.prepare(`
-  SELECT id, title, mention_count, last_adopted_turn, last_retrieved_at FROM events WHERE namespace = ?
-  UNION ALL
-  SELECT id, title, mention_count, last_adopted_turn, last_retrieved_at FROM agent_events WHERE namespace = ?
-`).all(targetNamespace, targetNamespace)
-const totalEventsBefore = Number(
-  (dbInspect.prepare(`SELECT COUNT(*) AS c FROM events WHERE namespace = ? AND status = 'active'`).get(targetNamespace)?.c ?? 0)
-  + (dbInspect.prepare(`SELECT COUNT(*) AS c FROM agent_events WHERE namespace = ? AND status = 'active'`).get(targetNamespace)?.c ?? 0),
-)
+  SELECT id, title, mention_count, last_adopted_turn, last_retrieved_at FROM memory_items WHERE namespace = ? AND kind = 'fact'
+`).all(targetNamespace)
+const totalEventsBefore = Number(dbInspect.prepare(`SELECT COUNT(*) AS c FROM memory_items WHERE namespace = ? AND kind = 'fact' AND status = 'active'`).get(targetNamespace)?.c ?? 0)
 const totalReceiptsBefore = Number(dbInspect.prepare(`SELECT COUNT(*) AS c FROM usage_receipts WHERE namespace = ?`).get(targetNamespace)?.c ?? 0)
 dbInspect.close()
 

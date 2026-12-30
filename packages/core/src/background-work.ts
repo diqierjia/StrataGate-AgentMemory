@@ -4,7 +4,7 @@ import { DERIVATION_MAX_ATTEMPTS, KNOWLEDGE_GRAPH_PROJECTOR_VERSION, graphProjec
 import type { EventCard } from './types.js';
 
 // A persisted derived index must be rebuilt when its eligibility rules change.
-export const BACKGROUND_WORK_INDEX_VERSION = JSON.stringify([4, KNOWLEDGE_GRAPH_PROJECTOR_VERSION,
+export const BACKGROUND_WORK_INDEX_VERSION = JSON.stringify([5, KNOWLEDGE_GRAPH_PROJECTOR_VERSION,
   MEMORY_TOPIC_PROJECTOR_VERSION, TOPIC_RECOVERY_VERSION]);
 
 export interface BackgroundWorkInput {

@@ -88,9 +88,13 @@ if (!hasRealDb) {
 }
 
 const dbInspect = new DatabaseSync(shadowDb)
+const hasUnifiedItems = Boolean(dbInspect.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'memory_items'").get())
+const eventCountQuery = hasUnifiedItems
+  ? "SELECT COUNT(*) FROM memory_items e WHERE e.namespace = s.namespace AND e.kind = 'fact' AND e.legacy_pool = 'events'"
+  : 'SELECT COUNT(*) FROM events e WHERE e.namespace = s.namespace'
 const spaceRows = dbInspect.prepare(`
   SELECT s.namespace,
-         (SELECT COUNT(*) FROM events e WHERE e.namespace = s.namespace) AS eventCount,
+         (${eventCountQuery}) AS eventCount,
          (SELECT COUNT(*) FROM blocks b WHERE b.namespace = s.namespace) AS blockCount,
          (SELECT COUNT(*) FROM elements el WHERE el.namespace = s.namespace) AS elementCount
   FROM memory_spaces s
@@ -439,6 +443,12 @@ try {
   assert.deepEqual(pageErrors, [], `Uncaught browser page errors: ${pageErrors.join('; ')}`)
   const serverErrors = apiRequests.filter((r) => r.status >= 500)
   assert.deepEqual(serverErrors, [], `HTTP 500 responses: ${JSON.stringify(serverErrors)}`)
+  const migratedDb = new DatabaseSync(shadowDb, { readOnly: true })
+  try {
+    assert.equal(migratedDb.prepare('PRAGMA user_version').get().user_version, 15)
+    const migratedCount = migratedDb.prepare("SELECT COUNT(*) AS count FROM memory_items WHERE namespace = ? AND kind = 'fact' AND legacy_pool = 'events'").get(primaryNamespace).count
+    assert.equal(migratedCount, spaceRows[0]?.eventCount ?? 0, 'Migrated fact count must match the source database')
+  } finally { migratedDb.close() }
 
   if (hasRealDb) {
     assert.equal(fileSha256(requestedRealDb), realDbBeforeHash, 'Real memory.db SHA-256 must remain untouched')

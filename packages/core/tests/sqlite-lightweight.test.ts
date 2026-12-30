@@ -53,7 +53,7 @@ describe('lightweight SQLite access', () => {
   it('uses indexed plans after upgrading an existing database without a schema version change', async () => {
     const { filename, memory } = await fixture(); await memory.close();
     let db = new Database(filename);
-    const names = ['events_namespace_position_idx', 'agent_events_namespace_position_idx', 'event_sources_namespace_event_position_idx', 'event_sources_namespace_message_idx', 'agent_event_sources_namespace_event_position_idx', 'agent_event_sources_namespace_message_idx', 'memory_topics_namespace_position_idx', 'memory_topic_jobs_namespace_position_idx'];
+    const names = ['memory_items_pool_position_idx', 'memory_item_sources_lookup_idx', 'memory_item_sources_source_idx', 'memory_topics_namespace_position_idx', 'memory_topic_jobs_namespace_position_idx'];
     const version = db.pragma('user_version', { simple: true });
     for (const name of names) db.exec(`DROP INDEX ${name}`);
     db.close();
@@ -62,22 +62,20 @@ describe('lightweight SQLite access', () => {
     try {
       expect(db.pragma('user_version', { simple: true })).toBe(version);
       const queries = [
-        ['SELECT * FROM events WHERE namespace = ? ORDER BY position', ['ns']],
-        ['SELECT * FROM agent_events WHERE namespace = ? ORDER BY position', ['ns']],
-        ['SELECT event_id, message_id, position FROM event_sources WHERE namespace = ? ORDER BY event_id, position', ['ns']],
-        ['SELECT event_id, message_id, position FROM agent_event_sources WHERE namespace = ? ORDER BY event_id, position', ['ns']],
+        ["SELECT * FROM memory_items WHERE namespace = ? AND legacy_pool = 'events' ORDER BY position", ['ns']],
+        ["SELECT * FROM memory_items WHERE namespace = ? AND legacy_pool = 'agent_events' ORDER BY position", ['ns']],
+        ["SELECT source_id FROM memory_item_sources WHERE namespace = ? AND item_id = ? AND source_kind = 'message' ORDER BY position", ['ns', 'id']],
         ['SELECT payload_json FROM memory_topics WHERE namespace = ? ORDER BY position', ['ns']],
         ['SELECT payload_json, lease_until FROM memory_topic_jobs WHERE namespace = ? ORDER BY position', ['ns']],
         ['DELETE FROM messages WHERE namespace = ? AND id = ?', ['ns', 'id']],
-        ['DELETE FROM event_vectors WHERE namespace = ? AND NOT EXISTS (SELECT 1 FROM events WHERE namespace = ? AND id = event_vectors.event_id) AND NOT EXISTS (SELECT 1 FROM agent_events WHERE namespace = ? AND id = event_vectors.event_id)', ['ns', 'ns', 'ns']],
+        ["DELETE FROM event_vectors WHERE namespace = ? AND NOT EXISTS (SELECT 1 FROM memory_items WHERE namespace = ? AND id = event_vectors.event_id AND kind = 'fact') AND NOT EXISTS (SELECT 1 FROM memory_item_legacy_map WHERE namespace = ? AND legacy_id = event_vectors.event_id AND legacy_pool IN ('events','agent_events'))", ['ns', 'ns', 'ns']],
       ] as const;
       for (const [sql, args] of queries) {
         const plan = db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...args) as Array<{ detail: string }>;
         expect(plan.map(row => row.detail).join('\n'), sql).not.toMatch(/\bSCAN\b|USE TEMP B-TREE/i);
       }
       const deletePlan = db.prepare('EXPLAIN QUERY PLAN DELETE FROM messages WHERE namespace = ? AND id = ?').all('ns', 'id') as Array<{ detail: string }>;
-      expect(deletePlan.map(row => row.detail).join(' ')).toContain('event_sources_namespace_message_idx');
-      expect(deletePlan.map(row => row.detail).join(' ')).toContain('agent_event_sources_namespace_message_idx');
+      expect(deletePlan.map(row => row.detail).join(' ')).toContain('sqlite_autoindex_messages_1');
     } finally { db.close(); }
   });
 
@@ -101,7 +99,7 @@ describe('lightweight SQLite access', () => {
     const readonly = new SqliteStorage({ filename, readonly: true });
     expect(readonly.listEventVectorIds('ns', 'model').has(event.eventId!)).toBe(true);
     expect(storage.listEventVectorIds('ns', 'model').has(event.eventId!)).toBe(true);
-    db.prepare('DELETE FROM agent_events WHERE namespace = ? AND id = ?').run('ns', event.eventId);
+    db.prepare('DELETE FROM memory_items WHERE namespace = ? AND id = ?').run('ns', event.eventId);
     expect(readonly.listEventVectorIds('ns', 'model').size).toBe(0);
     expect(readonly.getEventVector('ns', event.eventId!, 'model')).toBeNull();
     expect(db.prepare('SELECT * FROM event_vectors WHERE namespace = ?').all('ns')).toHaveLength(1);

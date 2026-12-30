@@ -86,7 +86,7 @@ describe('sealed timeline persistence and cutover', () => {
       await memory.close();
       const verified = new Database(filename, { readonly: true });
       resources.push(verified);
-      expect(verified.pragma('user_version', { simple: true })).toBe(14);
+      expect(verified.pragma('user_version', { simple: true })).toBe(15);
       expect(verified.pragma('integrity_check', { simple: true })).toBe('ok');
       expect(verified.pragma('foreign_key_check')).toEqual([]);
       verified.close();
