@@ -49,7 +49,22 @@
         "@deepseek-ai/dsh-client-ui-conversation"
       ],
       "platform": "web"
-    }
+    },
+    "dataDirsVersion": 3,
+    "dataDirs": [
+      {
+        "id": "stratagate-memory",
+        "root": "dshHome",
+        "path": "stratagate",
+        "role": "config",
+        "consistency": "sqlite-wal",
+        "label": {
+          "zh": "StrataGate 记忆数据",
+          "en": "StrataGate memory data"
+        },
+        "exclude": ["*.lock", "*.tmp", "*.tmp.bak"]
+      }
+    ]
   },
   "scripts": {
     "build": "npm run build:core && npm run build:dsh && npm run build:workbuddy",
