@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.53
+
+- 统一三类长期记忆持久化存储（`events`、`agent_events`、`experiences` → `memory_items` + `memory_item_sources` + `memory_item_legacy_map`，Schema 升至 v15），同时完整保留现有遗忘曲线公式、权重折线图、召回排序比例与 L0–L5 会话块分层机制（PR #295）：
+  - **三池合一与无损幂等迁移**：在单事务内原子迁入三类长期记忆及有序来源，保留时间双轴（`mentioned_at` / `happened_start` / `happened_end` / `temporal_json`）、全部 6 个权重字段、可空 `source_block_id` 与 `formed_turn`、非 `superseded` 状态记录的 `superseded_by`、Experience 原载荷与 `needs-review` 状态，以及原样不动的 `usage_receipts`；罕见跨池同 ID 碰撞通过 `memory_item_legacy_map`（含 `ambiguous` 标记）确定性防覆盖映射；旧表在迁移后剥离阻塞外键保留为只读历史快照，并维持未迁移 v12–v14 数据库的只读打开兼容；
+  - **单一权威写源与索引/查询适配**：`SqliteStorage` 全部读写删路径收口至 `memory_items` + `memory_item_sources`（升级后绝不回写旧表）；同步将 `event_vectors` 存在性谓词、`background_work_dirty` 调度触发器、重复整理查询与可扩展性基准查询平滑切换至统一表。
+
 ## 0.4.52
 
 - 重构 Dreaming 为「单轮收口模式」，彻底消除预算暂停态 60s 自唤醒滚雪球死循环与状态膨胀，并补齐日志、诊断与克制可行动 UI 提示（Refs #298，PR #299）：
