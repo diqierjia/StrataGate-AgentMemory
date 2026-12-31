@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.54
+
+- 优化对话尾部的「会话记忆 → 参考记忆」排版间距，并为「参考记忆」新增克制的论文式折叠/展开交互（PR #304）：
+  - **消除会话记忆到参考记忆的多余大空行**：将 `MemoryCitationTail` 统一包裹进 `.sg-turn-tail` 容器，避免 `.sg-stm` 与 `.sg-ref-block` 暴露为宿主 `TurnTailNodeView`（`gap: 16px`）的同级 flex 子项并叠加顶部边距与重复分割线；当两者紧邻时自动收紧过渡间距且去除冗余顶边，同时保持仅展示其中一项时与正文的视觉留白协调；
+  - **参考记忆支持轻量折叠与就地摘要**：将「参考记忆 · N」标题行升级为带旋转指示箭头与 `aria-expanded` 状态的可点击触发器（默认展开）；收起后整块编号文献列表连同「查看检索过程」入口一并干净收拢，并在折叠标题行保留精简摘要（如 `参考记忆 · N · 另有 X 条检索`），同时兼容历史版本旧气泡的 `.sg-answer-citations` 视图与 `prefers-reduced-motion` 无障碍设置。
+
 ## 0.4.53
 
 - 统一三类长期记忆持久化存储（`events`、`agent_events`、`experiences` → `memory_items` + `memory_item_sources` + `memory_item_legacy_map`，Schema 升至 v15），同时完整保留现有遗忘曲线公式、权重折线图、召回排序比例与 L0–L5 会话块分层机制（PR #295）：
