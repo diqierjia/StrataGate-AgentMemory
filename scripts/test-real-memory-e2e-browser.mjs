@@ -251,6 +251,30 @@ try {
 
   await inspectAndCapture('05-long-term', '长期记忆')
   const longTermChecks = await (async () => {
+    const directorySections = page.getByTestId('md-toc-section-btn')
+    if (await directorySections.count() > 0) {
+      const count = await directorySections.count()
+      assert.ok(count >= 2, `Expected at least 2 directory sections on 05-long-term, got ${count}`)
+      const openSection = async (index) => {
+        const section = directorySections.nth(index)
+        const title = (await section.locator('.sg-md-sec-title').innerText()).trim()
+        await section.click()
+        const reader = page.locator('.sg-md-reader-title')
+        await reader.waitFor({ state: 'visible', timeout: 10000 })
+        assert.equal((await reader.innerText()).trim(), title, 'Directory must open the selected section')
+      }
+      await openSection(0)
+      await inspectAndCapture('05c-long-term-section-open', null)
+      await page.locator('.sg-md-back-btn').click()
+      await directorySections.first().waitFor({ state: 'visible', timeout: 10000 })
+      await openSection(1)
+      await page.evaluate(() => { document.getElementById('root').style.width = '720px' })
+      await inspectAndCapture('05b-long-term-narrow-container', null)
+      await page.evaluate(() => { document.getElementById('root').style.width = '100%' })
+      await page.locator('.sg-md-back-btn').click()
+      await directorySections.first().waitFor({ state: 'visible', timeout: 10000 })
+      return { layout: 'directory-md', checkedIndices: [0, 1] }
+    }
     const toggles = page.locator('button.sg-topic-section-toggle')
     const toggleCount = await toggles.count()
     assert.ok(toggleCount >= 2, `Expected at least 2 topic sections on 05-long-term, got ${toggleCount}`)

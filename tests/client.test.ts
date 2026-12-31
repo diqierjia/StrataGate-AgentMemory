@@ -100,6 +100,12 @@ function deepElementProps(tree: unknown): any[] {
   return props
 }
 
+function elementWithClass(tree: unknown, className: string): any {
+  if (!Array.isArray(tree)) return undefined
+  if (tree[1] && typeof tree[1] === 'object' && (tree[1] as any).className === className) return tree
+  return tree.map((child) => elementWithClass(child, className)).find(Boolean)
+}
+
 describe('StrataGate Web client contract', () => {
   it('renders inline citations from the turn snapshot and keeps unquoted references collapsed', async () => {
     const items = ['auto', 'search'].map((origin, index) => ({
@@ -124,12 +130,29 @@ describe('StrataGate Web client contract', () => {
     stateValues.push(feed.snapshot)
     const rendered = MemoryCitationTail({ matched: { turn: 7, citations: [], retrievalGroups: [] }, sessionId: 'session-1', useSession: (select: any) => select({ turnEnds: new Map([[7, true]]), running: false }) })
     const inlineTree = JSON.stringify(rendered)
+    expect(rendered[1].className).toBe('sg-turn-tail')
+    const expandedProps = deepElementProps(rendered)
+    expect(expandedProps.find((props) => props.className === 'sg-ref-toggle')?.['aria-expanded']).toBe(true)
+    const refBody = elementWithClass(rendered, 'sg-ref-body')
+    expect(refBody).toBeDefined()
+    expect(elementWithClass(refBody, 'sg-ref-list')).toBeDefined()
+    expect(elementWithClass(refBody, 'sg-ref-more')).toBeDefined()
     expect(inlineTree).toContain('参考记忆 · 1')
     expect(inlineTree).toContain('sg-ref-item')
     expect(inlineTree).toContain('sg-ref-num')
     expect(inlineTree).toContain('查看检索过程（另有 1 条未引用）')
     expect(inlineTree.indexOf('sg-ref-list')).toBeLessThan(inlineTree.indexOf('sg-ref-more-toggle'))
     const session = (select: any) => select({ turnEnds: new Map([[7, true]]), running: false })
+    const collapsed = loadSupportHelpers([feed.snapshot, false, null, null, false, '', true], { AbortController }).MemoryCitationTail({ matched: { turn: 7, citations: [], retrievalGroups: [] }, sessionId: 'collapsed', useSession: session })
+    const collapsedProps = deepElementProps(collapsed)
+    const collapsedTree = JSON.stringify(collapsed)
+    expect(collapsedProps.some((props) => props.className === 'sg-ref-block collapsed')).toBe(true)
+    expect(collapsedProps.find((props) => props.className === 'sg-ref-toggle')?.['aria-expanded']).toBe(false)
+    expect(collapsedTree).toContain('sg-ref-collapsed-meta')
+    expect(collapsedTree).not.toContain('sg-ref-list')
+    expect(collapsedTree).not.toContain('sg-ref-more')
+    const hidden = loadSupportHelpers([], { AbortController }).MemoryCitationTail({ matched: { turn: 7, citations: [], retrievalGroups: [] }, usePluginSettings: (select: any) => select({ value: { sessionMemoryEnabled: false, showShortTermStatus: false, showRetrievalStatus: false, showStrataGateStatus: false } }) })
+    expect(hidden).toBeNull()
     const emptyFeed = { turns: new Map([[7, { ...snapshot, adoptedCites: [] }]]), loaded: true }
     const emptyTail = loadSupportHelpers([emptyFeed], { AbortController }).MemoryCitationTail({ matched: { turn: 7, citations: [], retrievalGroups: [] }, sessionId: 'empty', useSession: session })
     expect(JSON.stringify(emptyTail)).toContain('本轮参考 2 条记忆（自动召回 1 · 主动检索 1）· 未引用')

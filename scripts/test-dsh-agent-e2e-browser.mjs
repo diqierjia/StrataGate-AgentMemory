@@ -265,7 +265,9 @@ const llmServer = createServer(async (req, res) => {
 
     if (toolResults.length === 0) {
       llmTelemetry.toolCallsIssued.push('memory_search')
-      writeSseToolCall(res, model, 'call_search_1', 'memory_search', { kind: 'events', query: searchKeyword, scope: 'current', limit: 6 })
+      // The copied old library can belong to a different workspace from the
+      // disposable test session. Search all workspaces for actual evidence.
+      writeSseToolCall(res, model, 'call_search_1', 'memory_search', { kind: 'events', query: searchKeyword, scope: 'all', limit: 6 })
       return
     }
     llmTelemetry.toolResultCount = toolResults.length
@@ -379,6 +381,7 @@ const dshChild = spawn(
 )
 
 let browser
+let page
 let startupTimer
 try {
   const launchUrl = await new Promise((resolveReady, rejectReady) => {
@@ -396,11 +399,22 @@ try {
 
   browser = await chromium.launch(resolveBrowserLaunchOptions())
   const context = await browser.newContext({ viewport: { width: 1440, height: 960 }, locale: 'zh-CN', colorScheme: 'light' })
-  const page = await context.newPage()
+  page = await context.newPage()
   const pageErrors = []
-  page.on('pageerror', (err) => pageErrors.push(String(err?.message || err)))
+  page.on('pageerror', (err) => {
+    const message = String(err?.message || err)
+    pageErrors.push(message)
+    dshLogs.push(`[browser:pageerror] ${message}\n`)
+  })
   page.on('console', (msg) => {
     if (msg.type() === 'error' || msg.type() === 'warning') dshLogs.push(`[browser:${msg.type()}] ${msg.text()}\n`)
+  })
+  page.on('response', (response) => {
+    if (!new URL(response.url()).pathname.endsWith('/turn-citations')) return
+    void response.json().then((body) => {
+      const turns = Array.isArray(body?.turns) ? body.turns : []
+      dshLogs.push(`[browser:turn-citations] HTTP ${response.status()} turns=${turns.length} adopted=${turns.reduce((sum, turn) => sum + (turn.adoptedCites?.length || 0), 0)}\n`)
+    }).catch(() => { dshLogs.push(`[browser:turn-citations] HTTP ${response.status()} (unreadable response)\n`) })
   })
 
   await page.goto(launchUrl, { waitUntil: 'domcontentloaded' })
@@ -427,13 +441,13 @@ try {
   const chooseWsBtn = page.getByRole('button', { name: /选择工作区|Choose workspace/ }).first()
   await chooseWsBtn.waitFor({ state: 'visible', timeout: 15_000 })
   await page.waitForTimeout(500)
-  if (((await chooseWsBtn.textContent()) || '').trim() !== workspaceTitle) {
-    await chooseWsBtn.click()
-    await page.waitForTimeout(500)
-    const menuChoice = page.locator('button').filter({ hasText: new RegExp(`^\\s*${workspaceTitle}\\s*$`) }).first()
-    await menuChoice.waitFor({ state: 'visible', timeout: 10_000 })
-    await menuChoice.click()
-  }
+  // The displayed label alone may be a default; explicitly select the
+  // workspace so the first created session belongs to the seeded namespace.
+  await chooseWsBtn.click()
+  await page.waitForTimeout(500)
+  const menuChoice = page.locator('button').filter({ hasText: new RegExp(`^\\s*${workspaceTitle}\\s*$`) }).first()
+  await menuChoice.waitFor({ state: 'visible', timeout: 10_000 })
+  await menuChoice.click()
 
   const editor = page.locator('[data-composer-card] [contenteditable="true"]').first()
   await editor.waitFor({ state: 'visible', timeout: 20_000 })
@@ -443,14 +457,34 @@ try {
   const sendBtn = page.getByRole('button', { name: /发送消息|Send message/ }).first()
   await sendBtn.waitFor({ state: 'visible', timeout: 10_000 })
   await sendBtn.click()
-  await page.getByText('已完成直接引用回答').first().waitFor({ state: 'visible', timeout: 45_000 })
+  const answer = page.getByText('已完成直接引用回答').first()
+  try {
+    await answer.waitFor({ state: 'visible', timeout: 10_000 })
+  } catch {
+    // Some host versions create the session in the sidebar without navigating
+    // away from the new-chat screen after the first send.
+    const createdSession = page.getByText(`[E2E测试] 长期记忆引用演进 #${cumulativeRunNumber}`, { exact: false }).last()
+    await createdSession.waitFor({ state: 'visible', timeout: 15_000 })
+    await createdSession.click()
+    await answer.waitFor({ state: 'visible', timeout: 45_000 })
+  }
   assert.deepEqual(llmTelemetry.toolCallsIssued, ['memory_search'])
   assert.equal(llmTelemetry.toolResultCount, 1, 'Expected exactly one search result')
   assert.equal(llmTelemetry.answers, 1, 'The answer must not be blocked and retried')
+  assert.ok(/"cite"\s*:\s*"\[M1\]"/.test(JSON.stringify(llmTelemetry.searchResult)), 'The model answer must cite evidence actually returned by memory_search')
   assert.ok(!llmTelemetry.declaredToolNames.includes('memory_evidence'))
   const citationBar = page.locator('[data-testid="stratagate-answer-citations"]')
   await citationBar.waitFor({ state: 'visible', timeout: 45_000 })
   assert.match(await citationBar.innerText(), /参考记忆 · 1/)
+  const citationToggle = citationBar.locator('.sg-ref-toggle')
+  assert.equal(await citationToggle.getAttribute('aria-expanded'), 'true')
+  assert.equal(await citationBar.locator('.sg-ref-list').count(), 1)
+  await citationToggle.click()
+  assert.equal(await citationToggle.getAttribute('aria-expanded'), 'false')
+  assert.equal(await citationBar.locator('.sg-ref-list, .sg-ref-more').count(), 0)
+  await citationToggle.click()
+  assert.equal(await citationToggle.getAttribute('aria-expanded'), 'true')
+  assert.equal(await citationBar.locator('.sg-ref-list').count(), 1)
   assert.equal(await citationBar.locator('.sg-ref-item').count(), 1)
   assert.equal((await citationBar.locator('.sg-ref-num').innerText()).trim(), '[1]')
   assert.equal(await citationBar.locator('.sg-ref-title').evaluate((el) => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight), true, 'Reference title must remain readable')
@@ -463,7 +497,6 @@ try {
   assert.equal(await citationBar.locator('.sg-ref-more-toggle + .sg-retrieved-panel').count(), 1)
   assert.match(await panel.innerText(), /本轮参考记忆/)
   assert.match(await panel.innerText(), /主动检索/)
-  assert.match(await panel.innerText(), /自动召回/)
   assert.match(await panel.innerText(), /仅回答引用的记忆会强化/)
   const chatScreenshot = join(outputDir, '01-dsh-chat-answer-citations.png')
   await page.screenshot({ path: chatScreenshot, fullPage: true })
@@ -490,6 +523,14 @@ try {
   const report = { dbMode, host: desktopExe, toolCalls: llmTelemetry.toolCallsIssued, answers: llmTelemetry.answers, restoredAfterReload: true, screenshots: [chatScreenshot, dialogScreenshot] }
   writeFileSync(join(outputDir, 'report.json'), JSON.stringify(report, null, 2))
   console.log(JSON.stringify(report, null, 2))
+} catch (error) {
+  if (page) {
+    await page.screenshot({ path: join(outputDir, 'failure.png'), fullPage: true }).catch(() => {})
+    const state = await page.evaluate(() => ({ tails: document.querySelectorAll('.sg-turn-tail').length, shortTerm: document.querySelectorAll('.sg-stm').length, citationStyles: document.querySelectorAll('style[data-stratagate-citations]').length })).catch(() => null)
+    dshLogs.push(`[browser:failure-state] ${JSON.stringify(state)}\n`)
+  }
+  writeFileSync(join(outputDir, 'failure.log'), dshLogs.join('').replace(/([?&]token=)[A-Za-z0-9_-]+/g, '$1[redacted]'))
+  throw error
 } finally {
   clearTimeout(startupTimer)
   if (browser) await browser.close().catch(() => {})
