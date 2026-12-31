@@ -4986,7 +4986,7 @@ export class StrataGateRuntime {
           )
           return
         }
-        if (this.profileStore().profileMaintenanceDue()) {
+        if (typeof this.profileStore === 'function' && this.profileStore().profileMaintenanceDue()) {
           try {
             const budget = this.dreamingDailyUsage()
             if (!budget.budget || budget.effectiveTokens < budget.budget) {
