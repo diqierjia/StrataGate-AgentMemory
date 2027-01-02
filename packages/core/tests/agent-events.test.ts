@@ -771,7 +771,10 @@ describe('agent event persistence', () => {
       raw.close()
 
       const second = await StrataGate.open(options)
-      expect(second.exportSnapshot()).toEqual(before)
+      const after = second.exportSnapshot()
+      const { memoryTopicState: _beforeTopics, ...durableBefore } = before
+      const { memoryTopicState: _afterTopics, ...durableAfter } = after
+      expect(JSON.parse(JSON.stringify(durableAfter))).toEqual(JSON.parse(JSON.stringify(durableBefore)))
       expect(second.listAgentEvents()).toHaveLength(1)
       expect(second.listAgentEvents()[0]).toMatchObject({ id: recorded.eventId, criticality: 'preference' })
       expect(second.listAgentEvents()[0]!.temporal.threadId).toBe('session-9')
@@ -822,7 +825,7 @@ describe('agent event persistence', () => {
 
       const storage = new SqliteStorage({ filename: database })
       const loaded = await storage.load(options.namespace)
-      expect(loaded?.snapshot.schemaVersion).toBe(15)
+      expect(loaded?.snapshot.schemaVersion).toBe(16)
       expect(loaded?.snapshot.agentEvents).toEqual([])
       expect(loaded?.snapshot.events).toEqual(before.events)
       await storage.close()

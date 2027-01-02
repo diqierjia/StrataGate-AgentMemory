@@ -29,70 +29,6 @@ function projection(context: TopicProjectionContext, topicId?: string): TopicPro
 }
 
 describe('rebuildable Event-backed topic directory', () => {
-  it('persists a single Event move without orphan overview across SQLite reopen', async () => {
-    const folder = await mkdtemp(join(tmpdir(), 'topic-reclassification-'));
-    const database = join(folder, 'memory.sqlite'), namespace = 'reclassification';
-    const open = () => StrataGate.open({ ...options, database, namespace });
-    let memory = await open();
-    try {
-      const [event] = await seed(memory); const initial = (await memory.claimNextTopicProjection())!;
-      const { topicIds: [id] } = await memory.completeTopicProjection(initial.jobId, { topics: [{ title: '项目', description: '资料',
-        sourceEventIds: [event!.id], sections: [{ title: '旧小节', sourceEventIds: [event!.id] }],
-        overview: [{ kind: 'history', title: '旧小节', text: '旧总览', sourceEventIds: [event!.id] }],
-      }] });
-      await memory.close();
-      const storage = new SqliteStorage({ filename: database });
-      try {
-        const loaded = (await storage.load(namespace))!;
-        delete loaded.snapshot.memoryTopicState!.projectedVersions[event!.id];
-        await storage.save(namespace, loaded.snapshot, loaded.revision);
-      } finally { storage.close(); }
-      memory = await open(); const next = (await memory.claimNextTopicProjection())!;
-      const eventsBefore = memory.listAllEvents();
-      await memory.completeTopicProjection(next.jobId, { topics: [{ topicId: id!, title: '项目', description: '资料',
-        sourceEventIds: [event!.id], sections: [{ title: '新小节', sourceEventIds: [event!.id] }], overview: [],
-      }] });
-      expect(memory.listAllEvents()).toEqual(eventsBefore);
-      await memory.close(); memory = await open();
-      expect(memory.getMemoryTopic(id!)).toMatchObject({ sourceEventIds: [event!.id], overview: [],
-        sections: [{ title: '新小节', sourceEventIds: [event!.id] }], coverage: { totalEvents: 1, summarizedEvents: 0, omittedEvents: 1 },
-      });
-      expect(memory.exportSnapshot().memoryTopicState!.topics[0]!.overview).toEqual([]);
-    } finally { await memory.close(); await rm(folder, { recursive: true, force: true }); }
-  });
-
-  it('persists section membership without overview evidence across SQLite reopen and incremental updates', async () => {
-    const folder = await mkdtemp(join(tmpdir(), 'topic-membership-'));
-    const database = join(folder, 'memory.sqlite');
-    const open = () => StrataGate.open({ ...options, database, namespace: 'sections' });
-    let memory = await open();
-    try {
-      const events = await seed(memory, 2);
-      const job = (await memory.claimNextTopicProjection())!;
-      const sections = [{ title: '研究方向', sourceEventIds: events.map(({ id }) => id) }];
-      const { topicIds: [topicId] } = await memory.completeTopicProjection(job.jobId, { topics: [{
-        title: '学术背景', description: '学术资料', sourceEventIds: events.map(({ id }) => id), sections,
-        overview: [{ kind: 'scope', title: '研究方向', text: '研究记录', sourceEventIds: [events[0]!.id] }],
-      }] });
-      expect(memory.getMemoryTopic(topicId!)?.coverage).toMatchObject({ summarizedEvents: 1, omittedEvents: 1 });
-      expect(memory.exportSnapshot().memoryTopicState!.topics[0]!.sections).toEqual(sections);
-      await memory.close(); memory = await open();
-      expect(memory.getMemoryTopic(topicId!)?.sections).toEqual(sections);
-      const [added] = await seed(memory);
-      const next = (await memory.claimNextTopicProjection())!;
-      expect(next.existingTopics[0]!.sectionTitles).toContain('研究方向');
-      await memory.completeTopicProjection(next.jobId, { topics: [{ topicId: topicId!, title: '学术背景', description: '学术资料',
-        sourceEventIds: [added!.id], sections: [{ title: '研究方向', sourceEventIds: [added!.id] }], overview: [],
-      }] });
-      expect(new Set(memory.getMemoryTopic(topicId!)!.sections![0]!.sourceEventIds)).toEqual(new Set([...events.map(({ id }) => id), added!.id]));
-      expect(memory.getMemoryTopic(topicId!)!.overview).toHaveLength(1);
-      await memory.forgetEvent(events[0]!.id);
-      const snapshot = memory.exportSnapshot();
-      expect(snapshot.memoryTopicState!.topics.every((topic) => !topic.sections?.length)).toBe(true);
-      expect(memory.listMemoryTopics().flatMap((topic) => topic.sections ?? [])).toEqual([]);
-    } finally { await memory.close(); await rm(folder, { recursive: true, force: true }); }
-  });
-
   it('migrates only known legacy section memberships without inventing a category for uncited events', async () => {
     const memory = StrataGate.inMemory(options); const events = await seed(memory, 2);
     const job = (await memory.claimNextTopicProjection())!;
@@ -472,69 +408,6 @@ describe('rebuildable Event-backed topic directory', () => {
     expect(directory.snapshot().topics).toHaveLength(15);
   });
 
-  it('rebuilds a fragmented persisted generation once and reuses a broad chapter across batches and restarts', async () => {
-    const directory = await mkdtemp(join(tmpdir(), 'stratagate-chapter-rebuild-'));
-    const database = join(directory, 'memory.db');
-    const namespace = 'project:rebuild';
-    try {
-      let memory = await StrataGate.open({ ...options, database, namespace });
-      const events = await seed(memory, 29);
-      const baseline = memory.exportSnapshot();
-      await memory.close();
-      const storage = new SqliteStorage({ filename: database });
-      const loaded = (await storage.load(namespace))!;
-      const old = new MemoryTopicDirectory();
-      old.initializeBootstrap(events, new Date().toISOString());
-      // Simulate v1's one-subtask-per-chapter output.
-      while (old.hasPending(events, Date.now())) {
-        const context = old.claim(events, new Date().toISOString())!;
-        old.complete(context.jobId, { topics: context.events.map((event) => ({
-          title: event.title, description: '细粒度事项', sourceEventIds: [event.id], overview: [],
-        })) }, events, new Date().toISOString());
-      }
-      loaded.snapshot.memoryTopicState = old.snapshot();
-      loaded.snapshot.memoryTopicState.bootstrap!.projectorVersion = 1;
-      for (const topic of loaded.snapshot.memoryTopicState.topics) topic.projectorVersion = 1;
-      for (const job of loaded.snapshot.memoryTopicState.jobs) job.projectorVersion = 1;
-      const oldIds = loaded.snapshot.memoryTopicState.topics.map(({ id }) => id);
-      await storage.save(namespace, loaded.snapshot, loaded.revision);
-      await storage.close();
-      const readerStorage = new SqliteStorage({ filename: database, readonly: true });
-      const before = (await readerStorage.load(namespace))!;
-      const reader = await StrataGate.openWithStorage({ ...options, storage: readerStorage, namespace });
-      expect(reader.listMemoryTopics().every((topic) => topic.isFallback)).toBe(true);
-      expect(await readerStorage.load(namespace)).toEqual(before);
-      await reader.close();
-
-      memory = await StrataGate.open({ ...options, database, namespace });
-      expect(memory.exportSnapshot().memoryTopicState!.topics).toEqual([]);
-      expect(Object.keys(memory.getTopicBootstrapState()!.sourceVersions)).toHaveLength(29);
-      const first = (await memory.claimNextTopicProjection('bootstrap'))!;
-      const chapterId = (await memory.completeTopicProjection(first.jobId, projection(first))).topicIds[0]!;
-      await memory.close();
-      memory = await StrataGate.open({ ...options, database, namespace });
-      while (memory.hasPendingTopicWork('bootstrap')) {
-        const context = (await memory.claimNextTopicProjection('bootstrap'))!;
-        // No topicId and no overlapping new Event: canonical broad name still
-        // continues the exposed chapter rather than creating another one.
-        expect((await memory.completeTopicProjection(context.jobId, projection(context))).topicIds).toEqual([chapterId]);
-      }
-      expect(oldIds).not.toContain(chapterId);
-      expect(memory.listMemoryTopics()).toHaveLength(1);
-      expect(memory.listMemoryTopics()[0]!.sourceEventIds).toHaveLength(29);
-      expect(memory.getTopicBootstrapState()).toMatchObject({ status: 'completed', failedEvents: 0 });
-      const result = memory.exportSnapshot();
-      for (const field of ['events', 'agentEvents', 'blocks', 'openTail', 'graphNodes', 'graphEdges', 'usageReceipts'] as const) {
-        expect(result[field]).toEqual(baseline[field]);
-      }
-      await memory.close();
-      memory = await StrataGate.open({ ...options, database, namespace });
-      expect(memory.listMemoryTopics()[0]!.id).toBe(chapterId);
-      expect(memory.hasPendingTopicWork()).toBe(false);
-      await memory.close();
-    } finally { await rm(directory, { recursive: true, force: true }); }
-  });
-
   it('routes by member hints when a broad chapter name omits the subtask and more than twelve chapters exist', async () => {
     const memory = StrataGate.inMemory(options);
     const events = await seed(memory, 18);
@@ -830,40 +703,6 @@ describe('rebuildable Event-backed topic directory', () => {
     expect(await memory.claimNextTopicProjection()).toBeNull();
   });
 
-  it('rejects a rebuild after another connection forgets a source, then rebuilds only the survivor', async () => {
-    const directory = await mkdtemp(join(tmpdir(), 'stratagate-topic-rebuild-stale-'));
-    const database = join(directory, 'memory.sqlite');
-    const open = () => StrataGate.open({ ...options, database, namespace: 'project' });
-    let writer: StrataGate | undefined;
-    let other: StrataGate | undefined;
-    try {
-      writer = await open();
-      const events = await seed(writer, 3);
-      const initial = (await writer.claimNextTopicProjection())!;
-      const result = projection(initial);
-      result.topics[0]!.title = '海棠旧标题';
-      result.topics[0]!.overview[0]!.text = '海棠旧概要';
-      const oldId = (await writer.completeTopicProjection(initial.jobId, result)).topicIds[0]!;
-      await writer.forgetEvent(events[0]!.id);
-      const inFlight = (await writer.claimNextTopicProjection())!;
-      other = await open();
-      await other.forgetEvent(events[1]!.id);
-      await writer.refreshFromStorage();
-      await expect(writer.completeTopicProjection(inFlight.jobId, projection(inFlight, oldId))).rejects.toThrow(/not running|stale/);
-      expect(JSON.stringify(writer.listMemoryTopics())).not.toContain('海棠');
-      expect(JSON.stringify(writer.listTopicProjectionJobs())).not.toContain('海棠');
-      expect(JSON.stringify(writer.exportSnapshot().memoryTopicState)).not.toContain('海棠');
-      const surviving = (await writer.claimNextTopicProjection())!;
-      expect(surviving.events.map(({ id }) => id)).toEqual([events[2]!.id]);
-      expect(JSON.stringify(surviving.existingTopics)).not.toContain('海棠');
-      expect((await writer.completeTopicProjection(surviving.jobId, projection(surviving))).topicIds).toEqual([oldId]);
-      expect(writer.hasPendingTopicWork()).toBe(false);
-    } finally {
-      await writer?.close(); await other?.close();
-      await rm(directory, { recursive: true, force: true });
-    }
-  });
-
   it('starts a new frozen generation only when the projector version changes', async () => {
     const memory = StrataGate.inMemory(options);
     const events = await seed(memory, 2);
@@ -1107,113 +946,13 @@ describe('rebuildable Event-backed topic directory', () => {
     }
   });
 
-  it('persists topics safely, isolates namespaces, refreshes readers and recovers only expired leases', async () => {
-    const directory = await mkdtemp(join(tmpdir(), 'stratagate-topics-'));
-    const database = join(directory, 'memory.sqlite');
-    let now = Date.parse('2026-10-02T00:00:00Z');
-    const open = (namespace = 'project') => StrataGate.open({ ...options, database, namespace, now: () => new Date(now) });
-    let writer: StrataGate | undefined;
-    let reader: StrataGate | undefined;
-    let foreign: StrataGate | undefined;
-    try {
-      writer = await open();
-      const events = await seed(writer, 2);
-      const context = (await writer.claimNextTopicProjection())!;
-      reader = await open(); // Opening another connection does not fail/restart a live lease.
-      expect(reader.listTopicProjectionJobs()[0]?.status).toBe('running');
-      expect(reader.hasPendingTopicWork()).toBe(false);
-      const { topicIds } = await writer.completeTopicProjection(context.jobId, projection(context));
-      await reader.refreshFromStorage();
-      expect(reader.getMemoryTopic(topicIds[0]!)?.sourceEventIds).toHaveLength(2);
-      foreign = await open('other-project');
-      expect(foreign.getMemoryTopic(topicIds[0]!)).toBeNull();
-      expect(foreign.listMemoryTopics()).toEqual([]);
-      await writer.forgetEvent(events[0]!.id);
-      await reader.refreshFromStorage();
-      expect(reader.getMemoryTopic(topicIds[0]!)?.isFallback).toBe(true);
-      const interrupted = (await writer.claimNextTopicProjection())!;
-      await writer.close(); writer = await open();
-      expect(writer.listTopicProjectionJobs().find((job) => job.id === interrupted.jobId)?.status).toBe('running');
-      expect(writer.hasPendingTopicWork()).toBe(false);
-      now += TOPIC_LEASE_MS + 1;
-      expect(writer.hasPendingTopicWork()).toBe(true);
-      const recovered = (await writer.claimNextTopicProjection())!;
-      expect(recovered.jobId).not.toBe(interrupted.jobId);
-      await expect(writer.completeTopicProjection(interrupted.jobId, projection(recovered))).rejects.toThrow(/not running/);
-      await writer.completeTopicProjection(recovered.jobId, projection(recovered, topicIds[0]));
-      const check = new DatabaseSync(database);
-      const stored = check.prepare('SELECT payload_json FROM memory_topics WHERE namespace = ? ORDER BY position').all('project') as Array<{ payload_json: string }>;
-      expect(JSON.parse(stored[0]!.payload_json).sourceEventIds).toEqual([events[1]!.id]);
-      check.close();
-    } finally {
-      await writer?.close(); await reader?.close(); await foreign?.close();
-      await rm(directory, { recursive: true, force: true });
-    }
-  });
-
   it('accepts old schema-12 snapshots without a topic projection', () => {
     const snapshot = StrataGate.inMemory(options).exportSnapshot();
     delete snapshot.memoryTopicState;
     expect(normalizeSnapshot(snapshot).memoryTopicState).toBeUndefined();
   });
 
-  it('reads a schema-12 database without the optional table before a writer safely adds it', async () => {
-    const directory = await mkdtemp(join(tmpdir(), 'stratagate-pre-topic-'));
-    const database = join(directory, 'memory.sqlite');
-    let memory: StrataGate | undefined;
-    let reader: SqliteStorage | undefined;
-    try {
-      memory = await StrataGate.open({ ...options, database, namespace: 'old' });
-      const events = await seed(memory, 29);
-      const original = memory.exportSnapshot();
-      await memory.close(); memory = undefined;
-      const old = new DatabaseSync(database);
-      old.exec('DROP TABLE memory_topic_state'); old.close();
-      reader = new SqliteStorage({ filename: database, readonly: true });
-      const loaded = (await reader.load('old'))!;
-      expect(loaded.snapshot.memoryTopicState).toBeUndefined();
-      expect(loaded.snapshot.events.map(({ id }) => id)).toEqual(events.map(({ id }) => id));
-      expect(loaded.snapshot.blocks[0]!.l5Raw[0]!.content).toBe('项目原文');
-      const verify = new DatabaseSync(database, { readOnly: true });
-      expect(verify.prepare("SELECT name FROM sqlite_master WHERE name = 'memory_topic_state'").get()).toBeUndefined();
-      verify.close();
-      await reader.close(); reader = undefined;
-      memory = await StrataGate.open({ ...options, database, namespace: 'old' });
-      expect(memory.listMemoryTopics()).toHaveLength(29);
-      expect(memory.listMemoryTopics().every((topic) => topic.isFallback)).toBe(true);
-      const context = (await memory.claimNextTopicProjection())!;
-      const { topicIds } = await memory.completeTopicProjection(context.jobId, projection(context));
-      expect(memory.getTopicBootstrapState()).toMatchObject({ status: 'running', completedAt: null, failedEvents: 0 });
-      await memory.close(); memory = await StrataGate.open({ ...options, database, namespace: 'old' });
-      const seen = new Set(context.events.map(({ id }) => id));
-      let batches = 1;
-      while (memory.hasPendingTopicWork() && batches < 5) {
-        const next = (await memory.claimNextTopicProjection())!;
-        expect(next.events.length).toBeLessThanOrEqual(12);
-        expect(next.events.some(({ id }) => seen.has(id))).toBe(false);
-        for (const event of next.events) seen.add(event.id);
-        expect((await memory.completeTopicProjection(next.jobId, projection(next, topicIds[0]))).topicIds).toEqual(topicIds);
-        batches += 1;
-      }
-      expect(batches).toBe(3);
-      expect(seen.size).toBe(29);
-      expect(memory.getTopicBootstrapState()).toMatchObject({ status: 'completed', failedEvents: 0 });
-      expect(memory.hasPendingTopicWork()).toBe(false);
-      expect(await memory.claimNextTopicProjection()).toBeNull();
-      expect(new Set(memory.listMemoryTopics().flatMap((topic) => topic.sourceEventIds))).toEqual(new Set(events.map(({ id }) => id)));
-      const final = memory.exportSnapshot();
-      expect(final.events).toEqual(original.events);
-      expect(final.blocks).toEqual(original.blocks);
-      expect(final.graphNodes).toEqual(original.graphNodes);
-      expect(final.graphEdges).toEqual(original.graphEdges);
-      expect(final.schemaVersion).toBe(15);
-    } finally {
-      await reader?.close(); await memory?.close();
-      await rm(directory, { recursive: true, force: true });
-    }
-  });
 });
-
 
 describe('Topic failure diagnostics and bounded recovery (#119)', () => {
   const maxTokens = () => new TopicProjectionError('max-tokens', 'output token limit reached',
@@ -1356,37 +1095,6 @@ describe('Topic failure diagnostics and bounded recovery (#119)', () => {
     directory.fail(context.jobId, new TopicProjectionError('max-tokens', 'output token limit reached'), new Date(clock).toISOString());
     expect(directory.jobs()).toHaveLength(1);
     expect(directory.jobs()[0]!.superseded).not.toBe(true);
-  });
-  it('persists safe diagnostics and a fresh manual lifecycle in SQLite without reviving old failures on reopen', async () => {
-    const folder = await mkdtemp(join(tmpdir(), 'topic-reliability-'));
-    const database = join(folder, 'memory.sqlite'), namespace = 'topic-reliability';
-    let clock = Date.parse('2026-10-07T00:00:00Z');
-    const open = () => StrataGate.open({ ...options, database, namespace, now: () => new Date(clock) });
-    let memory = await open();
-    try {
-      await seed(memory, 2);
-      let context = (await memory.claimNextTopicProjection())!;
-      for (let attempt = 0; attempt < 3; attempt++) {
-        await memory.failTopicProjection(context.jobId, new TopicProjectionError('validation-failed',
-          'every supplied batch Event must be assigned to a topic', { estimatedInputTokens: 100, requestedOutputTokens: 32768 }));
-        clock += 120000;
-        if (attempt < 2) context = (await memory.claimNextTopicProjection())!;
-      }
-      const oldId = context.jobId, before = memory.listTopicProjectionJobs();
-      await memory.close(); memory = await open();
-      expect(memory.listTopicProjectionJobs()).toEqual(before);
-      expect(await memory.claimNextTopicProjection()).toBeNull();
-      expect(JSON.stringify(before)).not.toContain('部署项目');
-      expect(before.at(-1)!.diagnostics).toMatchObject({ category: 'validation-failed',
-        reason: 'every supplied batch Event must be assigned to a topic', estimatedInputTokens: 100, attempt: 3 });
-      const retry = await memory.retryTopicProjection(oldId);
-      await memory.close(); memory = await open();
-      const fresh = (await memory.claimNextTopicProjection())!;
-      expect(fresh.jobId).toBe(retry.jobId);
-      await expect(memory.completeTopicProjection(oldId, projection(fresh))).rejects.toThrow(/not running/);
-      await memory.completeTopicProjection(fresh.jobId, projection(fresh));
-      expect(memory.hasPendingTopicWork()).toBe(false);
-    } finally { await memory.close(); await rm(folder, { recursive: true, force: true }); }
   });
   it('keeps the safe core semantic rule for missing Events without persisting source text', async () => {
     const { memory } = await start(2);

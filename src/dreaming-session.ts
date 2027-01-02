@@ -113,7 +113,7 @@ const V2_TOOLS: Array<{ name: string; description: string; parameters: Parameter
     changeKind: { type: 'string', enum: ['blocks', 'openMessages', 'events', 'daily', 'experiences'] },
     topicId: { type: 'string' }, threadId: { type: 'string' },
     status: { type: 'string', enum: ['terminal', 'waiting', 'deferred'], description: 'failed_jobs 分类筛选。' },
-    jobKind: { type: 'string', enum: ['block-summary', 'event-extraction', 'graph-projection', 'topic-projection'], description: 'failed_jobs 类型筛选。' }, ...OPTIONAL_PAGE } },
+    jobKind: { type: 'string', enum: ['block-summary', 'event-extraction', 'graph-projection'], description: 'failed_jobs 类型筛选。' }, ...OPTIONAL_PAGE } },
   { name: 'dreaming_read', description: '统一只读查看长期记忆地图或完整来源（不修改 Block 展开层级、衰减或记忆权重）。kind:"directory" 读取当前工作区的 directory.md 全文、版本号与 token 体积估算（无需传 id）；kind:"event" 支持完整 ID 或前 8 位短前缀。', parameters: {
     kind: { type: 'string', enum: ['directory', 'event', 'block', 'message', 'graph_node', 'experience', 'daily', 'topic'], required: true },
     id: { type: 'string', description: 'kind:"directory" 时可省略；其余类型必填。' }, section: { type: 'string', description: '仅 kind:"topic" 可选：只看指定小节名称。' },
@@ -123,7 +123,7 @@ const V2_TOOLS: Array<{ name: string; description: string; parameters: Parameter
     target: { type: 'string', enum: ['event', 'experience', 'daily', 'directory', 'job', 'batch'], required: true },
     actions: { type: 'array', description: '普通写入动作数组，最多 30 项。', items: { type: 'object', additionalProperties: false, properties: { target: { type: 'string', enum: ['event', 'experience', 'daily', 'directory', 'job'], required: true }, kind: { type: 'string' }, jobKind: { type: 'string' }, id: { type: 'string' }, otherIds: STRINGS, title: { type: 'string' }, summary: { type: 'string' }, content: { type: 'string' }, scope: SCOPE, status: { type: 'string' }, sourceMessageIds: STRINGS, sourceEventIds: STRINGS, processedEventIds: STRINGS, reason: { type: 'string' }, temporal: { type: 'object', additionalProperties: false, properties: { happenedStart: { type: 'string' }, happenedEnd: { type: 'string' }, mentionedAt: { type: 'string' }, eventType: { type: 'string' }, status: { type: 'string' }, originalText: { type: 'string' }, participants: STRINGS } }, date: { type: 'string' }, version: { type: 'string' }, old_text: { type: 'string' }, topicId: { type: 'string' }, operations: DIRECTORY_OPERATIONS_SCHEMA as unknown as ParameterSchemaSpec[string] } } },
     kind: { type: 'string', enum: ['edit', 'write', 'create', 'update', 'merge', 'delete', 'supersede', 'retry', 'dismiss', 'defer'] },
-    jobKind: { type: 'string', enum: ['block-summary', 'event-extraction', 'graph-projection', 'topic-projection'] },
+    jobKind: { type: 'string', enum: ['block-summary', 'event-extraction', 'graph-projection'] },
     id: { type: 'string' }, otherIds: STRINGS, title: { type: 'string' }, summary: { type: 'string' }, content: { type: 'string' },
     scope: SCOPE, status: { type: 'string', enum: ['active'] }, sourceMessageIds: STRINGS, sourceEventIds: STRINGS, processedEventIds: STRINGS, reason: { type: 'string' },
     temporal: { type: 'object', additionalProperties: false, properties: { happenedStart: { type: 'string' }, happenedEnd: { type: 'string' },

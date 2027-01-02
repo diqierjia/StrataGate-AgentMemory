@@ -41,7 +41,7 @@ describe('lightweight SQLite access', () => {
   it('reads empty Dreaming metadata from a pre-topic database without creating tables', async () => {
     const { filename, memory } = await fixture(); await memory.close();
     const db = new Database(filename);
-    db.exec('DROP TABLE memory_topic_state');
+    db.exec('DROP TABLE dreaming_state');
     db.close();
     const storage = new SqliteStorage({ filename, readonly: true });
     try {
@@ -53,7 +53,7 @@ describe('lightweight SQLite access', () => {
   it('uses indexed plans after upgrading an existing database without a schema version change', async () => {
     const { filename, memory } = await fixture(); await memory.close();
     let db = new Database(filename);
-    const names = ['memory_items_pool_position_idx', 'memory_item_sources_lookup_idx', 'memory_item_sources_source_idx', 'memory_topics_namespace_position_idx', 'memory_topic_jobs_namespace_position_idx'];
+    const names = ['memory_items_pool_position_idx', 'memory_item_sources_lookup_idx', 'memory_item_sources_source_idx'];
     const version = db.pragma('user_version', { simple: true });
     for (const name of names) db.exec(`DROP INDEX ${name}`);
     db.close();
@@ -65,8 +65,6 @@ describe('lightweight SQLite access', () => {
         ["SELECT * FROM memory_items WHERE namespace = ? AND legacy_pool = 'events' ORDER BY position", ['ns']],
         ["SELECT * FROM memory_items WHERE namespace = ? AND legacy_pool = 'agent_events' ORDER BY position", ['ns']],
         ["SELECT source_id FROM memory_item_sources WHERE namespace = ? AND item_id = ? AND source_kind = 'message' ORDER BY position", ['ns', 'id']],
-        ['SELECT payload_json FROM memory_topics WHERE namespace = ? ORDER BY position', ['ns']],
-        ['SELECT payload_json, lease_until FROM memory_topic_jobs WHERE namespace = ? ORDER BY position', ['ns']],
         ['DELETE FROM messages WHERE namespace = ? AND id = ?', ['ns', 'id']],
         ["DELETE FROM event_vectors WHERE namespace = ? AND NOT EXISTS (SELECT 1 FROM memory_items WHERE namespace = ? AND id = event_vectors.event_id AND kind = 'fact') AND NOT EXISTS (SELECT 1 FROM memory_item_legacy_map WHERE namespace = ? AND legacy_id = event_vectors.event_id AND legacy_pool IN ('events','agent_events'))", ['ns', 'ns', 'ns']],
       ] as const;
@@ -125,7 +123,7 @@ describe('lightweight SQLite access', () => {
     expect(storage.readTopicStateMeta('ns')!.revision).toBe(old.revision + 1);
     storage.close();
     const db = new Database(filename);
-    db.prepare('UPDATE memory_topic_state SET state_json = ? WHERE namespace = ?').run(JSON.stringify({ dreaming: { active: true }, lastAutoDreamingAt: 'yesterday', topics: [] }), 'ns'); db.close();
+    db.prepare('INSERT INTO dreaming_state(namespace, state_json, updated_at) VALUES (?, ?, ?)').run('ns', JSON.stringify({ dreaming: { active: true }, lastAutoDreamingAt: 'yesterday' }), 'now'); db.close();
     const readonly = new SqliteStorage({ filename, readonly: true });
     try {
       expect(readonly.readTopicStateMeta('ns')).toMatchObject({ revision: old.revision + 1, dreaming: { active: true }, lastAutoDreamingAt: 'yesterday' });
@@ -137,7 +135,7 @@ describe('lightweight SQLite access', () => {
       expect(readonly.loadMessageContents('ns', [id]).get(id)).toBe('original content');
     } finally { readonly.close(); }
     const split = new Database(filename);
-    split.prepare('UPDATE memory_topic_state SET state_json = ? WHERE namespace = ?').run(JSON.stringify({ storageFormat: 2, lastAutoDreamingAt: 'today' }), 'ns'); split.close();
+    split.prepare('UPDATE dreaming_state SET state_json = ? WHERE namespace = ?').run(JSON.stringify({ storageFormat: 2, lastAutoDreamingAt: 'today' }), 'ns'); split.close();
     const readSplit = new SqliteStorage({ filename, readonly: true });
     try { expect(readSplit.readTopicStateMeta('ns')).toEqual({ revision: old.revision + 1, lastAutoDreamingAt: 'today' }); }
     finally { readSplit.close(); }

@@ -74,14 +74,17 @@ describe('Dreaming agent-driven failed job handling', () => {
       await memory.appendTurn({ user: 'Topic source', assistant: 'Saved' })
       const block = memory.listBlocks()[0]!
       await memory.addEvent({ title: 'Topic event', summary: 'Retained', sourceBlockId: block.id, sourceMessageIds: [block.l5Raw[0]!.id] })
-      const job = (await memory.claimNextTopicProjection())!
-      await memory.failTopicProjection(job.jobId, new Error('original failure'))
       await memory.close()
       const db = new DatabaseSync(database)
-      const row = db.prepare('SELECT payload_json FROM memory_topic_jobs WHERE namespace = ? AND id = ?').get(namespace, job.jobId) as { payload_json: string }
-      const failed = JSON.parse(row.payload_json)
-      failed.attempts = 3; failed.nextRetryAt = null
-      db.prepare('UPDATE memory_topic_jobs SET attempts = 3, payload_json = ? WHERE namespace = ? AND id = ?').run(JSON.stringify(failed), namespace, job.jobId)
+      db.exec(`DROP TABLE dreaming_state;
+        CREATE TABLE memory_topic_state(namespace TEXT PRIMARY KEY, state_json TEXT NOT NULL, updated_at TEXT NOT NULL);
+        CREATE TABLE memory_topics(namespace TEXT NOT NULL, id TEXT NOT NULL, position INTEGER NOT NULL, payload_json TEXT NOT NULL, updated_at TEXT NOT NULL);
+        CREATE TABLE memory_topic_jobs(namespace TEXT NOT NULL, id TEXT, position INTEGER, payload_json TEXT, lease_until TEXT);
+        CREATE TABLE memory_topic_versions(namespace TEXT NOT NULL, kind TEXT, entry_key TEXT, version TEXT);
+        PRAGMA user_version = 15; UPDATE memory_spaces SET schema_version = 15;`)
+      db.prepare('INSERT INTO memory_topic_state VALUES (?, ?, ?)').run(namespace, JSON.stringify({ storageFormat: 2 }), '2026-01-01')
+      db.prepare('INSERT INTO memory_topic_jobs VALUES (?, ?, ?, ?, ?)').run(namespace, 'old-failure', 0,
+        JSON.stringify({ id: 'old-failure', status: 'failed', attempts: 3, lastError: 'original failure' }), null)
       db.close()
       const projector = vi.fn(async () => ({ topics: [] }))
       const models = { isReady: () => true, onAdaptersUpdated: () => () => {}, topicProjector: projector,

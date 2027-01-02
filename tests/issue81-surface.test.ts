@@ -18,6 +18,7 @@ import * as pluginEntry from '../src/index.js'
 import type { DshModelBridge } from '../src/llm.js'
 import { buildDshMessageSource } from '../src/dsh-compatibility.js'
 import { blockSurfaceMessage, StrataGateRuntime } from '../src/runtime.js'
+import { TopicDirectoryMdStore } from '../src/topic-directory-md.js'
 
 const models = {
   run: async <T>(_session: Session, operation: () => Promise<T>): Promise<T> => operation(),
@@ -145,11 +146,11 @@ describe('native sealed surface', () => {
       await seed.appendTurn({ user: '历史架构', assistant: '采用分层记忆', threadId: 'history' }, { deferDerivation: true })
       const history = seed.listBlocks()[0]!
       await seed.addEvent({ id: 'prompt-event', title: '架构决策', summary: '采用分层记忆。', sourceBlockId: history.id, sourceMessageIds: [history.l5Raw[0]!.id] })
-      const projection = (await seed.claimNextTopicProjection())!
-      await seed.completeTopicProjection(projection.jobId, { topics: [{ title: '系统设计', description: '架构记录', sourceEventIds: ['prompt-event'], overview: [], sections: [{ title: '架构', sourceEventIds: ['prompt-event'] }] }] })
       for (let index = 0; index < 2; index++) {
-        const storage = new SqliteStorage({ filename: join(directory, `${index}.db`) })
+        const filename = join(directory, `${index}.db`)
+        const storage = new SqliteStorage({ filename })
         try { await storage.save('dsh:session:full-prompt-seal', seed.exportSnapshot(), 0) } finally { await storage.close() }
+        await new TopicDirectoryMdStore(filename).write('dsh:session:full-prompt-seal', { kind: 'write', content: '# 系统设计\n\n> 架构记录\n\n## 架构\n- 架构决策 [prompt-event]\n' })
       }
       await seed.close()
       const assemblies = []

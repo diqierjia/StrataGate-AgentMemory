@@ -356,26 +356,6 @@ export function eventTopicContext(snapshot: AdminReadModel, eventId: string, age
   }
 }
 
-export async function retryTopicProjection(runtime: StrataGateRuntime, url: URL): Promise<unknown> {
-  const namespace = url.searchParams.get('namespace')?.trim() ?? ''
-  const jobId = url.searchParams.get('jobId')?.trim() ?? ''
-  const expectedRevision = url.searchParams.get('expectedRevision')?.trim() ?? ''
-  if (!namespace || !jobId || !expectedRevision) throw new AdminHttpError(400, 'namespace, jobId and expectedRevision are required')
-  const snapshot = await requiredSnapshot(runtime, namespace)
-  const directoryMdSnapshot = await runtime.adminReadTopicDirectoryMd?.(namespace, snapshot)
-  const projection = topicDirectoryProjection(snapshot, runtime.adminAgentMemoryRetrievalWeight(), { directoryMdSnapshot })
-  if (projection.data.revision !== expectedRevision) throw new AdminHttpError(409, '目录已更新，请重新读取后重试', { code: 'directory-changed' })
-  if (!projection.failures.some((failure) => failure.jobId === jobId)) throw new AdminHttpError(409, '该失败批次已变化或不再需要重试', { code: 'directory-changed' })
-  try {
-    return { namespace, ...(await runtime.adminRetryTopicProjection(namespace, jobId)) }
-  } catch (error) {
-    if (error instanceof Error && /Topic retry conflict|Unknown topic projection/.test(error.message)) {
-      throw new AdminHttpError(409, '来源或任务已更新，请重新读取目录', { code: 'directory-changed' })
-    }
-    throw error
-  }
-}
-
 export async function openTopicDirectoryFile(runtime: StrataGateRuntime, url: URL): Promise<unknown> {
   const namespace = url.searchParams.get('namespace')?.trim() ?? ''
   if (!namespace) throw new AdminHttpError(400, 'namespace is required')

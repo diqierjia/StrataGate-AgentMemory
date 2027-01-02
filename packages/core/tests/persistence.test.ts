@@ -12,6 +12,12 @@ import {
 } from '../src/index.js';
 import { SqliteStorage } from '../src/sqlite.js';
 
+// The retired Topic projection is intentionally not part of durable snapshots.
+function withoutRetiredTopics<T extends { memoryTopicState?: unknown }>(snapshot: T): unknown {
+  const { memoryTopicState: _retired, ...rest } = snapshot;
+  return JSON.parse(JSON.stringify(rest));
+}
+
 const temporaryDirectories: string[] = [];
 
 afterEach(async () => {
@@ -58,7 +64,7 @@ const extractor: EventExtractor = async ({ target }) => ({
 });
 
 describe('SQLite persistence', () => {
-  it('round-trips optional hints/version through SQLite, snapshots, retrieval, and Topic input', async () => {
+  it('round-trips optional hints/version through SQLite, snapshots, and retrieval', async () => {
     const filename = await databasePath();
     const options = { database: filename, namespace: 'metadata', blockTurnSize: 1, summarizer: nonExtractingSummarizer,
       disableElementProjection: true };
@@ -72,7 +78,6 @@ describe('SQLite persistence', () => {
     expect(reopened.listEvents()[0]).toEqual(event);
     expect(reopened.exportSnapshot().events[0]).toMatchObject({ catalogHints: ['工作方式', 'PR 审查'], extractorVersion: 2 });
     expect((await reopened.searchEvents('PR 审查'))[0]!.event).toMatchObject({ id: event.id, extractorVersion: 2 });
-    expect((await reopened.claimNextTopicProjection())!.events[0]).toMatchObject({ catalogHints: event.catalogHints });
     await reopened.close();
     // The optional table covers both pools and removes stale metadata on save.
     const storage = new SqliteStorage({ filename });
@@ -132,15 +137,12 @@ describe('SQLite persistence', () => {
       expect(upgraded.listEvents()[0]).not.toHaveProperty('extractorVersion');
       expect(upgraded.listExtractionJobs()).toEqual(jobs);
       expect((await upgraded.searchEvents('既有小事实'))[0]!.event.id).toBe(original.id);
-      const topicBatch = (await upgraded.claimNextTopicProjection())!;
-      expect(topicBatch.events[0]).toMatchObject({ id: original.id, title: original.title });
-      expect(topicBatch.events[0]).not.toHaveProperty('catalogHints');
     } finally {
       await upgraded.close();
     }
     const after = new Database(filename, { readonly: true });
     expect(after.prepare('SELECT COUNT(*) AS n FROM event_metadata').get()).toEqual({ n: 0 });
-    expect(after.pragma('user_version', { simple: true })).toBe(15);
+    expect(after.pragma('user_version', { simple: true })).toBe(16);
     after.close();
   });
   it('loads legacy Event columns and snapshots without exposing retired fields', async () => {
@@ -219,17 +221,17 @@ describe('SQLite persistence', () => {
     expect(ephemeral.storageRevision).toBe(0);
   });
 
-  it('creates schema version fifteen and rejects a newer database schema', async () => {
+  it('creates schema version sixteen and rejects a newer database schema', async () => {
     const initializedFilename = await databasePath();
     const initialized = new SqliteStorage({ filename: initializedFilename });
     await initialized.close();
     const initializedDatabase = new Database(initializedFilename, { readonly: true });
-    expect(initializedDatabase.pragma('user_version', { simple: true })).toBe(15);
+    expect(initializedDatabase.pragma('user_version', { simple: true })).toBe(16);
     initializedDatabase.close();
 
     const newerFilename = await databasePath();
     const newerDatabase = new Database(newerFilename);
-    newerDatabase.pragma('user_version = 16');
+    newerDatabase.pragma('user_version = 17');
     newerDatabase.close();
     expect(() => new SqliteStorage({ filename: newerFilename })).toThrow('newer than supported');
   });
@@ -349,7 +351,7 @@ describe('SQLite persistence', () => {
     const expected = memory.exportSnapshot();
     await memory.close();
     const restored = await StrataGate.open(options);
-    expect(restored.exportSnapshot()).toEqual(expected);
+    expect(withoutRetiredTopics(restored.exportSnapshot())).toEqual(withoutRetiredTopics(expected));
     await restored.close();
   });
 
@@ -381,7 +383,7 @@ describe('SQLite persistence', () => {
 
     const storage = new SqliteStorage({ filename });
     const loaded = (await storage.load(options.namespace))!.snapshot;
-    expect(loaded.schemaVersion).toBe(15);
+    expect(loaded.schemaVersion).toBe(16);
     expect(loaded.events.find(({ id }) => id === 'normal')?.formedTurn).toBe(1);
     expect(loaded.events.find(({ id }) => id === 'external')).not.toHaveProperty('formedTurn');
     expect(loaded.events.find(({ id }) => id === 'missing')).not.toHaveProperty('formedTurn');
@@ -397,7 +399,7 @@ describe('SQLite persistence', () => {
     expect((await reopened.load(options.namespace))!.snapshot).toEqual(loaded);
     await reopened.close();
     const migrated = new Database(filename, { readonly: true });
-    expect(migrated.pragma('user_version', { simple: true })).toBe(15);
+    expect(migrated.pragma('user_version', { simple: true })).toBe(16);
     expect(migrated.prepare('SELECT formed_turn FROM events WHERE id = ?').pluck().get('normal')).toBe(1);
     expect(migrated.prepare('SELECT formed_turn FROM events WHERE id = ?').pluck().get('external')).toBeNull();
     migrated.close();
@@ -426,7 +428,7 @@ describe('SQLite persistence', () => {
 
     const storage = new SqliteStorage({ filename });
     const loaded = await storage.load('legacy:v6');
-    expect(loaded?.snapshot.schemaVersion).toBe(15);
+    expect(loaded?.snapshot.schemaVersion).toBe(16);
     expect(loaded?.snapshot.blocks[0]?.lastLiftedBy).toBeNull();
     await storage.close();
 
@@ -461,7 +463,7 @@ describe('SQLite persistence', () => {
 
     const storage = new SqliteStorage({ filename });
     const loaded = await storage.load('legacy:v8');
-    expect(loaded?.snapshot).toMatchObject({ schemaVersion: 15, summaryJobs: [], externalMemoryImportJobs: [] });
+    expect(loaded?.snapshot).toMatchObject({ schemaVersion: 16, summaryJobs: [], externalMemoryImportJobs: [] });
     expect(loaded?.snapshot.blocks[0]?.processingStatus).toBe('ready');
     expect(loaded?.snapshot.extractionJobs[0]?.nextRetryAt).toBeNull();
     await storage.close();
@@ -525,7 +527,7 @@ describe('SQLite persistence', () => {
       idFactory,
       now: fixedNow,
     });
-    expect(restored.exportSnapshot()).toEqual(expected);
+    expect(withoutRetiredTopics(restored.exportSnapshot())).toEqual(withoutRetiredTopics(expected));
     await restored.close();
   });
 
@@ -777,7 +779,7 @@ describe('SQLite persistence', () => {
     const loaded = await storage.load('legacy:user');
     expect(loaded?.revision).toBe(7);
     expect(loaded?.snapshot).toMatchObject({
-      schemaVersion: 15,
+      schemaVersion: 16,
       blockDecayLambda: 0.3,
       elements: [],
       elementProjectionJobs: [],
@@ -789,7 +791,7 @@ describe('SQLite persistence', () => {
     await storage.close();
 
     const migrated = new Database(filename, { readonly: true });
-    expect(migrated.pragma('user_version', { simple: true })).toBe(15);
+    expect(migrated.pragma('user_version', { simple: true })).toBe(16);
     expect((migrated.pragma('table_info(usage_receipts)') as Array<{ name: string }>)
       .map(({ name }) => name)).toContain('element_ids_json');
     expect((migrated.pragma('table_info(usage_receipts)') as Array<{ name: string }>)
@@ -878,7 +880,7 @@ describe('SQLite persistence', () => {
 
     const storage = new SqliteStorage({ filename });
     const loaded = await storage.load('legacy:v4');
-    expect(loaded?.snapshot.schemaVersion).toBe(15);
+    expect(loaded?.snapshot.schemaVersion).toBe(16);
     expect(loaded?.snapshot.blockDecayLambda).toBe(0.3);
     await storage.close();
 
@@ -925,7 +927,7 @@ describe('SQLite persistence', () => {
 
     const storage = new SqliteStorage({ filename });
     const loaded = await storage.load('legacy:v5');
-    expect(loaded?.snapshot).toMatchObject({ schemaVersion: 15, blockDecayLambda: 0.3 });
+    expect(loaded?.snapshot).toMatchObject({ schemaVersion: 16, blockDecayLambda: 0.3 });
     expect(loaded?.snapshot.blocks.map(({ id, pointerAnchorBlockPosition }) =>
       [id, pointerAnchorBlockPosition])).toEqual([
       ['a1', 1],

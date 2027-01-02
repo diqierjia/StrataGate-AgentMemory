@@ -174,6 +174,8 @@ export function updateDreamingMemory(state: MemoryTopicState, run: DreamingRun, 
     const same = run.lastToolSignature === signature;
     run.lastToolSignature = signature;
     run.idleCalls = same ? run.idleCalls + 1 : 0;
+    if (!run.sessionId) run.calls++;
+    if (command.estimatedTokens > 0) run.estimatedTokens += command.estimatedTokens;
     run.trace.push({ tool: trace.tool, args: { ...(trace.args.target !== undefined ? { target: trace.args.target } : {}), kind: trace.args.kind, id: trace.args.id, offset: trace.args.offset },
       result: result?.error ? { error: result.error.slice(0, 500) } : { ok: true } });
     if (run.trace.length > 12) run.trace.shift();

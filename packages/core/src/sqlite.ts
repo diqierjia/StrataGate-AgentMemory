@@ -4,7 +4,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { copyBlockWithoutRaw, snapshotWriteSet, type RecordCollection } from './storage-write-set.js';
 import { resolve } from 'node:path';
 import { BACKGROUND_WORK_INDEX_VERSION, backgroundWorkTimes, type BackgroundWorkTimes } from './background-work.js';
-import { TOPIC_LEASE_MS, type MemoryTopicState, type StoredMemoryTopic, type TopicProjectionJob } from './topics.js';
+import { type MemoryTopicState, type StoredMemoryTopic, type TopicProjectionJob } from './topics.js';
 import { DEFAULT_EVENT_DECAY_LAMBDA } from './weights.js';
 import {
   STRATAGATE_STORAGE_SCHEMA_VERSION,
@@ -646,44 +646,10 @@ CREATE TABLE IF NOT EXISTS experiences (
   PRIMARY KEY (namespace, id),
   FOREIGN KEY (namespace) REFERENCES memory_spaces(namespace) ON DELETE CASCADE
 );
-CREATE TABLE IF NOT EXISTS memory_topic_state (
-  namespace TEXT PRIMARY KEY,
+CREATE TABLE IF NOT EXISTS dreaming_state (
+  namespace TEXT PRIMARY KEY REFERENCES memory_spaces(namespace) ON DELETE CASCADE,
   state_json TEXT NOT NULL,
-  updated_at TEXT NOT NULL,
-  FOREIGN KEY (namespace) REFERENCES memory_spaces(namespace) ON DELETE CASCADE
-) STRICT;
-
-CREATE TABLE IF NOT EXISTS memory_topics (
-  namespace TEXT NOT NULL,
-  id TEXT NOT NULL,
-  position INTEGER NOT NULL,
-  payload_json TEXT NOT NULL,
-  updated_at TEXT NOT NULL,
-  PRIMARY KEY (namespace, id),
-  FOREIGN KEY (namespace) REFERENCES memory_spaces(namespace) ON DELETE CASCADE
-) STRICT;
-
-CREATE TABLE IF NOT EXISTS memory_topic_jobs (
-  namespace TEXT NOT NULL,
-  id TEXT NOT NULL,
-  position INTEGER NOT NULL,
-  status TEXT NOT NULL,
-  attempts INTEGER NOT NULL,
-  updated_at TEXT NOT NULL,
-  lease_until TEXT,
-  payload_json TEXT NOT NULL,
-  PRIMARY KEY (namespace, id),
-  FOREIGN KEY (namespace) REFERENCES memory_spaces(namespace) ON DELETE CASCADE
-) STRICT;
-CREATE INDEX IF NOT EXISTS memory_topic_jobs_running_idx ON memory_topic_jobs(namespace, status);
-
-CREATE TABLE IF NOT EXISTS memory_topic_versions (
-  namespace TEXT NOT NULL,
-  kind TEXT NOT NULL CHECK (kind IN ('projected', 'dreaming_watermark', 'bootstrap', 'rebuild')),
-  entry_key TEXT NOT NULL,
-  version TEXT NOT NULL,
-  PRIMARY KEY (namespace, kind, entry_key),
-  FOREIGN KEY (namespace) REFERENCES memory_spaces(namespace) ON DELETE CASCADE
+  updated_at TEXT NOT NULL
 ) STRICT;
 
 CREATE TABLE IF NOT EXISTS dreaming_reports (
@@ -751,8 +717,6 @@ CREATE INDEX IF NOT EXISTS event_sources_namespace_event_position_idx ON event_s
 CREATE INDEX IF NOT EXISTS event_sources_namespace_message_idx ON event_sources(namespace, message_id);
 CREATE INDEX IF NOT EXISTS agent_event_sources_namespace_event_position_idx ON agent_event_sources(namespace, event_id, position);
 CREATE INDEX IF NOT EXISTS agent_event_sources_namespace_message_idx ON agent_event_sources(namespace, message_id);
-CREATE INDEX IF NOT EXISTS memory_topics_namespace_position_idx ON memory_topics(namespace, position);
-CREATE INDEX IF NOT EXISTS memory_topic_jobs_namespace_position_idx ON memory_topic_jobs(namespace, position);
 `;
 
 const RAW_MESSAGE_FTS_SCHEMA = `
@@ -956,8 +920,9 @@ export class SqliteStorage implements StorageAdapter {
 
   readTopicStateMeta(namespace: string): { revision: number; dreaming?: MemoryTopicState['dreaming']; lastAutoDreamingAt?: string } | null {
     this.assertOpen();
-    const sql = this.hasTable('memory_topic_state')
-      ? 'SELECT s.revision, t.state_json FROM memory_spaces s LEFT JOIN memory_topic_state t ON t.namespace = s.namespace WHERE s.namespace = ?'
+    const table = this.hasTable('dreaming_state') ? 'dreaming_state' : this.hasTable('memory_topic_state') ? 'memory_topic_state' : null;
+    const sql = table
+      ? `SELECT s.revision, t.state_json FROM memory_spaces s LEFT JOIN ${table} t ON t.namespace = s.namespace WHERE s.namespace = ?`
       : 'SELECT revision, NULL AS state_json FROM memory_spaces WHERE namespace = ?';
     const row = this.database.prepare(sql).get(nonEmptyNamespace(namespace)) as { revision: number; state_json: string | null } | undefined;
     if (!row) return null;
@@ -967,8 +932,9 @@ export class SqliteStorage implements StorageAdapter {
 
   listTopicStateMetas(): Array<{ namespace: string; revision: number; dreaming?: MemoryTopicState['dreaming']; lastAutoDreamingAt?: string }> {
     this.assertOpen();
-    const sql = this.hasTable('memory_topic_state')
-      ? 'SELECT s.namespace, s.revision, t.state_json FROM memory_spaces s LEFT JOIN memory_topic_state t ON t.namespace = s.namespace ORDER BY s.namespace'
+    const table = this.hasTable('dreaming_state') ? 'dreaming_state' : this.hasTable('memory_topic_state') ? 'memory_topic_state' : null;
+    const sql = table
+      ? `SELECT s.namespace, s.revision, t.state_json FROM memory_spaces s LEFT JOIN ${table} t ON t.namespace = s.namespace ORDER BY s.namespace`
       : 'SELECT namespace, revision, NULL AS state_json FROM memory_spaces ORDER BY namespace';
     const rows = this.database.prepare(sql).all() as Array<{ namespace: string; revision: number; state_json: string | null }>;
     return rows.map(row => {
@@ -1354,7 +1320,7 @@ export class SqliteStorage implements StorageAdapter {
       FROM memory_spaces WHERE namespace = ?
     `).get(key) as SpaceRow | undefined;
     if (!space) return null;
-    if (space.schema_version !== STRATAGATE_STORAGE_SCHEMA_VERSION && !(this.readonly && [12, 13, 14].includes(space.schema_version))) {
+    if (space.schema_version !== STRATAGATE_STORAGE_SCHEMA_VERSION && !(this.readonly && [12, 13, 14, 15].includes(space.schema_version))) {
       throw new Error(`Unsupported stored StrataGate schema: ${space.schema_version}`);
     }
 
@@ -1644,7 +1610,6 @@ export class SqliteStorage implements StorageAdapter {
       const space = this.database.prepare('SELECT revision, current_turn FROM memory_spaces WHERE namespace = ?').get(key) as { revision: number; current_turn: number } | undefined;
       if (!space || space.revision !== expectedRevision) throw new StorageConflictError(key, expectedRevision, space?.revision ?? null);
       let refreshCore = false;
-      let markIncrementalTopicDue = false;
       let suppressedGraphJobs = false;
       if (mutation.kind === 'append') {
         if (mutation.receipt && this.database.prepare('SELECT 1 FROM ingestion_receipts WHERE namespace = ? AND receipt_id = ?').get(key, mutation.receipt.id)) {
@@ -1706,7 +1671,6 @@ export class SqliteStorage implements StorageAdapter {
           .run(key, mutation.receipt.id, JSON.stringify(mutation.receipt.eventIds), JSON.stringify(mutation.receipt.elementIds), JSON.stringify(mutation.receipt.audit ?? {}), mutation.receipt.createdAt);
       } else if (mutation.kind === 'extraction-complete') {
         refreshCore = !this.database.prepare('SELECT 1 FROM background_work_dirty WHERE namespace = ?').get(key);
-        markIncrementalTopicDue = refreshCore && mutation.markIncrementalTopicDue;
         const status = (this.database.prepare('SELECT status FROM block_summary_jobs WHERE namespace = ? AND block_id = ?').get(key, mutation.block.id) as { status: string } | undefined)?.status;
         normalizeSnapshotBlock({ ...mutation.block } as MemoryBlock, status === 'skipped');
         for (const event of mutation.events) {
@@ -1817,7 +1781,6 @@ export class SqliteStorage implements StorageAdapter {
           const core = this.computeCoreBackgroundWorkTime(key);
           if (core !== null && Number.isFinite(core)) this.database.prepare("INSERT INTO background_work_schedule(namespace, kind, due_at) VALUES (?, 'core', ?) ON CONFLICT(namespace, kind) DO UPDATE SET due_at = excluded.due_at").run(key, core);
           else this.database.prepare("DELETE FROM background_work_schedule WHERE namespace = ? AND kind = 'core'").run(key);
-          if (markIncrementalTopicDue) this.database.prepare("INSERT INTO background_work_schedule(namespace, kind, due_at) VALUES (?, 'incremental', 0) ON CONFLICT(namespace, kind) DO UPDATE SET due_at = 0").run(key);
           this.database.prepare('DELETE FROM background_work_dirty WHERE namespace = ?').run(key);
         }
       return { revision, changed: true, ...(suppressedGraphJobs ? { suppressedGraphJobs: true } : {}) };
@@ -2108,7 +2071,7 @@ export class SqliteStorage implements StorageAdapter {
     const nextRevision = expectedRevision + 1;
     // Lease heartbeats deliberately do not change the business revision. Merge
     // them into unchanged running attempts; fence stale recovery/completion.
-    const topicLeaseMerged = this.mergeDerivationLeases(namespace, snapshot, expectedRevision, leaseGuards);
+    this.mergeDerivationLeases(namespace, snapshot, expectedRevision, leaseGuards);
     // Compute after merging live leases: an unversioned heartbeat must never be
     // overwritten or mistaken for an unchanged task.
     const changes = before && current ? snapshotWriteSet(before, snapshot, rawMessageIndexDelta) : undefined;
@@ -2501,7 +2464,7 @@ export class SqliteStorage implements StorageAdapter {
     );
 
     if (!changes || changes.topics) {
-      this.persistMemoryTopicState(
+      this.persistDreamingState(
         namespace,
         changes ? before?.memoryTopicState : undefined,
         snapshot.memoryTopicState ?? { topics: [], jobs: [], projectedVersions: {} },
@@ -2635,8 +2598,6 @@ export class SqliteStorage implements StorageAdapter {
     this.writeBackgroundWorkTimes(namespace, backgroundWorkTimes({
       ...snapshot, sealableTail: [...tails.values()].some((count) => count >= snapshot.blockTurnSize),
       ...this.graphSchedulingPolicy(namespace),
-      ...(!topicLeaseMerged && topicWakeTimes && Object.values(topicWakeTimes).every(time => time === null || time === 0 || time > Date.now())
-        ? { precomputedTopicWakeTimes: topicWakeTimes } : {}),
     }));
     return nextRevision;
   }
@@ -2655,7 +2616,6 @@ export class SqliteStorage implements StorageAdapter {
   }
 
   private mergeDerivationLeases(namespace: string, snapshot: StrataGateSnapshot, revision: number, guards: readonly DerivationLeaseGuard[] = []): boolean {
-    let topicLeaseMerged = false;
     const expected = new Map(guards.map((guard) => [`${guard.kind}\u0000${guard.id}`, guard]));
     const merge = (incoming: { status: string; attempts: number; updatedAt: string; leaseUntil?: string | null },
       durable: { status: string; attempts: number; updatedAt: string; leaseUntil?: string | null } | undefined, key: string) => {
@@ -2686,55 +2646,21 @@ export class SqliteStorage implements StorageAdapter {
       const byId = new Map((row ? parseJson<GraphProjectionJob[]>(row.jobs_json, 'graph_state.jobs_json') : []).map((job) => [job.id, job]));
       for (const job of snapshot.graphProjectionJobs) merge(job, byId.get(job.id), `graph\u0000${job.id}`);
     }
-    if (snapshot.memoryTopicState?.jobs.length) {
-      let byId: Map<string, { status: string; attempts: number; updatedAt: string; leaseUntil?: string | null }>;
-      if (this.isTopicStateSplit(namespace)) {
-        const rows = this.database.prepare("SELECT id, status, attempts, updated_at, lease_until FROM memory_topic_jobs WHERE namespace = ? AND status = 'running'")
-          .all(namespace) as Array<{ id: string; status: string; attempts: number; updated_at: string; lease_until: string | null }>;
-        byId = new Map(rows.map((row) => [row.id, { status: row.status, attempts: row.attempts, updatedAt: row.updated_at, leaseUntil: row.lease_until }]));
-      } else {
-        const row = this.database.prepare("SELECT json_extract(state_json, '$.jobs') AS jobs_json FROM memory_topic_state WHERE namespace = ?").get(namespace) as { jobs_json: string | null } | undefined;
-        byId = new Map((row?.jobs_json ? parseJson<MemoryTopicState['jobs']>(row.jobs_json, 'memory_topic_state.jobs') : []).map((job) => [job.id, job]));
-      }
-      for (const job of snapshot.memoryTopicState.jobs) {
-        const beforeLease = job.leaseUntil;
-        merge(job, byId.get(job.id), `topic\u0000${job.id}`);
-        if (job.leaseUntil !== beforeLease) topicLeaseMerged = true;
-      }
-    }
-    return topicLeaseMerged;
+    return false;
   }
 
   private hasTable(name: string): boolean {
     return Boolean(this.database.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name));
   }
 
-  private isTopicStateSplit(namespace: string): boolean {
-    if (!this.hasTable('memory_topic_state') || !this.hasTable('memory_topic_jobs')) return false;
-    const row = this.database.prepare("SELECT json_extract(state_json, '$.storageFormat') AS fmt FROM memory_topic_state WHERE namespace = ?")
-      .get(namespace) as { fmt: number | null } | undefined;
-    return row?.fmt === 2;
-  }
-
-  private extractTopicStateMeta(state: MemoryTopicState): MemoryTopicStateMeta {
-    const meta: MemoryTopicStateMeta = { storageFormat: 2 };
-    if (state.failedJobDeferrals !== undefined) meta.failedJobDeferrals = state.failedJobDeferrals;
-    if (state.dreaming !== undefined) meta.dreaming = state.dreaming;
-    if (state.lastAutoDreamingAt !== undefined) meta.lastAutoDreamingAt = state.lastAutoDreamingAt;
-    if (state.dreamingSnapshots !== undefined) meta.dreamingSnapshots = state.dreamingSnapshots;
-    if (state.bootstrap !== undefined) {
-      const { sourceVersions: _sv, ...bootstrapMeta } = state.bootstrap;
-      meta.bootstrap = bootstrapMeta;
-    }
-    if (state.sectionMembershipVersion !== undefined) meta.sectionMembershipVersion = state.sectionMembershipVersion;
-    if (state.recoveryVersion !== undefined) meta.recoveryVersion = state.recoveryVersion;
-    if (state.sectionBackfill !== undefined) meta.sectionBackfill = state.sectionBackfill;
-    if (state.dreamingWatermark !== undefined) meta.hasDreamingWatermark = true;
-    if (state.rebuildVersions !== undefined) meta.hasRebuildVersions = true;
-    return meta;
-  }
-
   private readMemoryTopicState(namespace: string): MemoryTopicState | undefined {
+    if (!this.hasTable('dreaming_state')) return this.readLegacyMemoryTopicState(namespace);
+    const row = this.database.prepare('SELECT state_json FROM dreaming_state WHERE namespace = ?').get(namespace) as { state_json: string } | undefined;
+    if (!row && !this.hasTable('memory_topic_state')) return undefined;
+    return { topics: [], jobs: [], projectedVersions: {}, ...(row ? parseJson<Partial<MemoryTopicState>>(row.state_json, 'dreaming_state.state_json') : {}) };
+  }
+
+  private readLegacyMemoryTopicState(namespace: string): MemoryTopicState | undefined {
     if (!this.hasTable('memory_topic_state')) return undefined;
     const row = this.database.prepare('SELECT state_json FROM memory_topic_state WHERE namespace = ?')
       .get(namespace) as { state_json: string } | undefined;
@@ -2790,111 +2716,90 @@ export class SqliteStorage implements StorageAdapter {
     return state;
   }
 
-  private persistMemoryTopicState(
-    namespace: string,
-    beforeState: MemoryTopicState | undefined,
-    afterState: MemoryTopicState,
-    updatedAt: string,
-  ): void {
-    const existing = this.database.prepare("SELECT json_extract(state_json, '$.storageFormat') AS fmt FROM memory_topic_state WHERE namespace = ?")
-      .get(namespace) as { fmt: number | null } | undefined;
-    const incremental = existing?.fmt === 2 && beforeState !== undefined;
-    const afterMeta = this.extractTopicStateMeta(afterState);
-    const beforeMeta = incremental ? this.extractTopicStateMeta(beforeState) : undefined;
-    if (!incremental || !isDeepStrictEqual(beforeMeta, afterMeta)) {
-      this.database.prepare(`
-        INSERT INTO memory_topic_state (namespace, state_json, updated_at) VALUES (?, ?, ?)
-        ON CONFLICT (namespace) DO UPDATE SET state_json = excluded.state_json, updated_at = excluded.updated_at
-      `).run(namespace, JSON.stringify(afterMeta), updatedAt);
+  private extractDreamingState(state: MemoryTopicState | undefined): Partial<MemoryTopicState> {
+    if (!state) return {};
+    const result: Partial<MemoryTopicState> = {};
+    if (state.dreaming != null) result.dreaming = state.dreaming;
+    const watermark = { ...state.dreamingWatermark };
+    for (const [id, version] of Object.entries(state.projectedVersions ?? {})) {
+      if (watermark[`event:${id}`] === undefined) watermark[`event:${id}`] = version;
     }
+    if (Object.keys(watermark).length) result.dreamingWatermark = watermark;
+    if (state.lastAutoDreamingAt != null) result.lastAutoDreamingAt = state.lastAutoDreamingAt;
+    if (state.dreamingSnapshots?.length) result.dreamingSnapshots = state.dreamingSnapshots;
+    const deferrals = Object.fromEntries(Object.entries(state.failedJobDeferrals ?? {}).filter(([key]) => !key.startsWith('topic-projection\u0000')));
+    if (Object.keys(deferrals).length) result.failedJobDeferrals = deferrals;
+    return result;
+  }
 
-    const upsertTopic = this.database.prepare(`
-      INSERT INTO memory_topics (namespace, id, position, payload_json, updated_at) VALUES (?, ?, ?, ?, ?)
-      ON CONFLICT (namespace, id) DO UPDATE SET position = excluded.position, payload_json = excluded.payload_json, updated_at = excluded.updated_at
-    `);
-    if (!incremental) {
-      this.database.prepare('DELETE FROM memory_topics WHERE namespace = ?').run(namespace);
-      afterState.topics.forEach((topic, position) => {
-        upsertTopic.run(namespace, topic.id, position, JSON.stringify(topic), topic.updatedAt);
-      });
+  private persistDreamingState(namespace: string, before: MemoryTopicState | undefined, after: MemoryTopicState, updatedAt: string): void {
+    const next = this.extractDreamingState(after);
+    if (before && isDeepStrictEqual(this.extractDreamingState(before), next)) return;
+    if (!Object.keys(next).length) {
+      this.database.prepare('DELETE FROM dreaming_state WHERE namespace = ?').run(namespace);
     } else {
-      const previousTopics = new Map(beforeState.topics.map((topic, position) => [topic.id, { topic, position }]));
-      afterState.topics.forEach((topic, position) => {
-        const prev = previousTopics.get(topic.id);
-        if (!prev || prev.position !== position || (prev.topic !== topic && !isDeepStrictEqual(prev.topic, topic))) {
-          upsertTopic.run(namespace, topic.id, position, JSON.stringify(topic), topic.updatedAt);
+      this.database.prepare(`INSERT INTO dreaming_state(namespace, state_json, updated_at) VALUES (?, ?, ?)
+        ON CONFLICT(namespace) DO UPDATE SET state_json = excluded.state_json, updated_at = excluded.updated_at`)
+        .run(namespace, JSON.stringify(next), updatedAt);
+    }
+  }
+
+  private dropLegacyTopicTriggers(): void {
+    for (const table of ['memory_topic_state', 'memory_topics', 'memory_topic_jobs', 'memory_topic_versions'])
+      for (const operation of ['INSERT', 'UPDATE', 'UPDATE_v2', 'DELETE'])
+        this.database.exec(`DROP TRIGGER IF EXISTS background_dirty_${table}_${operation}`);
+  }
+
+  private migrateLegacyTopicsToDreamingState(): void {
+    this.dropLegacyTopicTriggers();
+    if (this.hasTable('memory_topic_state')) {
+      const rows = this.database.prepare('SELECT namespace, updated_at FROM memory_topic_state WHERE namespace NOT IN (SELECT namespace FROM dreaming_state)').all() as Array<{ namespace: string; updated_at: string }>;
+      for (const row of rows) {
+        const state = this.readLegacyMemoryTopicState(row.namespace);
+        if (!state) continue;
+        if (state.dreaming?.waitingForProjection) {
+          const dreaming = { ...state.dreaming };
+          delete dreaming.waitingForProjection;
+          if (dreaming.status === 'running') Object.assign(dreaming, { status: 'paused', pauseReason: 'replan', replanRequired: true, leaseUntil: null });
+          state.dreaming = dreaming;
         }
-        previousTopics.delete(topic.id);
-      });
-      if (previousTopics.size > 0) {
-        const delTopic = this.database.prepare('DELETE FROM memory_topics WHERE namespace = ? AND id = ?');
-        for (const removedId of previousTopics.keys()) delTopic.run(namespace, removedId);
+        this.persistDreamingState(row.namespace, undefined, state, row.updated_at);
       }
     }
+    this.database.exec('DROP TABLE IF EXISTS memory_topic_jobs; DROP TABLE IF EXISTS memory_topic_versions');
+    if (this.listLegacyTopicNamespaces().length === 0) this.database.exec('DROP TABLE IF EXISTS memory_topics; DROP TABLE IF EXISTS memory_topic_state');
+  }
 
-    const upsertJob = this.database.prepare(`
-      INSERT INTO memory_topic_jobs (namespace, id, position, status, attempts, updated_at, lease_until, payload_json)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT (namespace, id) DO UPDATE SET
-        position = excluded.position, status = excluded.status, attempts = excluded.attempts,
-        updated_at = excluded.updated_at, lease_until = excluded.lease_until, payload_json = excluded.payload_json
-    `);
-    if (!incremental) {
-      this.database.prepare('DELETE FROM memory_topic_jobs WHERE namespace = ?').run(namespace);
-      afterState.jobs.forEach((job, position) => {
-        upsertJob.run(namespace, job.id, position, job.status, job.attempts, job.updatedAt, job.leaseUntil ?? null, JSON.stringify(job));
-      });
-    } else {
-      const previousJobs = new Map(beforeState.jobs.map((job, position) => [job.id, { job, position }]));
-      afterState.jobs.forEach((job, position) => {
-        const prev = previousJobs.get(job.id);
-        if (!prev || prev.position !== position || (prev.job !== job && !isDeepStrictEqual(prev.job, job))) {
-          upsertJob.run(namespace, job.id, position, job.status, job.attempts, job.updatedAt, job.leaseUntil ?? null, JSON.stringify(job));
-        }
-        previousJobs.delete(job.id);
-      });
-      if (previousJobs.size > 0) {
-        const delJob = this.database.prepare('DELETE FROM memory_topic_jobs WHERE namespace = ? AND id = ?');
-        for (const removedId of previousJobs.keys()) delJob.run(namespace, removedId);
+  listLegacyTopicNamespaces(): Array<{ namespace: string; topics: StoredMemoryTopic[] }> {
+    this.assertOpen();
+    const result = new Map<string, StoredMemoryTopic[]>();
+    if (this.hasTable('memory_topics')) {
+      const rows = this.database.prepare('SELECT namespace, payload_json FROM memory_topics ORDER BY namespace, position').all() as Array<{namespace: string; payload_json: string}>;
+      for (const row of rows) {
+        const topics = result.get(row.namespace) ?? [];
+        topics.push(parseJson<StoredMemoryTopic>(row.payload_json, 'memory_topics.payload_json'));
+        result.set(row.namespace, topics);
       }
     }
+    if (this.hasTable('memory_topic_state')) {
+      const rows = this.database.prepare('SELECT namespace, state_json FROM memory_topic_state').all() as Array<{namespace: string; state_json: string}>;
+      for (const row of rows) {
+        const state = parseJson<MemoryTopicState & {storageFormat?: number}>(row.state_json, 'memory_topic_state.state_json');
+        if (state.storageFormat !== 2 && state.topics?.length) result.set(row.namespace, [...(result.get(row.namespace) ?? []), ...state.topics]);
+      }
+    }
+    return [...result].map(([namespace, topics]) => ({ namespace, topics }));
+  }
 
-    const upsertVersion = this.database.prepare(`
-      INSERT INTO memory_topic_versions (namespace, kind, entry_key, version) VALUES (?, ?, ?, ?)
-      ON CONFLICT (namespace, kind, entry_key) DO UPDATE SET version = excluded.version
-    `);
-    const deleteVersion = this.database.prepare('DELETE FROM memory_topic_versions WHERE namespace = ? AND kind = ? AND entry_key = ?');
-    const syncVersionMap = (
-      kind: 'projected' | 'dreaming_watermark' | 'bootstrap' | 'rebuild',
-      prevMap: Record<string, string> | undefined,
-      nextMap: Record<string, string> | undefined,
-    ): void => {
-      if (!incremental) {
-        this.database.prepare('DELETE FROM memory_topic_versions WHERE namespace = ? AND kind = ?').run(namespace, kind);
-        if (nextMap) {
-          for (const [entryKey, version] of Object.entries(nextMap)) upsertVersion.run(namespace, kind, entryKey, version);
-        }
-        return;
-      }
-      if (prevMap === nextMap) return;
-      if (nextMap) {
-        for (const entryKey in nextMap) {
-          if (!Object.hasOwn(nextMap, entryKey)) continue;
-          const version = nextMap[entryKey]!;
-          if (prevMap?.[entryKey] !== version) upsertVersion.run(namespace, kind, entryKey, version);
-        }
-      }
-      if (prevMap) {
-        for (const entryKey in prevMap) {
-          if (!Object.hasOwn(prevMap, entryKey)) continue;
-          if (!nextMap || !Object.hasOwn(nextMap, entryKey)) deleteVersion.run(namespace, kind, entryKey);
-        }
-      }
-    };
-    syncVersionMap('projected', beforeState?.projectedVersions, afterState.projectedVersions);
-    syncVersionMap('dreaming_watermark', beforeState?.dreamingWatermark, afterState.dreamingWatermark);
-    syncVersionMap('bootstrap', beforeState?.bootstrap?.sourceVersions, afterState.bootstrap?.sourceVersions);
-    syncVersionMap('rebuild', beforeState?.rebuildVersions, afterState.rebuildVersions);
+  dropRetiredLegacyTopicTables(): boolean {
+    this.assertOpen();
+    if (this.readonly) throw new Error('Cannot drop tables on a read-only connection');
+    return this.immediateTransaction(() => {
+      const exists = ['memory_topics', 'memory_topic_state', 'memory_topic_jobs', 'memory_topic_versions'].some(table => this.hasTable(table));
+      this.dropLegacyTopicTriggers();
+      this.database.exec('DROP TABLE IF EXISTS memory_topics; DROP TABLE IF EXISTS memory_topic_state; DROP TABLE IF EXISTS memory_topic_jobs; DROP TABLE IF EXISTS memory_topic_versions');
+      return exists;
+    });
   }
 
   async loadDerivationLeases(namespace: string, options?: { omitGraph?: boolean }): Promise<LoadedDerivationLeases | null> {
@@ -2920,18 +2825,7 @@ export class SqliteStorage implements StorageAdapter {
             WHERE state.namespace = ? AND json_extract(j.value, '$.status') = 'running'`).all(key) as unknown as Array<Omit<LoadedDerivationLeases['jobs'][number], 'kind'>>;
           for (const row of rows) jobs.push({ ...row, kind: 'graph' });
         }
-        if (this.isTopicStateSplit(key)) {
-          const rows = this.database.prepare(`SELECT id, attempts, updated_at AS updatedAt, lease_until AS leaseUntil
-            FROM memory_topic_jobs WHERE namespace = ? AND status = 'running'`).all(key) as unknown as Array<Omit<LoadedDerivationLeases['jobs'][number], 'kind'>>;
-          for (const row of rows) jobs.push({ ...row, kind: 'topic' });
-        } else if (this.hasTable('memory_topic_state')) {
-          const rows = this.database.prepare(`SELECT json_extract(j.value, '$.id') AS id,
-            json_extract(j.value, '$.attempts') AS attempts, json_extract(j.value, '$.updatedAt') AS updatedAt,
-            json_extract(j.value, '$.leaseUntil') AS leaseUntil
-            FROM memory_topic_state AS state, json_each(state.state_json, '$.jobs') AS j
-            WHERE state.namespace = ? AND json_extract(j.value, '$.status') = 'running'`).all(key) as unknown as Array<Omit<LoadedDerivationLeases['jobs'][number], 'kind'>>;
-          for (const row of rows) jobs.push({ ...row, kind: 'topic' });
-        }
+
       }
       this.database.exec('COMMIT');
       return space ? { revision: space.revision, jobs } : null;
@@ -2946,18 +2840,10 @@ export class SqliteStorage implements StorageAdapter {
     this.assertOpen();
     if (this.readonly) throw new Error('Cannot renew a read-only derivation');
     return this.immediateTransaction(() => {
-      const until = new Date(now + (kind === 'topic' ? TOPIC_LEASE_MS : DERIVATION_LEASE_MS)).toISOString();
-      if (kind === 'topic' && this.isTopicStateSplit(namespace)) {
-        const row = this.database.prepare('SELECT status, attempts, updated_at, lease_until, payload_json FROM memory_topic_jobs WHERE namespace = ? AND id = ?')
-          .get(namespace, id) as { status: string; attempts: number; updated_at: string; lease_until: string | null; payload_json: string } | undefined;
-        if (!row || row.status !== 'running' || row.attempts !== attempts || row.updated_at !== claimedAt || !(Date.parse(row.lease_until ?? '') > now)) return null;
-        const job = parseJson<TopicProjectionJob>(row.payload_json, 'memory_topic_jobs.payload_json');
-        job.leaseUntil = until;
-        this.database.prepare('UPDATE memory_topic_jobs SET lease_until = ?, payload_json = ? WHERE namespace = ? AND id = ?')
-          .run(until, JSON.stringify(job), namespace, id);
-      } else if (kind === 'graph' || kind === 'topic') {
-        const sql = kind === 'graph' ? 'SELECT jobs_json FROM graph_state WHERE namespace = ?'
-          : "SELECT json_extract(state_json, '$.jobs') AS jobs_json FROM memory_topic_state WHERE namespace = ?";
+      if (kind === 'topic') return null;
+      const until = new Date(now + DERIVATION_LEASE_MS).toISOString();
+      if (kind === 'graph') {
+        const sql = 'SELECT jobs_json FROM graph_state WHERE namespace = ?';
         const row = this.database.prepare(sql).get(namespace) as { jobs_json: string | null } | undefined;
         const jobs = row?.jobs_json ? parseJson<Array<GraphProjectionJob | MemoryTopicState['jobs'][number]>>(row.jobs_json, `${kind}.jobs`) : [];
         const job = jobs.find((job) => job.id === id);
@@ -2968,8 +2854,7 @@ export class SqliteStorage implements StorageAdapter {
           if (!policy.enabled || policy.paused || ('claimEpoch' in job && job.claimEpoch !== undefined && job.claimEpoch !== policy.epoch)) return null;
         }
         job.leaseUntil = until;
-        const update = kind === 'graph' ? 'UPDATE graph_state SET jobs_json = ? WHERE namespace = ?'
-          : "UPDATE memory_topic_state SET state_json = json_set(state_json, '$.jobs', json(?)) WHERE namespace = ?";
+        const update = 'UPDATE graph_state SET jobs_json = ? WHERE namespace = ?';
         this.database.prepare(update).run(JSON.stringify(jobs), namespace);
       } else {
         const table = kind === 'summary' ? 'block_summary_jobs' : 'extraction_jobs';
@@ -3023,9 +2908,9 @@ export class SqliteStorage implements StorageAdapter {
         this.database.prepare('INSERT OR REPLACE INTO background_work_index_meta(singleton, format_version) VALUES (1, ?)')
           .run(BACKGROUND_WORK_INDEX_VERSION);
       }
+      this.dropLegacyTopicTriggers();
       for (const table of ['events', 'agent_events', 'event_sources', 'agent_event_sources']) for (const operation of ['INSERT', 'UPDATE', 'UPDATE_v2', 'DELETE']) this.database.exec(`DROP TRIGGER IF EXISTS background_dirty_${table}_${operation}`);
       for (const table of ['memory_spaces', 'blocks', 'block_summary_jobs', 'extraction_jobs', 'graph_state',
-        'memory_topic_state', 'memory_topics', 'memory_topic_jobs', 'memory_topic_versions',
         'memory_items', 'memory_item_sources', 'event_metadata', 'event_merge_sources']) {
         for (const operation of ['INSERT', 'UPDATE', 'DELETE']) {
           if (table === 'memory_spaces' && operation === 'DELETE') continue;
@@ -3088,7 +2973,6 @@ export class SqliteStorage implements StorageAdapter {
         const graph = graphPolicy.graphEnabled
           ? this.database.prepare('SELECT jobs_json FROM graph_state WHERE namespace = ?').get(namespace) as { jobs_json: string } | undefined
           : undefined;
-        const memoryTopicState = this.readMemoryTopicState(namespace);
         const space = this.database.prepare('SELECT block_turn_size FROM memory_spaces WHERE namespace = ?').get(namespace) as { block_turn_size: number };
         if (!space) continue;
         const tail = this.database.prepare(`SELECT 1 FROM messages WHERE namespace = ? AND block_id IS NULL AND role = 'user'
@@ -3107,7 +2991,6 @@ export class SqliteStorage implements StorageAdapter {
           graphProjectionJobs: graph ? parseJson<GraphProjectionJob[]>(graph.jobs_json, 'graph_state.jobs_json') : [],
           events,
           agentEvents,
-          ...(memoryTopicState ? { memoryTopicState } : {}),
           sealableTail: Boolean(tail),
         });
         this.immediateTransaction(() => {
@@ -3358,6 +3241,7 @@ export class SqliteStorage implements StorageAdapter {
               WHERE space.namespace = target.namespace AND space.schema_version < 14
             )
         `);
+        this.migrateLegacyTopicsToDreamingState();
         migrateLegacyMemoryItems(this.database);
         this.rebuildLegacyMemorySnapshotTables();
         this.database.prepare('UPDATE memory_spaces SET schema_version = ? WHERE schema_version < ?')
@@ -3402,8 +3286,7 @@ CREATE INDEX IF NOT EXISTS event_sources_namespace_event_position_idx ON event_s
 CREATE INDEX IF NOT EXISTS event_sources_namespace_message_idx ON event_sources(namespace, message_id);
 CREATE INDEX IF NOT EXISTS agent_event_sources_namespace_event_position_idx ON agent_event_sources(namespace, event_id, position);
 CREATE INDEX IF NOT EXISTS agent_event_sources_namespace_message_idx ON agent_event_sources(namespace, message_id);
-CREATE INDEX IF NOT EXISTS memory_topics_namespace_position_idx ON memory_topics(namespace, position);
-CREATE INDEX IF NOT EXISTS memory_topic_jobs_namespace_position_idx ON memory_topic_jobs(namespace, position);`);
+`);
       this.database.exec(MEMORY_ITEM_CLEANUP_TRIGGERS);
       if (this.database.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'event_vectors_orphan_dirty'").get()) {
         const dirty = this.database.prepare('SELECT namespace FROM event_vectors_orphan_dirty').all() as Array<{ namespace: string }>;
@@ -3781,7 +3664,7 @@ DROP TRIGGER IF EXISTS memory_item_legacy_map_orphan_delete;`);
 
   private assertSchemaVersion(): void {
     const version = this.userVersion();
-    if (version !== STRATAGATE_STORAGE_SCHEMA_VERSION && !(this.readonly && [12, 13, 14].includes(version))) {
+    if (version !== STRATAGATE_STORAGE_SCHEMA_VERSION && !(this.readonly && [12, 13, 14, 15].includes(version))) {
       throw new Error(`Unsupported SQLite schema version: ${version}`);
     }
   }

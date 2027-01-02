@@ -7,7 +7,7 @@ import { StrataGate, staleFailedJobs } from '../src/index.js';
 import { SqliteStorage } from '../src/sqlite.js';
 
 describe('failure notice persistence', () => {
-  it.each(['block-summary', 'event-extraction', 'graph-projection', 'topic-projection'] as const)(
+  it.each(['block-summary', 'event-extraction', 'graph-projection'] as const)(
     'persists dismissal of %s across reopen without deleting source', async kind => {
       const dir = await mkdtemp(join(tmpdir(), 'stratagate-dismiss-'));
       const filename = join(dir, 'memory.db'); const namespace = 'dismiss';
@@ -17,15 +17,12 @@ describe('failure notice persistence', () => {
           summarizer: async () => ({ l0Title: 'source', l0Tags: [], l1Summary: 'source', l2Keypoints: [], shouldExtract: true }) });
         const block = (await memory.appendTurn({ user: 'Original memory', assistant: 'Saved' })).sealedBlock!;
         const event = await memory.addEvent({ title: 'event', summary: 'retained', sourceBlockId: block.id, sourceMessageIds: [block.l5Raw[0]!.id] });
-        const topic = await memory.claimNextTopicProjection();
-        if (kind === 'topic-projection') await memory.failTopicProjection(topic!.jobId, new Error('failure'));
         const state = memory.exportSnapshot();
         const now = new Date().toISOString();
         if (kind === 'event-extraction') state.extractionJobs[0] = { blockId: block.id, status: 'failed', attempts: 3, lastError: 'failure', nextRetryAt: null, updatedAt: now };
         if (kind === 'block-summary') Object.assign(state.summaryJobs[0]!, { status: 'failed', attempts: 3, lastError: 'failure', nextRetryAt: null });
         if (kind === 'graph-projection') state.graphProjectionJobs.push({ id: 'graph', status: 'failed', attempts: 3, lastError: 'failure', nextRetryAt: null, sourceEventIds: [event.id], projectorVersion: 1, priority: 1, nodeIds: [], edgeIds: [], reason: null, createdAt: now, updatedAt: now });
-        if (kind === 'topic-projection') Object.assign(state.memoryTopicState!.jobs.find(j => j.id === topic!.jobId)!, { status: 'failed', attempts: 3, lastError: 'failure', nextRetryAt: null, context: null, leaseUntil: null });
-        const id = kind === 'block-summary' || kind === 'event-extraction' ? block.id : kind === 'graph-projection' ? state.graphProjectionJobs[0]!.id : topic!.jobId;
+        const id = kind === 'block-summary' || kind === 'event-extraction' ? block.id : state.graphProjectionJobs[0]!.id;
         storage = new SqliteStorage({ filename });
         await storage.save(namespace, state, memory.storageRevision); await storage.close(); await memory.close();
         reopened = await StrataGate.open({ database: filename, namespace });
@@ -35,8 +32,7 @@ describe('failure notice persistence', () => {
         const saved = reopened.exportSnapshot();
         const job = kind === 'block-summary' ? saved.summaryJobs.find(j => j.blockId === id)
           : kind === 'event-extraction' ? saved.extractionJobs.find(j => j.blockId === id)
-          : kind === 'graph-projection' ? saved.graphProjectionJobs.find(j => j.id === id)
-          : saved.memoryTopicState!.jobs.find(j => j.id === id);
+          : saved.graphProjectionJobs.find(j => j.id === id);
         expect(job).toMatchObject({ status: 'failed', dismissedAt: expect.any(String) });
         expect(saved.blocks[0]!.l5Raw[0]!.content).toBe('Original memory');
         await reopened.close();

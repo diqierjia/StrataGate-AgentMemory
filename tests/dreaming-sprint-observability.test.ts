@@ -157,6 +157,7 @@ describe('Dreaming sprint observations', () => {
         dreamingRun: async () => run, dreamingMutate: async () => run,
         openAdminMemory: async () => ({ memory, owned: false }), refreshExternalImportMemory: async () => {}, visibleTopics: () => [],
         topicDirectoryMd: { ensureMigrated: async () => ({ exists: true, content, version: 'v', targetBudget: 1000, updatedAt: '' }) },
+        ensureTopicDirectoryMigrated: async () => ({ exists: true, content, version: 'v', targetBudget: 1000, updatedAt: '' }),
         config: { dailyNotesTimeZone: 'Asia/Shanghai' },
       }
       const { payload } = await StrataGateRuntime.prototype.dreamingContext.call(internal, 'sprint', run.id) as any

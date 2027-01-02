@@ -10,6 +10,7 @@ import { StrataGate, estimateTokens, dreamingEventContent, dreamingEventContentV
   DREAMING_BATCH_WRITE_LIMIT, DREAMING_IDLE_TIME, type DreamingRun } from '@diqier/stratagate'
 import { memoryTopicSectionNavigation } from '../src/topics.js'
 import { StrataGateRuntime } from '../src/runtime.js'
+import { TopicDirectoryMdStore, parseTopicDirectoryMd } from '../src/topic-directory-md.js'
 import { dreamingPayload, dreamingTool } from '../src/dreaming.js'
 import { discoverDreaming } from '../packages/core/src/dreaming-v2.js'
 import { DailyLetters } from '../src/letters.js'
@@ -54,15 +55,9 @@ async function fixture(count = 2, userMessage = '用户明确要求保留来源�
   const events = []
   for (let i = 0; i < count; i++) events.push(await memory.addEvent({ title: `项目事件 ${i}`, summary: `用户第 ${i} 次明确要求目录保留来源。`,
     sourceBlockId: block.id, sourceMessageIds: [block.l5Raw[0]!.id] }))
-  let topicId = ''
-  for (;;) {
-    const job = await memory.claimNextTopicProjection()
-    if (!job) break
-    const ids = job.events.map(event => event.id)
-    const result = await memory.completeTopicProjection(job.jobId, { topics: [{ ...(topicId ? { topicId } : {}), title: '项目', description: '项目资料',
-      sourceEventIds: ids, sections: [{ title: '开发', sourceEventIds: ids }], overview: [] }] })
-    topicId = result.topicIds[0]!
-  }
+  const markdown = `# 项目\n\n> 项目资料\n\n## 开发\n${events.map(event => `- ${event.summary} [${event.id}]`).join('\n')}\n`
+  await new TopicDirectoryMdStore(database).write(options.namespace, { kind: 'write', content: markdown })
+  const topicId = parseTopicDirectoryMd(markdown, memory.listAllEvents()).chapters[0]!.id
   return { memory, database, directory, namespace: options.namespace, block, events, topicId,
     reopen: async () => { const next = await StrataGate.open(options); opened.push(next); return next } }
 }
@@ -119,7 +114,7 @@ describe('Dreaming trace regressions: completion and overview maintenance', () =
 
   it('accepts only the same completed heartbeat, leaving timestamps and lease untouched', async () => {
     const f = await fixture(1)
-    let run = await f.memory.dreaming({ kind: 'start', owner: 'owner' })
+    let run = (await f.memory.startMemoryDreaming('owner', 'manual', {}))!
     run = await f.memory.dreaming({ kind: 'prepare', ...claim(run) })
     run = await f.memory.dreaming({ kind: 'finish-unit', ...claim(run) })
     expect(await f.memory.dreaming({ kind: 'heartbeat', ...claim(run) })).toEqual(run)
@@ -127,230 +122,8 @@ describe('Dreaming trace regressions: completion and overview maintenance', () =
     await expect(f.memory.dreaming({ kind: 'heartbeat', ...claim(run), owner: 'foreign' })).rejects.toThrow('claim changed')
     await expect(f.memory.dreaming({ kind: 'heartbeat', ...claim(run), epoch: run.epoch + 1 })).rejects.toThrow('claim changed')
     await expect(f.memory.dreaming({ kind: 'apply', ...claim(run), operations: [{ kind: 'rename-chapter', title: '迟到写入' }] })).rejects.toThrow('claim changed')
-    await f.memory.dreaming({ kind: 'start', owner: 'new-owner' })
+    await f.memory.startMemoryDreaming('new-owner', 'manual', {})
     await expect(f.memory.dreaming({ kind: 'heartbeat', ...claim(run) })).rejects.toThrow('Unknown Dreaming run')
-  })
-
-  it('relocates overview prose with Event membership atomically without duplicates or cross-index workarounds', async () => {
-    const f = await fixture(3)
-    let run = await f.memory.dreaming({ kind: 'start', owner: 'a' })
-    run = await f.memory.dreaming({ kind: 'prepare', ...claim(run) })
-    const facts = f.events.map((event, index) => ({ kind: 'history' as const, text: `独有事实 ${index}`, sourceEventIds: [event.id] }))
-    run = await f.memory.dreaming({ kind: 'apply', ...claim(run), operations: [
-      { kind: 'move-events', eventIds: [f.events[2]!.id], title: '无关小节' },
-      { kind: 'set-overview', title: '开发', entries: facts.slice(0, 2) },
-      { kind: 'set-overview', title: '无关小节', entries: [facts[2]!] },
-    ] })
-    const untouched = structuredClone(f.memory.getMemoryTopic(f.topicId)!.overview.find(part => part.title === '无关小节'))
-    const beforeEvents = structuredClone(f.memory.listAllEvents())
-    run = await f.memory.dreaming({ kind: 'apply', ...claim(run), operations: [
-      { kind: 'move-events', eventIds: [f.events[1]!.id], title: '新分类' },
-      { kind: 'rewrite-overview', titles: ['开发', '新分类'], entries: [
-        { ...facts[0]!, title: '开发' }, { ...facts[1]!, title: '新分类' },
-      ] },
-    ] })
-    const reopened = await f.reopen()
-    expect(reopened.getMemoryTopic(f.topicId)!.overview).toHaveLength(3)
-    expect(reopened.getMemoryTopic(f.topicId)!.overview).toEqual(expect.arrayContaining([
-      untouched, { ...facts[0]!, title: '开发' }, { ...facts[1]!, title: '新分类' },
-    ]))
-    expect(reopened.getMemoryTopic(f.topicId)!.sections!.find(section => section.title === '新分类')!.sourceEventIds).toEqual([f.events[1]!.id])
-    expect(reopened.listAllEvents()).toEqual(beforeEvents)
-    expect(run.changedBatches).toBe(2)
-  })
-
-  it('merges into an existing destination while preserving its content and leaving no source duplicate', async () => {
-    const f = await fixture(2)
-    let run = await f.memory.dreaming({ kind: 'start', owner: 'a' })
-    run = await f.memory.dreaming({ kind: 'prepare', ...claim(run) })
-    run = await f.memory.dreaming({ kind: 'apply', ...claim(run), operations: [
-      { kind: 'move-events', eventIds: [f.events[1]!.id], title: '目标' },
-      { kind: 'set-overview', title: '开发', entries: [{ kind: 'history', text: '来源事实', sourceEventIds: [f.events[0]!.id] }] },
-      { kind: 'set-overview', title: '目标', entries: [{ kind: 'history', text: '目标原有事实', sourceEventIds: [f.events[1]!.id] }] },
-    ] })
-    await f.memory.dreaming({ kind: 'apply', ...claim(run), operations: [{ kind: 'rewrite-overview', titles: ['开发', '目标'], entries: [
-      { kind: 'history', title: '目标', text: '来源事实；目标原有事实。', sourceEventIds: f.events.map(event => event.id) },
-    ] }] })
-    const topic = (await f.reopen()).getMemoryTopic(f.topicId)!
-    expect(topic.overview).toEqual([{ kind: 'history', title: '目标', text: '来源事实；目标原有事实。', sourceEventIds: f.events.map(event => event.id) }])
-    // Overview routing and Event membership are deliberately independent.
-    expect(topic.sections!.find(section => section.title === '开发')!.sourceEventIds).toEqual([f.events[0]!.id])
-  })
-
-  it.each(['move-only', 'move-first', 'rewrite-first'] as const)('removes an emptied section after the atomic edit (%s)', async (mode) => {
-    const f = await fixture(2)
-    let run = await f.memory.dreaming({ kind: 'start', owner: 'a' })
-    run = await f.memory.dreaming({ kind: 'prepare', ...claim(run) })
-    const [remaining, moving] = f.events
-    const entry = { kind: 'history' as const, text: '可追溯的历史事实', sourceEventIds: [moving!.id] }
-    run = await f.memory.dreaming({ kind: 'apply', ...claim(run), operations: [
-      { kind: 'move-events', eventIds: [remaining!.id], title: '目标' },
-      { kind: 'set-overview', title: '开发', entries: [entry] },
-    ] })
-    const move = { kind: 'move-events' as const, eventIds: [moving!.id], title: '目标' }
-    const rewrite = { kind: 'rewrite-overview' as const, titles: ['开发', '目标'], entries: [{ ...entry, title: '目标' }] }
-    await f.memory.dreaming({ kind: 'apply', ...claim(run), operations:
-      mode === 'move-only' ? [move] : mode === 'move-first' ? [move, rewrite] : [rewrite, move] })
-    const reopened = await f.reopen()
-    expect(reopened.exportSnapshot().memoryTopicState!.topics.find(topic => topic.id === f.topicId)).toMatchObject({
-      sections: [{ title: '目标', sourceEventIds: [remaining!.id, moving!.id] }],
-      overview: mode === 'move-only' ? [] : rewrite.entries,
-    })
-    expect(reopened.listAllEvents()).toEqual(f.memory.listAllEvents())
-  })
-
-  it('counts valid directory pages when a stored legacy section has no Events', async () => {
-    const f = await fixture(1)
-    const { SqliteStorage } = await import('@diqier/stratagate/sqlite')
-    const snapshot = f.memory.exportSnapshot()
-    const topic = snapshot.memoryTopicState!.topics.find(item => item.id === f.topicId)!
-    const overview = { kind: 'history' as const, title: '开发', text: '保留有事件的小节', sourceEventIds: [f.events[0]!.id] }
-    topic.sections!.push({ title: '空小节', sourceEventIds: [] })
-    topic.overview = [{ ...overview, title: '空小节' }, overview]
-    const storage = new SqliteStorage({ filename: f.database })
-    try { await storage.save(f.namespace, snapshot, f.memory.storageRevision) } finally { storage.close() }
-    await f.memory.reloadFromStorage()
-
-    let run = await f.memory.dreaming({ kind: 'start', owner: 'legacy-directory-reader' })
-    run = await f.memory.dreaming({ kind: 'prepare', ...claim(run) })
-    const action = { tool: 'memory_expand_topic', args: { id: f.topicId } }
-    const { result } = await dreamingTool(f.memory, run, action)
-    expect(result).toMatchObject({ sections: { total: 1 }, overview: { total: 1, items: [overview] } })
-    run = await f.memory.dreaming({ kind: 'checkpoint', ...claim(run), trace: { ...action, result }, estimatedTokens: 0 })
-    expect(run.idleCalls).toBe(0)
-    for (const field of ['sections', 'overview']) {
-      expect(run.directoryReads?.[JSON.stringify([f.topicId, field])]?.indices).toEqual([0])
-    }
-  })
-
-  it('leaves unselected legacy overview entries byte-for-byte intact', async () => {
-    const f = await fixture(2)
-    const { SqliteStorage } = await import('@diqier/stratagate/sqlite')
-    const snapshot = f.memory.exportSnapshot()
-    const topic = snapshot.memoryTopicState!.topics.find(item => item.id === f.topicId)!
-    topic.sections = [{ title: '开发', sourceEventIds: [f.events[0]!.id] }, { title: '旧资料', sourceEventIds: [f.events[1]!.id] }]
-    const legacy = { kind: 'history' as const, title: '旧资料', text: '与本次整理无关的遗留段落', sourceEventIds: [f.events[1]!.id] }
-    topic.overview = [legacy, structuredClone(legacy)]
-    const storage = new SqliteStorage({ filename: f.database })
-    try { await storage.save(f.namespace, snapshot, f.memory.storageRevision) } finally { storage.close() }
-    await f.memory.reloadFromStorage()
-    const before = JSON.stringify(f.memory.getMemoryTopic(f.topicId)!.overview)
-    let run = await f.memory.dreaming({ kind: 'start', owner: 'a' })
-    run = await f.memory.dreaming({ kind: 'prepare', ...claim(run) })
-    await f.memory.dreaming({ kind: 'apply', ...claim(run), operations: [{ kind: 'rewrite-overview', titles: ['开发'], entries: [
-      { kind: 'history', title: '开发', text: '本次有证据的新概要', sourceEventIds: [f.events[0]!.id] },
-    ] }] })
-    const unrelated = (await f.reopen()).getMemoryTopic(f.topicId)!.overview.filter(part => part.title === '旧资料')
-    expect(JSON.stringify(unrelated)).toBe(before)
-    expect(unrelated).toHaveLength(2)
-  })
-
-  it('rejects duplicate appends without reordering interleaved overview entries into fake progress', async () => {
-    const f = await fixture(2)
-    const { SqliteStorage } = await import('@diqier/stratagate/sqlite')
-    const snapshot = f.memory.exportSnapshot()
-    const topic = snapshot.memoryTopicState!.topics.find(item => item.id === f.topicId)!
-    topic.sections = [{ title: '开发', sourceEventIds: [f.events[0]!.id] }, { title: '其他', sourceEventIds: [f.events[1]!.id] }]
-    const entry = { kind: 'history' as const, title: '开发', text: '开发事实一', sourceEventIds: [f.events[0]!.id] }
-    topic.overview = [entry, { kind: 'history', title: '其他', text: '其他事实', sourceEventIds: [f.events[1]!.id] }, { ...entry, text: '开发事实二' }]
-    const storage = new SqliteStorage({ filename: f.database })
-    try { await storage.save(f.namespace, snapshot, f.memory.storageRevision) } finally { storage.close() }
-    await f.memory.reloadFromStorage()
-    const before = structuredClone(f.memory.getMemoryTopic(f.topicId))
-    let run = await f.memory.dreaming({ kind: 'start', owner: 'a' })
-    run = await f.memory.dreaming({ kind: 'prepare', ...claim(run) })
-    await expect(f.memory.dreaming({ kind: 'apply', ...claim(run), operations: [{ kind: 'append-overview', title: '开发', entries: [entry] }] })).rejects.toThrow('unchanged or previous state')
-    expect((await f.reopen()).getMemoryTopic(f.topicId)).toEqual(before)
-  })
-
-  it('consolidates obsolete prose and repeated corrections into one sourced entry through native tools', async () => {
-    const f = await fixture(3)
-    let run = await f.memory.dreaming({ kind: 'start', owner: 'old' })
-    run = await f.memory.dreaming({ kind: 'prepare', ...claim(run) })
-    run = await f.memory.dreaming({ kind: 'apply', ...claim(run), operations: [{ kind: 'set-overview', title: '开发', entries: [
-      { kind: 'open-question', text: '当前状态待确认。', sourceEventIds: [f.events[0]!.id] },
-      { kind: 'change', text: '补充：后续已确认。', sourceEventIds: [f.events[1]!.id] },
-    ] }] })
-    await f.memory.dreaming({ kind: 'suspend', ...claim(run), reason: 'fixture' })
-    const runtime = runtimeFor(f.database, async () => { throw new Error('No legacy model') })
-    let requests = 0
-    const ctx = await nativeHost(runtime, f.directory, async function* (options) {
-      if (++requests === 1) {
-        expect(JSON.stringify(options.tools)).toContain('rewrite-overview')
-        expect(JSON.stringify(options.messages)).toContain('do not keep an obsolete claim as a current fact')
-        yield* nativeCall('dreaming_directory', { operations: [{ kind: 'rewrite-overview', titles: ['开发'], entries: [
-          { kind: 'change', title: '开发', text: '早期未确认，后续已明确；原先的待确认说法已过时。', sourceEventIds: f.events.map(event => event.id) },
-        ] }] })
-      } else if (requests === 2) yield* nativeCall('dreaming_finish', {})
-      else { yield { type: 'text-delta', index: 0, text: '已合并更正。' }; yield { type: 'finish', reason: { kind: 'stop' } } }
-    })
-    await runtime.adminDreamingControl(f.namespace, 'resume', run.id)
-    await vi.waitFor(async () => expect(await runtime.adminDreamingStatus(f.namespace)).toMatchObject({ run: { status: 'completed', changedBatches: 2 } }))
-    const status = (await runtime.adminDreamingStatus(f.namespace) as any).run
-    await ctx.agents.get(status.sessionId)!.whenIdle()
-    const overview = (await f.reopen()).getMemoryTopic(f.topicId)!.overview
-    expect(overview).toHaveLength(1)
-    expect(overview[0]).toMatchObject({ text: '早期未确认，后续已明确；原先的待确认说法已过时。', sourceEventIds: f.events.map(event => event.id) })
-  })
-
-  it.each(['source', 'destination'] as const)('rejects losing %s citations and rolls back every operation', async missing => {
-    const f = await fixture(2)
-    let run = await f.memory.dreaming({ kind: 'start', owner: 'a' })
-    run = await f.memory.dreaming({ kind: 'prepare', ...claim(run) })
-    run = await f.memory.dreaming({ kind: 'apply', ...claim(run), operations: [
-      { kind: 'move-events', eventIds: [f.events[1]!.id], title: '目标' },
-      { kind: 'set-overview', title: '开发', entries: [{ kind: 'history', text: '来源内容', sourceEventIds: [f.events[0]!.id] }] },
-      { kind: 'set-overview', title: '目标', entries: [{ kind: 'history', text: '目标原有内容', sourceEventIds: [f.events[1]!.id] }] },
-    ] })
-    const before = structuredClone(f.memory.getMemoryTopic(f.topicId))
-    const missingId = f.events[missing === 'source' ? 0 : 1]!.id
-    await expect(f.memory.dreaming({ kind: 'apply', ...claim(run), operations: [
-      { kind: 'rename-chapter', title: '不应保存' },
-      { kind: 'rewrite-overview', titles: ['开发', '目标'], entries: [
-        { kind: 'history', title: '目标', text: '不完整替换', sourceEventIds: f.events.filter(event => event.id !== missingId).map(event => event.id) },
-      ] },
-    ] })).rejects.toThrow(`overview-source-reference-missing: preserve existing overview evidence for Event ${JSON.stringify(missingId)}`)
-    expect(f.memory.getMemoryTopic(f.topicId)).toEqual(before)
-    expect((await f.reopen()).getMemoryTopic(f.topicId)).toEqual(before)
-  })
-
-  it('identifies unread, foreign and unavailable sources precisely; retrieval repairs only unread citations', async () => {
-    const f = await fixture(25)
-    const foreign = await f.memory.addEvent({ title: '别章事实', summary: '不属于当前章节', sourceBlockId: f.block.id, sourceMessageIds: [f.block.l5Raw[0]!.id] })
-    const job = (await f.memory.claimNextTopicProjection())!
-    await f.memory.completeTopicProjection(job.jobId, { topics: [{ title: '另一个章节', description: '其他主题', sourceEventIds: [foreign.id], sections: [{ title: '其他', sourceEventIds: [foreign.id] }], overview: [] }] })
-    let run = await f.memory.dreaming({ kind: 'start', owner: 'a' })
-    run = await f.memory.dreaming({ kind: 'prepare', ...claim(run) })
-    const unread = f.events.find(event => !run.units[0]!.eventIds.includes(event.id))!
-    const write = (ids: string[]) => f.memory.dreaming({ kind: 'apply', ...claim(run), operations: [{ kind: 'set-overview', title: '开发', entries: [{ kind: 'history', text: '有来源事实', sourceEventIds: ids }] }] })
-    await expect(write([unread.id])).rejects.toThrow(`overview-source-not-retrieved: Event ${JSON.stringify(unread.id)}`)
-    await expect(write([unread.id, foreign.id])).rejects.toThrow(`overview-source-not-in-chapter: Event ${JSON.stringify(foreign.id)}`)
-    await expect(write(['fabricated'])).rejects.toThrow('overview-source-unavailable: Event "fabricated"')
-    for (const event of [unread, foreign]) {
-      const action = { tool: 'dreaming_read', args: { kind: 'event', id: event.id } }
-      const read = await dreamingTool(f.memory, run, action)
-      run = await f.memory.dreaming({ kind: 'checkpoint', ...claim(run), trace: { ...action, result: read.result }, evidenceIds: read.evidenceIds, estimatedTokens: 0 })
-    }
-    await expect(write([foreign.id])).rejects.toThrow('overview-source-not-in-chapter')
-    await write([unread.id])
-    expect((await f.reopen()).getMemoryTopic(f.topicId)!.overview[0]!.sourceEventIds).toEqual([unread.id])
-  })
-
-  it.each(['unknown-section', 'duplicate-section', 'missing-title', 'outside-title', 'blank-text', 'empty-citations', 'null-entry'] as const)('rejects malformed overview rewrites atomically: %s', async mode => {
-    const f = await fixture(1)
-    let run = await f.memory.dreaming({ kind: 'start', owner: 'a' })
-    run = await f.memory.dreaming({ kind: 'prepare', ...claim(run) })
-    const before = structuredClone(f.memory.getMemoryTopic(f.topicId))
-    const operation: any = { kind: 'rewrite-overview', titles: ['开发'], entries: [{ title: '开发', kind: 'history', text: '内容', sourceEventIds: [f.events[0]!.id] }] }
-    if (mode === 'unknown-section') operation.titles = ['不存在']
-    if (mode === 'duplicate-section') operation.titles = ['开发', '开发']
-    if (mode === 'missing-title') delete operation.entries[0].title
-    if (mode === 'outside-title') operation.entries[0].title = '未选中的小节'
-    if (mode === 'blank-text') operation.entries[0].text = '  '
-    if (mode === 'empty-citations') operation.entries[0].sourceEventIds = []
-    if (mode === 'null-entry') operation.entries = [null]
-    await expect(f.memory.dreaming({ kind: 'apply', ...claim(run), operations: [{ kind: 'rename-chapter', title: '不能保存' }, operation] })).rejects.toThrow()
-    expect((await f.reopen()).getMemoryTopic(f.topicId)).toEqual(before)
   })
 })
 
@@ -359,9 +132,6 @@ async function seedQuotes(f: Awaited<ReturnType<typeof fixture>>, quotes: string
   const snapshot = f.memory.exportSnapshot()
   snapshot.events[0]!.quotes = [quotes]
   const fingerprint = memoryTopicEventFingerprint(snapshot.events[0]!)
-  snapshot.memoryTopicState!.topics[0]!.sourceVersions[snapshot.events[0]!.id] = fingerprint
-  snapshot.memoryTopicState!.topics[0]!.dependencyVersions![snapshot.events[0]!.id] = fingerprint
-  snapshot.memoryTopicState!.projectedVersions[snapshot.events[0]!.id] = fingerprint
   const db = new SqliteStorage({ filename: f.database })
   try { await db.save(f.namespace, snapshot, f.memory.storageRevision) } finally { db.close() }
   await f.memory.reloadFromStorage()
@@ -383,66 +153,6 @@ async function pendingProjection(f: Awaited<ReturnType<typeof fixture>>) {
   return { event, job: (await f.memory.claimNextTopicProjection())! }
 }
 
-describe('r3 Dreaming projection wait regressions', () => {
-  it('polls a draining projection for two minutes without saving per poll, while heartbeat renews the claim', async () => {
-    let now = Date.now()
-    const f = await fixture(1, undefined, undefined, () => new Date(now))
-    const { job } = await pendingProjection(f)
-    let run = await f.memory.dreaming({ kind: 'start', owner: 'r3' })
-    const { SqliteStorage } = await import('@diqier/stratagate/sqlite')
-    const saves = vi.spyOn(SqliteStorage.prototype, 'save')
-    try {
-      for (let poll = 1; poll <= 600; poll++) {
-        now += 200
-        if (poll % 100 === 0) await f.memory.dreaming({ kind: 'heartbeat', ...claim(run) })
-        run = await f.memory.dreaming({ kind: 'prepare', ...claim(run) })
-        expect(run).toMatchObject({ status: 'running', waitingForProjection: true, calls: 0 })
-      }
-      expect(saves).toHaveBeenCalledTimes(6)
-      expect(Date.parse(run.leaseUntil!)).toBeGreaterThan(now)
-      const other = await f.reopen()
-      expect(other.exportSnapshot().memoryTopicState!.dreaming).toMatchObject({ id: run.id, waitingForProjection: true })
-      await other.failTopicProjection(job.jobId, new Error('projection failed on another connection'))
-      run = await f.memory.dreaming({ kind: 'prepare', ...claim(run) })
-      expect(run.waitingForProjection).not.toBe(true)
-      expect(run.status).toBe('running')
-    } finally { saves.mockRestore() }
-  })
-
-  it.each(['complete', 'fail', 'expire'] as const)('waits for the first directory projection and handles %s without an initial chapter', async end => {
-    let now = Date.now()
-    const f = await fixture(0, undefined, undefined, () => new Date(now))
-    await expect(f.memory.dreaming({ kind: 'start', owner: 'r3' })).rejects.toThrow('尚无可整理')
-    const { job, event } = await pendingProjection(f)
-    let run = await f.memory.dreaming({ kind: 'start', owner: 'r3' })
-    expect(run).toMatchObject({ status: 'running', waitingForProjection: true, units: [] })
-    expect(await f.memory.claimNextTopicProjection()).toBeNull()
-    await f.memory.dreaming({ kind: 'pause', id: run.id })
-    run = await f.memory.dreaming({ kind: 'prepare', ...claim(run) })
-    expect(run.status).toBe('paused')
-    const other = await f.reopen()
-    expect(await other.claimNextTopicProjection()).toBeNull()
-    run = await other.dreaming({ kind: 'resume', id: run.id, owner: 'r3-restarted' })
-    if (end === 'complete') await other.completeTopicProjection(job.jobId, { topics: [{ title: '首次章节', description: '新生成', sourceEventIds: [event.id], overview: [] }] })
-    else if (end === 'fail') await other.failTopicProjection(job.jobId, new Error('first projection failed'))
-    else now += 6 * 60_000
-    if (end === 'expire') {
-      // Restart can reclaim the expired Dreaming lease while retaining the wait and exclusive reservation.
-      await other.reloadFromStorage()
-      run = await other.dreaming({ kind: 'resume', id: run.id, owner: 'after-expiry' })
-    }
-    run = await other.dreaming({ kind: 'prepare', ...claim(run) })
-    expect(run.waitingForProjection).not.toBe(true)
-    expect(run.calls).toBe(0)
-    expect(run.status).toBe(end === 'complete' ? 'running' : 'completed')
-    if (end === 'complete') expect(run.units[0]!.eventIds).toEqual([event.id])
-    else {
-      now += 60_001 // A failed projection retains its ordinary retry backoff.
-      expect(other.hasPendingTopicWork()).toBe(true)
-    }
-  })
-})
-
 async function editTopicOutsideDreaming(f: Awaited<ReturnType<typeof fixture>>) {
   const other = await f.reopen()
   const snapshot = other.exportSnapshot()
@@ -462,12 +172,12 @@ async function seedLegacyTokenLimit(f: Awaited<ReturnType<typeof fixture>>) {
 function directoryTask(options: any) {
   const tasks = options.messages.flatMap((message: any) => message.role === 'user' ? message.content.flatMap((block: any) => {
     if (block.type !== 'text') return []
-    try { const value = JSON.parse(block.text); return value.currentDirectoryTask ? [value.currentDirectoryTask] : [] } catch { return [] }
+    try { const value = JSON.parse(block.text); return value.currentMemoryTask ? [value.currentMemoryTask] : [] } catch { return [] }
   }) : [])
   expect(tasks.length).toBeGreaterThan(0)
   return tasks.at(-1)
 }
-async function nativeHost(runtime: StrataGateRuntime, directory: string, stream: (options: any) => AsyncIterable<any>, mountDreamingHost = true, scope: DreamingRun['scope'] = 'directory') {
+async function nativeHost(runtime: StrataGateRuntime, directory: string, stream: (options: any) => AsyncIterable<any>, mountDreamingHost = true, scope: DreamingRun['scope'] = 'memory') {
   const ctx = new Context()
   cleanups.push(async () => { await runtime.close(); await ctx.fiber.dispose() })
   await ctx.plugin(LlmRuntime); await ctx.plugin(SystemPrompt, {}); await ctx.plugin(ToolRuntime, { mode: 'native' })
@@ -748,46 +458,6 @@ describe('Dreaming V2 across real DSH sessions and tools', () => {
     })
   })
 
-  it.each(['background', 'Dreaming'] as const)('rebuilds an invalidated overview via %s while preserving unaffected prose', async writer => {
-    const f = await fixture(0, 'Keep the queue and use WAL.')
-    const source = { sourceBlockId: f.block.id, sourceMessageIds: [f.block.l5Raw[0]!.id], scope: 'project' as const }
-    const corrected = await f.memory.addEvent({ ...source, title: 'Discard queue', summary: 'Wrong queue recommendation' })
-    const unchanged = await f.memory.addEvent({ ...source, title: 'Use WAL', summary: 'Keep WAL enabled' })
-    const section = 'Recovery'
-    const entry = (text: string, id: string) => ({ kind: 'decision' as const, title: section, text, sourceEventIds: [id] })
-    const obsolete = entry('Discard the queue before restarting.', corrected.id)
-    const retained = entry('Keep WAL enabled.', unchanged.id)
-    const replacement = entry('Preserve the queue before restarting.', corrected.id)
-    const result = (ids: string[], overview: typeof obsolete[], topicId?: string) => ({ topics: [{
-      ...(topicId ? { topicId } : {}), title: 'SQLite', description: 'SQLite recovery', sourceEventIds: ids,
-      sections: [{ title: section, sourceEventIds: ids }], overview,
-    }] })
-    const seed = (await f.memory.claimNextTopicProjection())!
-    const { topicIds: [topicId] } = await f.memory.completeTopicProjection(seed.jobId, result([corrected.id, unchanged.id], [obsolete, retained]))
-    let run = (await f.memory.startMemoryDreaming('owner', 'manual', {}))!
-    run = await inspectSource(f.memory, run, 'event', corrected.id)
-    run = await inspectSource(f.memory, run, 'message', source.sourceMessageIds[0]!)
-    await f.memory.editDreamingEvent(claim(run), { kind: 'update', id: corrected.id, title: 'Preserve queue', summary: replacement.text,
-      sourceMessageIds: source.sourceMessageIds })
-    const reopened = await f.reopen()
-    expect(reopened.getMemoryTopic(topicId!)?.overview).toEqual([retained])
-    if (writer === 'Dreaming') {
-      run = await inspectSource(reopened, run, 'event', corrected.id)
-      await reopened.dreaming({ ...claim(run), kind: 'apply', topicId: topicId!, topicVersion: reopened.getDreamingTopicVersion(topicId!)!,
-        operations: [{ kind: 'append-overview', title: section, entries: [replacement] }] })
-      await reopened.dreaming({ ...claim(run), kind: 'finish-unit' })
-      expect(await reopened.claimNextTopicProjection()).toBeNull()
-    } else {
-      await reopened.dreaming({ ...claim(run), kind: 'finish-unit' })
-      const job = (await reopened.claimNextTopicProjection())!
-      expect(job.events.map(event => [event.id, event.title])).toEqual([[corrected.id, 'Preserve queue']])
-      expect(job.existingTopics.map(topic => topic.id)).toContain(topicId)
-      await reopened.completeTopicProjection(job.jobId, result([corrected.id], [replacement], topicId))
-    }
-    expect(reopened.getMemoryTopic(topicId!)?.overview).toEqual(expect.arrayContaining([retained, replacement]))
-    expect(reopened.getMemoryTopic(topicId!)?.overview).toHaveLength(2)
-  })
-
   it('hands affected experience back to Dreaming and restores it to ordinary search with current evidence', async () => {
     const f = await fixture(0, 'SQLite requires keeping the queue across a restart.')
     const source = { sourceBlockId: f.block.id, sourceMessageIds: [f.block.l5Raw[0]!.id], scope: 'project' as const }
@@ -844,22 +514,13 @@ describe('Dreaming V2 across real DSH sessions and tools', () => {
     const newer = await cards(third, '部署计划 B', '后来选择 B。', '2026-11-13')
     const wrong = await cards(third, '虚构决定 Omega', '模型误抽取了从未发生的决定。')
     const toCorrect = await cards(second, '必须清空队列', '错误地把持久化队列提取成清空队列。')
+    const incrementalIds: string[] = []
     for (let index = 0; index < 45; index++) {
-      await cards(third, `增量巡检事件 ${index}`, `普通变更记录 ${index}。`)
+      incrementalIds.push((await cards(third, `增量巡检事件 ${index}`, `普通变更记录 ${index}。`)).id)
     }
     const forgottenBlock = await add('forgotten', 'PrivateRecallSentinel')
     const hidden = await cards(forgottenBlock, '需遗忘的事实', '用户要求忘记。')
     await f.memory.forgetEvent(hidden.id)
-    let topicId = ''
-    for (;;) {
-      const job = await f.memory.claimNextTopicProjection()
-      if (!job) break
-      const ids = job.events.map(event => event.id)
-      const result = await f.memory.completeTopicProjection(job.jobId, { topics: [{ ...(topicId ? { topicId } : {}),
-        title: '部署维护', description: '部署与写锁', sourceEventIds: ids, sections: [{ title: '维护', sourceEventIds: ids }],
-        overview: ids.includes(wrong.id) ? [{ kind: 'decision', title: '维护', text: 'Omega 是一项部署决定。', sourceEventIds: [wrong.id] }] : [] }] })
-      topicId = result.topicIds[0]!
-    }
     const { SqliteStorage } = await import('@diqier/stratagate/sqlite')
     const storage = new SqliteStorage({ filename: f.database })
     try {
@@ -871,6 +532,10 @@ describe('Dreaming V2 across real DSH sessions and tools', () => {
     } finally { await storage.close() }
 
     const runtime = runtimeFor(f.database, async () => { throw new Error('DSH native host is required') })
+    await runtime.topicDirectoryMd.write(f.namespace, {
+      kind: 'write',
+      content: `# 部署维护\n\n> 部署与写锁\n\n## 维护\n- Omega 是一项部署决定 [${wrong.id}]\n- 处理 SQLite 写锁 [${keep.id}]\n`,
+    })
     await runtime.dailyNotes.write(f.namespace, { date, title: 'SQLite 写锁', content: '今天仍被写锁阻塞。重复占位。' })
     const originalNote = (await runtime.dailyNotes.read(f.namespace, { date })).content!
     const messages = [first, second, third].map(block => block.l5Raw[0]!.id)
@@ -928,9 +593,11 @@ describe('Dreaming V2 across real DSH sessions and tools', () => {
         title: 'SqliteLock 排查', content: '先持久化队列，再关闭持锁进程并重试。重启后核对未重复写入。' }] },
       ['dreaming_read', { kind: 'daily', id: date }],
       ['dreaming_write', { target: 'daily', date, title: 'SQLite 写锁', old_text: '重复占位。', content: '', version: dreamingTopicVersion(originalNote) }],
-      ['dreaming_read', { kind: 'topic', id: topicId }],
-      async () => { await inspect.reloadFromStorage(); return ['dreaming_write', { target: 'directory', topicId, version: inspect.getDreamingTopicVersion(topicId),
-        operations: [{ kind: 'rename-section', from: '维护', title: '部署与恢复' }] }] },
+      ['dreaming_read', { kind: 'directory' }],
+      async () => {
+        const md = await next.topicDirectoryMd.read(f.namespace)
+        return ['dreaming_write', { target: 'directory', kind: 'edit', version: md.version, old_text: '## 维护', content: '## 部署与恢复', processedEventIds: incrementalIds }]
+      },
       ...Array.from({ length: 14 }, (_, index) => ['dreaming_search', { kind: 'raw', query: `unrelated-query-${index}` }] as const),
       ['dreaming_finish', { summary: '本轮已整理' }],
     ]
@@ -964,7 +631,9 @@ describe('Dreaming V2 across real DSH sessions and tools', () => {
     expect(inspect.listEvents().some(card => card.title === '重启后继续待写队列')).toBe(true)
     expect((await inspect.searchEvents('部署计划', { limit: 20, trackRetrieval: false })).map(hit => hit.event.id)).toEqual(expect.arrayContaining([old.id, newer.id]))
     expect(await inspect.searchEvents('Omega', { trackRetrieval: false })).toEqual([])
-    expect(inspect.getMemoryTopic(topicId)).toMatchObject({ overview: [], sections: [{ title: '部署与恢复' }] })
+    const directoryAfter = await next.topicDirectoryMd.read(f.namespace)
+    expect(directoryAfter.content).toContain('## 部署与恢复')
+    expect(directoryAfter.content).not.toContain('## 维护')
     expect(inspect.listGraphNodes().flatMap(node => node.sourceEventIds)).not.toContain(wrong.id)
     expect(next.graphEnabled).toBe(false)
     expect(inspect.searchExperiences('SqliteLock')).toMatchObject([{ content: '先持久化队列，再关闭持锁进程并重试。重启后核对未重复写入。', sourceMessageIds: messages.slice(0, 2) }])
@@ -1028,7 +697,7 @@ describe('directory Dreaming persistence and source-only tools', () => {
   it('returns a structured missing-history result and preserves unrelated host failures', async () => {
     const f = await fixture()
     const runtime = runtimeFor(f.database, async () => { throw new Error('unused') })
-    const run = await f.memory.dreaming({ kind: 'start', owner: 'test' })
+    const run = (await f.memory.startMemoryDreaming('test', 'manual', {}))!
     const { MissingDreamingSession } = await import('../src/dreaming-session-missing.js')
     const open = vi.fn(async (): Promise<string> => { throw new MissingDreamingSession() })
     runtime.setDreamingHost({ run: async () => {}, open, close: async () => {}, isSessionArchived: () => true })
@@ -1133,7 +802,7 @@ describe('directory Dreaming persistence and source-only tools', () => {
     expect(agent.session.header.cwd).toBe(cwd)
     expect(await runtime.adminDreamingSession(namespace, run.id)).toEqual({ sessionId: run.sessionId })
     const page = await history.page({ address: { kind: 'session', sessionId: run.sessionId }, throughSeq: agent.session.seq - 1 }, new AbortController().signal)
-    expect(JSON.stringify(page.records)).toContain('currentDirectoryTask')
+    expect(JSON.stringify(page.records)).toContain('currentMemoryTask')
     await runtime.close()
     expect(ctx.agents.get(run.sessionId)).toBeUndefined()
     const cold = await history.page({ address: { kind: 'session', sessionId: run.sessionId }, throughSeq: -1 }, new AbortController().signal)
@@ -1167,7 +836,7 @@ describe('directory Dreaming persistence and source-only tools', () => {
     const f = await fixture()
     const runtime = runtimeFor(f.database, async () => { throw new Error('legacy') })
     const ctx = await nativeHost(runtime, f.directory, async function* () { yield* nativeCall('dreaming_finish', {}) })
-    let run = await f.memory.dreaming({ kind: 'start', owner: 'old-host' })
+    let run = (await f.memory.startMemoryDreaming('old-host', 'manual', {}))!
     const sessionId = `stratagate-dreaming:${run.id}`
     run = await f.memory.dreaming({ kind: 'bind-session', ...claim(run), sessionId })
     const old = await ctx.agents.create({ sessionId: sessionId as any })
@@ -1182,25 +851,25 @@ describe('directory Dreaming persistence and source-only tools', () => {
     await old.dispose()
   })
 
-  it('bounds native searches even when every query differs and succeeds without new evidence', async () => {
+  it('bounds repeated identical unproductive native searches and stops without continuing', async () => {
     const f = await fixture()
     const runtime = runtimeFor(f.database, async () => { throw new Error('legacy') })
     let calls = 0
     await nativeHost(runtime, f.directory, async function* () {
-      yield* nativeCall('dreaming_search', { kind: 'events', query: `never-matches-${++calls}` }, `call-${calls}`)
+      yield* nativeCall('dreaming_search', { kind: 'events', query: 'never-matches' }, `call-${++calls}`)
     })
     await runtime.adminDreamingControl(f.namespace, 'start')
-    await vi.waitFor(async () => expect(await runtime.adminDreamingStatus(f.namespace)).toMatchObject({ run: { status: 'paused', completed: 0, calls: 12 } }), { timeout: 3000 })
+    await vi.waitFor(async () => expect(await runtime.adminDreamingStatus(f.namespace)).toMatchObject({ run: { status: 'terminated', completed: 0, calls: 12 } }), { timeout: 3000 })
     expect(calls).toBe(12)
     await runtime.close()
     const reopened = await f.reopen()
-    expect(reopened.exportSnapshot().memoryTopicState?.dreaming).toMatchObject({ status: 'paused', idleCalls: 12 })
+    expect(reopened.exportSnapshot().memoryTopicState?.dreaming).toMatchObject({ status: 'terminated', pauseReason: 'error', idleCalls: 11 })
   })
 
   it('accounts actual native request input including task, system prompt and JSON tool schemas', async () => {
     const f = await fixture(1)
-    await seedQuotes(f, '证据'.repeat(4000))
     const runtime = runtimeFor(f.database, async () => { throw new Error('legacy') })
+    await runtime.topicDirectoryMd.write(f.namespace, { kind: 'write', content: `# 项目目录\n\n- ${'证据说明。'.repeat(2500)} [${f.events[0]!.id}]\n` })
     runtime.updatePersistentProfile('preferredLanguage', '简体中文', 'user_explicit')
     runtime.updatePersistentProfile('standingInstructions', '整理目录时保留来源和不确定性。 {{foo}}', 'user_explicit')
     const observed: Array<{ expected: number; consumed: number; hasTask: boolean; hasPolicy: boolean; hasProfile: boolean }> = []
@@ -1208,7 +877,7 @@ describe('directory Dreaming persistence and source-only tools', () => {
       const status = await runtime.adminDreamingStatus(f.namespace) as any
       const text = JSON.stringify(options.messages)
       observed.push({ expected: estimateTokens(JSON.stringify({ messages: options.messages, tools: options.tools ?? [] })),
-        consumed: status.run.estimatedTokens, hasTask: text.includes('currentDirectoryTask'), hasPolicy: text.includes('directory-maintenance Agent'),
+        consumed: status.run.estimatedTokens, hasTask: text.includes('currentMemoryTask'), hasPolicy: text.includes('Dreaming 记忆整理 Agent'),
         hasProfile: text.includes('Preferred answer language: 简体中文') && text.includes('整理目录时保留来源和不确定性。 {{foo}}') })
       if (observed.length === 1) yield* nativeCall('dreaming_finish', {})
       else { yield { type: 'text-delta', index: 0, text: '完成。' }; yield { type: 'finish', reason: { kind: 'stop' } } }
@@ -1241,22 +910,22 @@ describe('directory Dreaming persistence and source-only tools', () => {
     const errors: string[] = []
     ctx.on('agent/error', ({ error }) => { errors.push(String(error)) })
     await runtime.adminDreamingControl(f.namespace, 'start')
-    await vi.waitFor(async () => expect(await runtime.adminDreamingStatus(f.namespace)).toMatchObject({ run: { status: 'paused', completed: 0 } }))
+    await vi.waitFor(async () => expect(await runtime.adminDreamingStatus(f.namespace)).toMatchObject({ run: { status: 'terminated', completed: 0 } }))
     await ctx.agents.get((await runtime.adminDreamingStatus(f.namespace) as any).run.sessionId)!.whenIdle()
     expect(errors).toEqual([])
     expect((await runtime.adminDreamingStatus(f.namespace) as any).run.calls).toBe(3)
     expect((await runtime.adminDreamingStatus(f.namespace) as any).run.estimatedTokens).toBe(expectedTokens)
     expect(dispatched).toBe(3)
-    expect((await f.reopen()).exportSnapshot().memoryTopicState?.dreaming).toMatchObject({ idleCalls: 0, idleModelSteps: 3, reason: expect.stringContaining('连续 3 次') })
+    expect((await f.reopen()).exportSnapshot().memoryTopicState?.dreaming).toMatchObject({ idleCalls: 0, idleModelSteps: 3, pauseReason: 'error', reason: expect.stringContaining('连续 3 次') })
     const stopped = (await runtime.adminDreamingStatus(f.namespace) as any).run
     await vi.waitFor(() => expect(ctx.agents.get(stopped.sessionId)?.session.snapshotEvents()
-      .some(e => e.type === 'user/message' && JSON.stringify(e.data).includes('Dreaming 已暂停'))).toBe(true))
+      .some(e => e.type === 'user/message' && JSON.stringify(e.data).includes('Dreaming 已结束'))).toBe(true))
   })
 
-  it('recovers empty and short replies across batches and runs through all pending work in one turn', async () => {
-    const f = await fixture(80)
+  it('recovers empty and short replies and runs through directory edits in one turn', async () => {
+    const f = await fixture(5)
     const runtime = runtimeFor(f.database, async () => { throw new Error('legacy') })
-    const attempts = new Map<number, number>()
+    let attempt = 0
     let summaries = 0
     const ctx = await nativeHost(runtime, f.directory, async function* (options) {
       const status = (await runtime.adminDreamingStatus(f.namespace) as any).run
@@ -1267,40 +936,35 @@ describe('directory Dreaming persistence and source-only tools', () => {
         return
       }
       const task = directoryTask(options)
-      const batch = task.completedBatches
-      expect(batch).toBe(status.completed)
-      const attempt = (attempts.get(batch) ?? 0) + 1
-      attempts.set(batch, attempt)
-      if (batch > 0 && attempt === 1) expect(JSON.stringify(options.messages)).toContain(`待处理的第 ${batch + 1}/`)
+      attempt++
       if (attempt <= 2) {
-        // Both the provider placeholder seen in production and a valid short
-        // explanation may precede actual action. Neither completes a batch.
         if (attempt === 1) yield { type: 'text-delta', index: 0, text: '(empty)' }
-        else yield { type: 'text-delta', index: 0, text: '继续检查当前批次。' }
+        else yield { type: 'text-delta', index: 0, text: '继续检查当前记忆。' }
         yield { type: 'finish', reason: { kind: 'stop' } }
-      } else if (batch === 1 && attempt === 3) {
-        yield* nativeCall('dreaming_directory', { operations: [{ kind: 'append-overview', title: '开发', entries: [
-          { kind: 'experience', text: '检查完来源后保留这条经验。', sourceEventIds: [task.events[0].id] },
-        ] }] }, 'saved-once')
-      } else if (batch === 1 && attempt === 4) {
+      } else if (attempt === 3) {
+        yield* nativeCall('dreaming_write', {
+          target: 'directory', kind: 'write',
+          content: `# 项目\n\n## 开发\n- 检查完来源后保留这条经验。 [${task.events[0].id}]\n`,
+        }, 'saved-once')
+      } else if (attempt === 4) {
         expect(options.messages.some((message: any) => message.role === 'tool' && message.content.some((block: any) => {
           try { return JSON.parse(block.text).saved === true } catch { return false }
         }))).toBe(true)
         yield { type: 'finish', reason: { kind: 'stop' } }
-      } else yield* nativeCall('dreaming_finish', { summary: '本批已检查完毕。' }, `finish-${batch}`)
+      } else yield* nativeCall('dreaming_finish', { summary: '本轮已检查完毕。' }, 'finish-v2')
     })
     await runtime.adminDreamingControl(f.namespace, 'start')
-    await vi.waitFor(async () => expect(await runtime.adminDreamingStatus(f.namespace)).toMatchObject({ run: { status: 'completed', completed: 4, total: 4 } }), { timeout: 7000 })
+    await vi.waitFor(async () => expect(await runtime.adminDreamingStatus(f.namespace)).toMatchObject({ run: { status: 'completed', completed: 1, total: 1 } }), { timeout: 7000 })
     const run = (await runtime.adminDreamingStatus(f.namespace) as any).run
     const agent = ctx.agents.get(run.sessionId)!
     await agent.whenIdle()
-    expect([...attempts.values()]).toEqual([3, 5, 3, 3])
+    expect(attempt).toBe(5)
     expect(summaries).toBe(1)
     expect(agent.session.snapshotEvents().filter(e => e.type === 'turn/start')).toHaveLength(1)
     expect(agent.session.snapshotEvents().some(e => e.type === 'user/message' && JSON.stringify(e.data).includes('Dreaming 已暂停'))).toBe(false)
     const persisted = await f.reopen()
-    expect(persisted.exportSnapshot().memoryTopicState?.dreaming).toMatchObject({ cursor: 4, status: 'completed', changedBatches: 1 })
-    expect(persisted.getMemoryTopic(f.topicId)?.overview.filter(entry => entry.text === '检查完来源后保留这条经验。')).toHaveLength(1)
+    expect(persisted.exportSnapshot().memoryTopicState?.dreaming).toMatchObject({ cursor: 1, status: 'completed', changedBatches: 1 })
+    expect((await runtime.topicDirectoryMd.read(f.namespace)).content).toContain('检查完来源后保留这条经验。')
   })
 
   it('does not send a recovery request when the user pauses after an empty response', async () => {
@@ -1352,92 +1016,44 @@ describe('directory Dreaming persistence and source-only tools', () => {
     expect((await f.reopen()).exportSnapshot().memoryTopicState?.dreaming).toMatchObject({ status: 'completed', cursor: 1, changedBatches: 0 })
   })
 
-  it('reads more than six directory pages, persists coverage across resume, and completes in the same session', async () => {
-    const f = await fixture(1)
-    await seedOverview(f, 52)
-    const runtime = runtimeFor(f.database, async () => { throw new Error('legacy') })
-    let requests = 0, finished = false
-    const seen: number[] = []
-    const ctx = await nativeHost(runtime, f.directory, async function* (options) {
-      requests++
-      if (finished) { yield { type: 'text-delta', index: 0, text: '全部检查完毕，无需修改。' }; yield { type: 'finish', reason: { kind: 'stop' } }; return }
-      const task = directoryTask(options)
-      const pages = options.messages.filter((m: any) => m.role === 'tool').flatMap((m: any) => m.content.flatMap((b: any) => {
-        try { const result = JSON.parse(b.text); return result.overview ? [result.overview] : [] } catch { return [] }
-      }))
-      const offset = pages.length ? pages.at(-1).nextOffset : task.directoryReadProgress.overview.nextUnreadOffset
-      if (offset === null) { finished = true; yield* nativeCall('dreaming_finish', {}); return }
-      seen.push(offset)
-      if (seen.length === 4) {
-        const status = (await runtime.adminDreamingStatus(f.namespace) as any).run
-        await runtime.adminDreamingControl(f.namespace, 'pause', status.id)
-        yield { type: 'text-delta', index: 0, text: '先暂停，等待继续。' }
-      }
-      else yield* nativeCall('memory_expand_topic', { id: f.topicId, offset, limit: 5 })
-      if (seen.length === 4) yield { type: 'finish', reason: { kind: 'stop' } }
-    })
-    await runtime.adminDreamingControl(f.namespace, 'start')
-    await vi.waitFor(async () => expect(await runtime.adminDreamingStatus(f.namespace)).toMatchObject({ run: { status: 'paused', completed: 0 } }), { timeout: 15000 })
-    const first = (await runtime.adminDreamingStatus(f.namespace) as any).run
-    const persisted = (await f.reopen()).exportSnapshot().memoryTopicState!.dreaming!
-    const progress = (dreamingPayload(await f.reopen(), persisted) as any).directoryReadProgress.overview
-    expect(progress).toMatchObject({ readCount: 15, nextUnreadOffset: 15 })
-    await ctx.agents.get(first.sessionId)!.whenIdle()
-    await seedLegacyTokenLimit(f)
-    await runtime.adminDreamingControl(f.namespace, 'resume', first.id)
-    await vi.waitFor(async () => expect(await runtime.adminDreamingStatus(f.namespace)).toMatchObject({ run: { status: 'completed', completed: 1, sessionId: first.sessionId } }), { timeout: 7000 })
-    await ctx.agents.get(first.sessionId)!.whenIdle()
-    expect(seen).toEqual([0, 5, 10, 15, 15, 20, 25, 30, 35, 40, 45, 50])
-    const agent = ctx.agents.get(first.sessionId)!
-    expect(agent.session.snapshotEvents().filter(e => e.type === 'user/message' && JSON.stringify(e.data).includes('currentDirectoryTask'))).toHaveLength(2)
-    expect(agent.session.snapshotEvents().some(e => typeof e.surfaceOp === 'object' && e.surfaceOp.op === 'replace')).toBe(false)
-    const final = (await f.reopen()).exportSnapshot().memoryTopicState!.dreaming!
-    expect(final.status).toBe('completed')
-    expect(final.tokenLimit).toBeNull()
-    expect(final.idleCalls).toBe(0)
-    expect(final.directoryReads?.[JSON.stringify([f.topicId, 'overview'])]?.indices).toHaveLength(52)
-  })
-
   it('allows eleven unproductive reads across reopen, resets on fresh content and pauses on the twelfth', async () => {
-    const f = await fixture(1)
-    await seedOverview(f, 52)
+    const f = await fixture(1, '分页来源。'.repeat(2000))
     let memory = f.memory
-    let run = await memory.dreaming({ kind: 'start', owner: 'idle-limit' })
+    let run = (await memory.startMemoryDreaming('idle-limit', 'manual', {}))!
     run = await memory.dreaming({ kind: 'prepare', ...claim(run) })
     const readPage = async (offset: number) => {
-      const action = { tool: 'memory_expand_topic', args: { id: f.topicId, offset, limit: 20 } }
+      const action = { tool: 'dreaming_read', args: { kind: 'block', id: f.block.id, level: 5, offset, limit: 1000 } }
       const read = await dreamingTool(memory, run, action)
       run = await memory.dreaming({ kind: 'checkpoint', ...claim(run), trace: { ...action, result: read.result }, estimatedTokens: 0 })
     }
     await readPage(0)
-    for (let count = 1; count <= 11; count++) {
+    for (let count = 1; count <= 10; count++) {
       await readPage(0)
       expect(run).toMatchObject({ status: 'running', idleCalls: count })
-      if (count === 6) memory = await f.reopen()
+      if (count === 5) memory = await f.reopen()
     }
-    await readPage(20)
+    await readPage(1000)
     expect(run).toMatchObject({ status: 'running', idleCalls: 0 })
-    for (let count = 1; count <= 11; count++) {
-      await readPage(20)
+    for (let count = 1; count <= 10; count++) {
+      await readPage(1000)
       expect(run).toMatchObject({ status: 'running', idleCalls: count })
     }
-    await readPage(20)
-    expect(run).toMatchObject({ status: 'paused', idleCalls: 12, reason: '连续调用没有有效进展，断点已保存' })
-    expect((await f.reopen()).exportSnapshot().memoryTopicState?.dreaming).toMatchObject({ status: 'paused', idleCalls: 12 })
+    await readPage(1000)
+    expect(run).toMatchObject({ status: 'paused', idleCalls: 11, pauseReason: 'idle' })
+    expect((await f.reopen()).exportSnapshot().memoryTopicState?.dreaming).toMatchObject({ status: 'paused', idleCalls: 11 })
   })
 
   it('retains all relevant overview, earlier source pages and working conclusions in the native conversation', async () => {
     const f = await fixture(1, '早期来源标记。' + '原始来源正文。'.repeat(4000))
-    await seedOverview(f, 84, '这是已有事实的来源说明。'.repeat(12))
     const runtime = runtimeFor(f.database, async () => { throw new Error('legacy') })
+    const richDirectory = `# 项目\n\n## 开发\n` + Array.from({ length: 40 }, (_, i) => `- 有来源的总览 ${i}：这是已有事实的来源说明。 [${f.events[0]!.id}]`).join('\n') + '\n'
+    await runtime.topicDirectoryMd.write(f.namespace, { kind: 'write', content: richDirectory })
     let requests = 0
-    const conclusion = '已核对旧总览第83条，本批事实已有覆盖，无需重复追加。'
+    const conclusion = '已核对旧总览第39条，本批事实已有覆盖，无需重复追加。'
     const ctx = await nativeHost(runtime, f.directory, async function* (options) {
       requests++
       const task = directoryTask(options)
-      expect(task.currentTopic.existingOverview.items).toHaveLength(84)
-      expect(task.currentTopic.existingOverview.omittedOffsets).toEqual([])
-      expect(estimateTokens(JSON.stringify(task.currentTopic.existingOverview.items))).toBeGreaterThan(4000)
+      expect(task.directoryMd?.content).toContain('有来源的总览 39')
       if (requests === 1) {
         yield { type: 'text-delta', index: 0, text: conclusion }
         for (const chunk of nativeCall('dreaming_read', { kind: 'block', id: f.block.id, level: 5, offset: 0, limit: 12000 })) yield chunk.type === 'tool-call-delta' ? { ...chunk, index: 1 } : chunk
@@ -1464,15 +1080,16 @@ describe('directory Dreaming persistence and source-only tools', () => {
     const agent = ctx.agents.get(status.sessionId)!
     await agent.whenIdle()
     const events = agent.session.snapshotEvents()
-    expect(events.filter(e => e.type === 'user/message' && JSON.stringify(e.data).includes('currentDirectoryTask'))).toHaveLength(1)
+    expect(events.filter(e => e.type === 'user/message' && JSON.stringify(e.data).includes('currentMemoryTask'))).toHaveLength(1)
     expect(events.some(e => typeof e.surfaceOp === 'object' && e.surfaceOp.op === 'replace')).toBe(false)
-    expect((await f.reopen()).getMemoryTopic(f.topicId)?.overview).toHaveLength(84)
+    expect((await runtime.topicDirectoryMd.read(f.namespace)).content).toBe(richDirectory)
   })
 
   it.each(['pressure', 'overflow'] as const)('lets native Harness compaction preserve findings and resume after %s', async mode => {
     const f = await fixture(1, '供宿主压缩的来源正文。'.repeat(1800))
-    await seedOverview(f, 84, '已有来源与待核对内容。'.repeat(20))
     const runtime = runtimeFor(f.database, async () => { throw new Error('legacy') })
+    const largeDirectory = `# 项目\n\n## 开发\n` + Array.from({ length: 84 }, (_, i) => `- 有来源的总览 ${i}。${'已有来源与待核对内容。'.repeat(18)} [${f.events[0]!.id}]`).join('\n') + '\n'
+    await runtime.topicDirectoryMd.write(f.namespace, { kind: 'write', content: largeDirectory })
     let requests = 0, summaries = 0
     const errors: string[] = [], summaryObservations: unknown[] = []
     const checkpoint = '宿主摘要：目录开发小节已有84条总览，当前批待完成；核对结论沿用最近对话。'
@@ -1482,10 +1099,8 @@ describe('directory Dreaming persistence and source-only tools', () => {
         const before = (await runtime.adminDreamingStatus(f.namespace) as any).run
         summaryObservations.push({ calls: before.calls, hasConclusion: JSON.stringify(options.messages).includes('当前批次已核对，不应重复写入。') })
         expect(before.calls).toBe(mode === 'pressure' ? 1 : 2)
-        // The host summarizes the older task while retaining the recent
-        // assistant/tool pair verbatim. Its prefix need not contain that pair.
-        expect(JSON.stringify(options.messages)).toContain('currentDirectoryTask')
-        expect(JSON.stringify(options.messages)).toContain('有来源的总览 83')
+        expect(JSON.stringify(options.messages)).toContain('currentMemoryTask')
+        expect(JSON.stringify(options.messages)).toContain('有来源的总览')
         yield { type: 'text-delta', index: 0, text: checkpoint }
         yield { type: 'finish', reason: { kind: 'stop' } }
         expect((await runtime.adminDreamingStatus(f.namespace) as any).run.calls).toBe(before.calls)
@@ -1509,7 +1124,7 @@ describe('directory Dreaming persistence and source-only tools', () => {
     })
     ctx.on('agent/error', ({ error }) => { errors.push(String(error)) })
     await ctx.plugin(TokenMeter)
-    vi.spyOn(ctx.llm, 'resolveModelInfo').mockResolvedValue({ context: { contextWindow: mode === 'pressure' ? 30000 : 256000 }, defaultMaxTokens: 2048 } as any)
+    vi.spyOn(ctx.llm, 'resolveModelInfo').mockResolvedValue({ context: { contextWindow: mode === 'pressure' ? 22000 : 256000 }, defaultMaxTokens: 2048 } as any)
     await ctx.plugin(BasicCompaction, { thresholdRatio: .4, headroomTokens: 1024, maxTokens: 2048, retainTokens: 1024 })
     await runtime.adminDreamingControl(f.namespace, 'start')
     await vi.waitFor(async () => {
@@ -1524,62 +1139,7 @@ describe('directory Dreaming persistence and source-only tools', () => {
     expect(agent.session.snapshotEvents().filter(e => e.type === 'compaction/summary')).toHaveLength(1)
     expect(agent.session.snapshotEvents().filter(e => typeof e.surfaceOp === 'object' && e.surfaceOp.op === 'replace').every(e => e.type === 'user/message' && !JSON.stringify(e.data).includes('plugin:stratagate-memory'))).toBe(true)
     expect((await f.reopen()).exportSnapshot().memoryTopicState?.dreaming).toMatchObject({ status: 'completed', cursor: 1, changedBatches: 0 })
-  })
-
-  it('rejects forged directory progress and repeated or overlapping pages after a SQLite reopen', async () => {
-    const f = await fixture(1)
-    await seedOverview(f, 52)
-    let run = await f.memory.dreaming({ kind: 'start', owner: 'a' })
-    run = await f.memory.dreaming({ kind: 'prepare', ...claim(run) })
-    const action = { tool: 'memory_expand_topic', args: { id: f.topicId, offset: 0, limit: 20 } }
-    const read = await dreamingTool(f.memory, run, action)
-    run = await f.memory.dreaming({ kind: 'checkpoint', ...claim(run), trace: { ...action, result: read.result }, estimatedTokens: 0 })
-    expect(run.idleCalls).toBe(0)
-    const reopened = await f.reopen()
-    const overlap = { tool: action.tool, args: { id: f.topicId, offset: 10, limit: 20 } }
-    const overlapped = await dreamingTool(reopened, run, overlap)
-    run = await reopened.dreaming({ kind: 'checkpoint', ...claim(run), trace: { ...overlap, result: overlapped.result }, estimatedTokens: 0 })
-    expect(run.directoryReads?.[JSON.stringify([f.topicId, 'overview'])]?.indices).toHaveLength(30)
-    const forged = structuredClone(read.result) as any
-    forged.overview.items[0].text = '伪造的内容'
-    run = await reopened.dreaming({ kind: 'checkpoint', ...claim(run), trace: { ...action, result: forged }, estimatedTokens: 0 })
-    expect(run.idleCalls).toBe(1)
-    for (let i = 0; i < 11; i++) run = await reopened.dreaming({ kind: 'checkpoint', ...claim(run), trace: { ...action, result: read.result }, estimatedTokens: 0 })
-    expect(run).toMatchObject({ status: 'paused', idleCalls: 12 })
-  })
-
-  it('counts new topic-list pages as progress across reopen, but not changed queries that repeat known items', async () => {
-    const f = await fixture(1)
-    const { SqliteStorage } = await import('@diqier/stratagate/sqlite')
-    const snapshot = f.memory.exportSnapshot()
-    const base = snapshot.memoryTopicState!.topics[0]!
-    snapshot.memoryTopicState!.topics = Array.from({ length: 8 }, (_, i) => ({ ...structuredClone(base), id: `${base.id}-${i}`, title: `项目 ${i}` }))
-    const db = new SqliteStorage({ filename: f.database })
-    try { await db.save(f.namespace, snapshot, f.memory.storageRevision) } finally { db.close() }
-    await f.memory.reloadFromStorage()
-    let memory = f.memory
-    let run = await memory.dreaming({ kind: 'start', owner: 'a' })
-    run = await memory.dreaming({ kind: 'prepare', ...claim(run) })
-    for (let offset = 0; offset < 8; offset++) {
-      const action = { tool: 'memory_list_topics', args: { offset, limit: 1 } }
-      const read = await dreamingTool(memory, run, action)
-      run = await memory.dreaming({ kind: 'checkpoint', ...claim(run), trace: { ...action, result: read.result }, estimatedTokens: 0 })
-      expect(run).toMatchObject({ status: 'running', idleCalls: 0 })
-      memory = await f.reopen()
-    }
-    expect(Object.keys(run.directoryReads!)).toHaveLength(8)
-    const forged = { tool: 'memory_list_topics', args: { offset: 0 }, result: { offset: 0,
-      topics: [{ id: base.id + '-0', title: '伪造新标题', description: base.description, sourceEventCount: 1 }] } }
-    run = await memory.dreaming({ kind: 'checkpoint', ...claim(run), trace: forged, estimatedTokens: 0 })
-    expect(run.idleCalls).toBe(1)
-    for (let i = 0; i < 11; i++) {
-      const action = { tool: 'memory_list_topics', args: { query: `项目 ${i}`, offset: 0, limit: 20 } }
-      const read = await dreamingTool(memory, run, action)
-      run = await memory.dreaming({ kind: 'checkpoint', ...claim(run), trace: { ...action, result: read.result }, estimatedTokens: 0 })
-    }
-    expect(run).toMatchObject({ status: 'paused', idleCalls: 12 })
-    expect((await f.reopen()).exportSnapshot().memoryTopicState?.dreaming).toMatchObject({ status: 'paused', idleCalls: 12 })
-  })
+  }, 15_000)
 
   it('rejects the real malformed nested write through native schemas and lets the Agent correct it', async () => {
     const f = await fixture(1)
@@ -1588,16 +1148,15 @@ describe('directory Dreaming persistence and source-only tools', () => {
     const ctx = await nativeHost(runtime, f.directory, async function* (options) {
       requests++
       if (requests === 1) {
-        const schema = options.tools.find((t: any) => t.name === 'dreaming_directory').parameters.properties.operations.items
-        expect(schema.oneOf.every((branch: any) => branch.required.includes('kind'))).toBe(true)
-        yield* nativeCall('dreaming_directory', { operations: [{ operations: [{ title: '开发', entries: [] }] }] }, 'malformed')
+        const schema = options.tools.find((t: any) => t.name === 'dreaming_write').parameters.properties.target
+        expect(schema.enum).toContain('directory')
+        yield* nativeCall('dreaming_write', { target: 'unknown-target' }, 'malformed')
       } else if (requests === 2) {
-        expect(options.messages.some((m: any) => m.role === 'tool' && m.isError && JSON.stringify(m.content).match(/kind|operations/))).toBe(true)
-        yield* nativeCall('memory_expand_topic', { id: f.topicId })
+        expect(options.messages.some((m: any) => m.role === 'tool' && m.isError)).toBe(true)
+        yield* nativeCall('dreaming_read', { kind: 'directory' })
       } else if (requests === 3) {
         expect(options.messages.filter((m: any) => m.role === 'tool' && m.isError)).toHaveLength(1)
-        expect(JSON.stringify(options.messages)).not.toContain('validationErrors')
-        yield* nativeCall('dreaming_directory', { operations: [{ kind: 'append-overview', title: '开发', entries: [{ kind: 'experience', text: '保留明确来源。', sourceEventIds: [f.events[0]!.id] }] }] }, 'corrected')
+        yield* nativeCall('dreaming_write', { target: 'directory', kind: 'write', content: `# 项目\n\n## 开发\n- 保留明确来源。 [${f.events[0]!.id}]\n` }, 'corrected')
       } else if (requests === 4) yield* nativeCall('dreaming_finish', {})
       else { yield { type: 'text-delta', index: 0, text: '已补充一段有来源的经验。' }; yield { type: 'finish', reason: { kind: 'stop' } } }
     })
@@ -1605,23 +1164,22 @@ describe('directory Dreaming persistence and source-only tools', () => {
     await vi.waitFor(async () => expect(await runtime.adminDreamingStatus(f.namespace)).toMatchObject({ run: { status: 'completed', changedBatches: 1 } }))
     await ctx.agents.get((await runtime.adminDreamingStatus(f.namespace) as any).run.sessionId)!.whenIdle()
     expect(requests).toBe(5)
-    expect((await f.reopen()).getMemoryTopic(f.topicId)?.overview.some(entry => entry.kind === 'experience')).toBe(true)
+    expect((await runtime.topicDirectoryMd.read(f.namespace)).content).toContain('保留明确来源。')
   })
 
   it('preserves a failed write proposal beyond the recent tool window', async () => {
     const f = await fixture(1)
-    let run = await f.memory.dreaming({ kind: 'start', owner: 'fixture' })
-    const bad = { tool: 'dreaming_directory', args: { operations: [{ operations: [] }] } }
+    let run = (await f.memory.startMemoryDreaming('fixture', 'manual', {}))!
+    const bad = { tool: 'dreaming_write', args: { target: 'directory', kind: 'edit', old_text: 'missing' } }
     run = await f.memory.dreaming({ kind: 'prepare', ...claim(run) })
-    run = await f.memory.dreaming({ kind: 'checkpoint', ...claim(run), trace: { ...bad, result: { error: 'Each operations item must directly contain kind' } }, estimatedTokens: 0 })
+    run = await f.memory.dreaming({ kind: 'checkpoint', ...claim(run), trace: { ...bad, result: { error: 'old_text not found in directory.md' } }, estimatedTokens: 0 })
     for (let offset = 0; offset < 13; offset++) {
-      // Genuine new source pages keep the run live while older trace rows drop.
       const action = { tool: 'dreaming_read', args: { kind: 'block', id: f.block.id, offset, limit: 1 } }
       const read = await dreamingTool(f.memory, run, action)
       run = await f.memory.dreaming({ kind: 'checkpoint', ...claim(run), trace: { ...action, result: read.result }, estimatedTokens: 0 })
     }
-    expect(run.trace.every(t => t.tool !== 'dreaming_directory')).toBe(true)
-    expect((dreamingPayload(f.memory, run) as any).lastWriteFailure).toMatchObject({ args: bad.args, error: expect.stringContaining('kind') })
+    expect(run.trace.every(t => t.tool !== 'dreaming_write')).toBe(true)
+    expect((dreamingPayload(f.memory, run) as any).lastWriteFailure).toMatchObject({ error: expect.stringContaining('old_text not found') })
   })
 
   for (const mode of ['long-text', 'textual-tool'] as const) it(`allows ${mode} before a native tool call`, async () => {
@@ -1631,12 +1189,12 @@ describe('directory Dreaming persistence and source-only tools', () => {
     const ctx = await nativeHost(runtime, f.directory, async function* (options) {
       requests++
       if (requests === 1) {
-        const text = mode === 'long-text' ? '整理说明。'.repeat(700) : '\n<invoke name="dreaming_directory">' + '整理说明。'.repeat(700)
+        const text = mode === 'long-text' ? '整理说明。'.repeat(700) : '\n<invoke name="dreaming_write">' + '整理说明。'.repeat(700)
         expect(estimateTokens(text)).toBeGreaterThan(2048)
         yield { type: 'text-delta', index: 0, text }
         aborted = options.signal.aborted
         if (aborted) return
-        yield* nativeCall('dreaming_directory', { operations: [{ kind: 'append-overview', title: '开发', entries: [{ kind: 'experience', text: '保留有来源的经验。', sourceEventIds: [f.events[0]!.id] }] }] }, 'call', 1)
+        yield* nativeCall('dreaming_write', { target: 'directory', kind: 'write', content: `# 项目\n\n## 开发\n- 保留有来源的经验。 [${f.events[0]!.id}]\n` }, 'call', 1)
       } else if (requests === 2) yield* nativeCall('dreaming_finish', {})
       else { yield { type: 'text-delta', index: 0, text: '整理完成。' }; yield { type: 'finish', reason: { kind: 'stop' } } }
     })
@@ -1645,10 +1203,10 @@ describe('directory Dreaming persistence and source-only tools', () => {
     await ctx.agents.get((await runtime.adminDreamingStatus(f.namespace) as any).run.sessionId)!.whenIdle()
     expect(requests).toBe(3)
     expect(aborted).toBe(false)
-    expect((await f.reopen()).getMemoryTopic(f.topicId)?.overview.some(entry => entry.text === '保留有来源的经验。')).toBe(true)
+    expect((await runtime.topicDirectoryMd.read(f.namespace)).content).toContain('保留有来源的经验。')
   })
 
-  it('allows a bounded host retry and pauses after the host declines further recovery', async () => {
+  it('allows a bounded host retry and terminates cleanly after the host declines further recovery', async () => {
     const f = await fixture(1)
     const runtime = runtimeFor(f.database, async () => { throw new Error('legacy') })
     let requests = 0
@@ -1659,7 +1217,7 @@ describe('directory Dreaming persistence and source-only tools', () => {
     let recoveries = 0
     ctx.on('agent/request-error', async () => ++recoveries === 1 ? { kind: 'retry' } : undefined)
     await runtime.adminDreamingControl(f.namespace, 'start')
-    await vi.waitFor(async () => expect(await runtime.adminDreamingStatus(f.namespace)).toMatchObject({ run: { status: 'paused', reason: expect.stringContaining('宿主未能恢复') } }))
+    await vi.waitFor(async () => expect(await runtime.adminDreamingStatus(f.namespace)).toMatchObject({ run: { status: 'terminated', pauseReason: 'error', reason: expect.stringContaining('fixture error') } }))
     expect(requests).toBe(2)
     expect(recoveries).toBe(2)
   })
@@ -1690,7 +1248,7 @@ describe('directory Dreaming persistence and source-only tools', () => {
     expect(delegated).toBe(4)
   })
 
-  it.each(['error', 'aborted'])('pauses once after a final 0.4 %s finish', async kind => {
+  it.each(['error', 'aborted'])('terminates once after a final 0.4 %s finish', async kind => {
     const f = await fixture(1)
     const runtime = runtimeFor(f.database, async () => { throw new Error('legacy') })
     let ctx: Context, delegated = 0
@@ -1701,7 +1259,7 @@ describe('directory Dreaming persistence and source-only tools', () => {
       yield { type: 'finish', reason: { kind: 'stop' } }
     })
     await runtime.adminDreamingControl(f.namespace, 'start')
-    await vi.waitFor(async () => expect(await runtime.adminDreamingStatus(f.namespace)).toMatchObject({ run: { status: 'paused', reason: expect.stringContaining('fixture failure') } }))
+    await vi.waitFor(async () => expect(await runtime.adminDreamingStatus(f.namespace)).toMatchObject({ run: { status: 'terminated', pauseReason: 'error', reason: expect.stringContaining('fixture failure') } }))
     expect(delegated).toBe(2)
   })
 
@@ -1715,17 +1273,17 @@ describe('directory Dreaming persistence and source-only tools', () => {
         const reasoning = '内部模型数据。'.repeat(1600)
         expect(estimateTokens(reasoning)).toBeGreaterThan(8192)
         yield { type: 'reasoning-delta', index: 0, text: reasoning }
-        const entries = Array.from({ length: 4 }, (_, i) => ({ kind: 'experience', text: `经验 ${i}：` + '有来源的说明。'.repeat(100), sourceEventIds: [f.events[0]!.id] }))
-        const args = { operations: [{ kind: 'append-overview', title: '开发', entries }] }
+        const content = `# 项目\n\n## 开发\n` + Array.from({ length: 4 }, (_, i) => `- 经验 ${i}：${'有来源的说明。'.repeat(100)} [${f.events[0]!.id}]`).join('\n') + '\n'
+        const args = { target: 'directory', kind: 'write', content }
         expect(estimateTokens(JSON.stringify(args))).toBeGreaterThan(2048)
-        for (const chunk of nativeCall('dreaming_directory', args)) yield chunk.type === 'tool-call-delta' ? { ...chunk, index: 1 } : chunk
+        for (const chunk of nativeCall('dreaming_write', args)) yield chunk.type === 'tool-call-delta' ? { ...chunk, index: 1 } : chunk
       } else if (requests === 2) yield* nativeCall('dreaming_finish', {})
       else { yield { type: 'text-delta', index: 0, text: '已保存并完成。' }; yield { type: 'finish', reason: { kind: 'stop' } } }
     })
     await runtime.adminDreamingControl(f.namespace, 'start')
     await vi.waitFor(async () => expect(await runtime.adminDreamingStatus(f.namespace)).toMatchObject({ run: { status: 'completed', changedBatches: 1 } }))
     await ctx.agents.get((await runtime.adminDreamingStatus(f.namespace) as any).run.sessionId)!.whenIdle()
-    expect((await f.reopen()).getMemoryTopic(f.topicId)?.overview).toHaveLength(4)
+    expect((await runtime.topicDirectoryMd.read(f.namespace)).content).toContain('经验 3：')
     expect(requests).toBe(3)
   })
 
@@ -1756,19 +1314,19 @@ describe('directory Dreaming persistence and source-only tools', () => {
 
   it('dispatches a large injected batch and keeps usage accounting without a cumulative cap', async () => {
     const f = await fixture(1)
-    await seedQuotes(f, '证据'.repeat(4000))
     const runtime = runtimeFor(f.database, async () => { throw new Error('legacy') })
+    await runtime.topicDirectoryMd.write(f.namespace, { kind: 'write', content: `# 项目\n\n- ${'证据。'.repeat(2000)} [${f.events[0]!.id}]\n` })
     const stream = vi.fn(async function* () { yield { type: 'text-delta', index: 0, text: '继续思考。' }; yield { type: 'finish', reason: { kind: 'stop' } } })
     await nativeHost(runtime, f.directory, stream)
     await runtime.adminDreamingControl(f.namespace, 'start')
-    await vi.waitFor(async () => expect(await runtime.adminDreamingStatus(f.namespace)).toMatchObject({ run: { status: 'paused', completed: 0, calls: 3 } }))
+    await vi.waitFor(async () => expect(await runtime.adminDreamingStatus(f.namespace)).toMatchObject({ run: { status: 'terminated', completed: 0, calls: 3 } }))
     expect(stream).toHaveBeenCalledTimes(3)
     expect((await runtime.adminDreamingStatus(f.namespace) as any).run.estimatedTokens).toBeGreaterThan(5000)
   })
 
   it('allows long contiguous Block reads but does not count rereading a page as new progress', async () => {
     const f = await fixture(1, '原始来源'.repeat(4000))
-    let run = await f.memory.dreaming({ kind: 'start', owner: 'a' })
+    let run = (await f.memory.startMemoryDreaming('a', 'manual', {}))!
     run = await f.memory.dreaming({ kind: 'prepare', ...claim(run) })
     let offset = 0, pages = 0
     for (;;) {
@@ -1787,7 +1345,7 @@ describe('directory Dreaming persistence and source-only tools', () => {
       const read = await dreamingTool(f.memory, run, action)
       run = await f.memory.dreaming({ kind: 'checkpoint', ...claim(run), trace: { ...action, result: read.result }, estimatedTokens: 0 })
     }
-    expect(run).toMatchObject({ status: 'paused', idleCalls: 12 })
+    expect(run).toMatchObject({ status: 'paused', idleCalls: 11 })
   })
 
   it('reconstructs the same large Event across reordered fields and a SQLite restart', async () => {
@@ -1800,7 +1358,7 @@ describe('directory Dreaming persistence and source-only tools', () => {
     expect(dreamingEventContent(reordered)).toBe(dreamingEventContent(event))
     expect(dreamingEventContentVersion(reordered)).toBe(dreamingEventContentVersion(event))
     let memory = f.memory
-    let run = await memory.dreaming({ kind: 'start', owner: 'a' })
+    let run = (await memory.startMemoryDreaming('a', 'manual', {}))!
     run = await memory.dreaming({ kind: 'prepare', ...claim(run) })
     let offset = 0, stitched = ''
     for (;;) {
@@ -1819,55 +1377,10 @@ describe('directory Dreaming persistence and source-only tools', () => {
     expect((await memory.dreaming({ kind: 'finish-unit', ...claim(run) })).status).toBe('completed')
   })
 
-  it.each(['legacy-offset', 'content-changed'] as const)('restarts partial coverage when a %s checkpoint cannot identify the same content', async mode => {
-    const f = await fixture(1)
-    await seedQuotes(f, '来源'.repeat(10_000))
-    let run = await f.memory.dreaming({ kind: 'start', owner: 'a' })
-    run = await f.memory.dreaming({ kind: 'prepare', ...claim(run) })
-    const action = { tool: 'dreaming_read', args: { kind: 'event', id: f.events[0]!.id } }
-    const read = await dreamingTool(f.memory, run, action)
-    run = await f.memory.dreaming({ kind: 'checkpoint', ...claim(run), trace: { ...action, result: read.result }, estimatedTokens: 0 })
-    const snapshot = f.memory.exportSnapshot()
-    if (mode === 'legacy-offset') delete snapshot.memoryTopicState!.dreaming!.readContentVersions
-    else snapshot.events[0]!.updatedAt = '2026-10-14T12:00:00.000+08:00' // bookkeeping changes without changing semantic fingerprint
-    const { SqliteStorage } = await import('@diqier/stratagate/sqlite')
-    const db = new SqliteStorage({ filename: f.database })
-    try { await db.save(f.namespace, snapshot, f.memory.storageRevision) } finally { db.close() }
-    await f.memory.reloadFromStorage()
-    run = await f.memory.dreaming({ kind: 'prepare', ...claim(run) })
-    expect(run.readOffsets[f.events[0]!.id]).toBe(0)
-    expect(run.evidenceVersions).not.toHaveProperty(f.events[0]!.id)
-    const payload = dreamingPayload(f.memory, run) as any
-    expect(payload.events[0]).toMatchObject({ needsFullRead: true, nextReadOffset: 0, readComplete: false })
-    await expect(f.memory.dreaming({ kind: 'finish-unit', ...claim(run) })).rejects.toThrow('Read all')
-  })
-
-  it('rejects finishing unread or partially read large Events, including a forged last page', async () => {
-    const f = await fixture(1)
-    await seedQuotes(f, '证据'.repeat(15_000))
-    let run = await f.memory.dreaming({ kind: 'start', owner: 'a' })
-    run = await f.memory.dreaming({ kind: 'prepare', ...claim(run) })
-    await expect(f.memory.dreaming({ kind: 'finish-unit', ...claim(run) })).rejects.toThrow('Read all')
-    run = await f.memory.dreaming({ kind: 'checkpoint', ...claim(run), evidenceIds: [f.events[0]!.id], estimatedTokens: 0,
-      trace: { tool: 'dreaming_read', args: { kind: 'event', id: f.events[0]!.id }, result: { id: f.events[0]!.id, offset: 0, nextOffset: null } } })
-    expect(run.evidenceVersions).not.toHaveProperty(f.events[0]!.id)
-    let offset = 0
-    for (;;) {
-      const action = { tool: 'dreaming_read', args: { kind: 'event', id: f.events[0]!.id, offset } }
-      const read = await dreamingTool(f.memory, run, action)
-      const page = read.result as { nextOffset: number | null }
-      run = await f.memory.dreaming({ kind: 'checkpoint', ...claim(run), trace: { ...action, result: read.result }, estimatedTokens: 0 })
-      if (page.nextOffset === null) break
-      await expect(f.memory.dreaming({ kind: 'finish-unit', ...claim(run) })).rejects.toThrow('Read all')
-      offset = page.nextOffset
-    }
-    expect((await f.memory.dreaming({ kind: 'finish-unit', ...claim(run) })).status).toBe('completed')
-  })
-
-  it('pauses when an interrupted first startup left a bound but missing session', async () => {
+  it('terminates when an interrupted first startup left a bound but missing session', async () => {
     const f = await fixture()
     const runtime = runtimeFor(f.database, async () => { throw new Error('legacy') })
-    const run = await f.memory.dreaming({ kind: 'start', owner: 'old-host' })
+    const run = (await f.memory.startMemoryDreaming('old-host', 'manual', {}))!
     await f.memory.dreaming({ kind: 'bind-session', ...claim(run), sessionId: `stratagate-dreaming:${run.id}` })
     await f.memory.dreaming({ kind: 'suspend', ...claim(run), reason: 'interrupted before native create' })
     let calls = 0
@@ -1877,26 +1390,26 @@ describe('directory Dreaming persistence and source-only tools', () => {
     })
     const create = vi.spyOn(ctx.agents, 'create')
     await runtime.adminDreamingControl(f.namespace, 'resume', run.id)
-    await vi.waitFor(async () => expect(await runtime.adminDreamingStatus(f.namespace)).toMatchObject({ run: { status: 'paused', sessionId: `stratagate-dreaming:${run.id}`, reason: expect.stringContaining('终止本轮后重新开始') } }))
+    await vi.waitFor(async () => expect(await runtime.adminDreamingStatus(f.namespace)).toMatchObject({ run: { status: 'terminated', sessionId: `stratagate-dreaming:${run.id}`, reason: expect.stringContaining('终止本轮后重新开始') } }))
     expect(create).not.toHaveBeenCalled()
     expect(calls).toBe(0)
   })
 
-  it('reports missing host Agent capability as paused without falling back to an ordinary chat', async () => {
+  it('reports missing host Agent capability as terminated without falling back to an ordinary chat', async () => {
     const f = await fixture()
     const runtime = runtimeFor(f.database, async () => { throw new Error('legacy') })
     const ctx = new Context()
     cleanups.push(async () => { await ctx.fiber.dispose() })
-    runtime.setDreamingHost(new DshDreamingSessions(ctx, runtime, () => ({ provider: 'fixture', model: 'fixture', maxTokens: 32768 })), 'directory')
+    runtime.setDreamingHost(new DshDreamingSessions(ctx, runtime, () => ({ provider: 'fixture', model: 'fixture', maxTokens: 32768 })), 'memory')
     await runtime.adminDreamingControl(f.namespace, 'start')
-    await vi.waitFor(async () => expect(await runtime.adminDreamingStatus(f.namespace)).toMatchObject({ run: { status: 'paused', reason: expect.stringContaining('专属 Agent 会话接口') } }))
+    await vi.waitFor(async () => expect(await runtime.adminDreamingStatus(f.namespace)).toMatchObject({ run: { status: 'terminated', pauseReason: 'error', reason: expect.stringContaining('专属 Agent 会话接口') } }))
   })
   it('persists the real native conversation, preserves user directions, and resumes after host shutdown', async () => {
     const f = await fixture()
     const runtime = runtimeFor(f.database, async () => { throw new Error('legacy') })
     let calls = 0, entered = false
     const ctx = await nativeHost(runtime, f.directory, async function* (options) {
-      if (++calls === 1) { yield* nativeCall('dreaming_directory', { operations: [{ kind: 'rename-section', from: '开发', title: '协作' }] }); return }
+      if (++calls === 1) { yield* nativeCall('dreaming_write', { target: 'directory', kind: 'write', content: `# 项目\n\n## 协作\n- 协作目录 [${f.events[0]!.id}]\n` }); return }
       entered = true
       await new Promise<void>(resolve => options.signal.addEventListener('abort', () => resolve(), { once: true }))
       yield { type: 'finish', reason: { kind: 'aborted' } }
@@ -1908,7 +1421,7 @@ describe('directory Dreaming persistence and source-only tools', () => {
     agent.steer(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: '只整理协作相关内容。' }] }))
     await runtime.close(); await ctx.fiber.dispose()
     await f.memory.reloadFromStorage()
-    expect(f.memory.getMemoryTopic(f.topicId)?.sections?.[0]?.title).toBe('协作')
+    expect((await runtime.topicDirectoryMd.read(f.namespace)).content).toContain('## 协作')
     expect(f.memory.exportSnapshot().memoryTopicState?.dreaming?.status).toBe('paused')
     const next = runtimeFor(f.database, async () => { throw new Error('legacy') })
     const requests: any[] = []
@@ -1926,11 +1439,12 @@ describe('directory Dreaming persistence and source-only tools', () => {
   it('pauses a native step safely, resumes, then aborts an active native request on termination', async () => {
     const f = await fixture()
     const runtime = runtimeFor(f.database, async () => { throw new Error('legacy') })
+    await runtime.topicDirectoryMd.write(f.namespace, { kind: 'write', content: '# 项目\n' })
     let entered = false, release!: () => void, aborted = false
     await nativeHost(runtime, f.directory, async function* (options) {
       entered = true
       await new Promise<void>(resolve => { release = resolve; options.signal.addEventListener('abort', () => { aborted = true; resolve() }, { once: true }) })
-      if (!options.signal.aborted) yield* nativeCall('dreaming_directory', { operations: [{ kind: 'rename-chapter', title: '迟到改名' }] })
+      if (!options.signal.aborted) yield* nativeCall('dreaming_write', { target: 'directory', kind: 'write', content: '# 迟到改名\n' })
       else yield { type: 'finish', reason: { kind: 'aborted' } }
     })
     await runtime.adminDreamingControl(f.namespace, 'start')
@@ -1940,14 +1454,14 @@ describe('directory Dreaming persistence and source-only tools', () => {
     release()
     await vi.waitFor(async () => expect(await runtime.adminDreamingStatus(f.namespace)).toMatchObject({ run: { status: 'paused', completed: 0 } }))
     await f.memory.reloadFromStorage()
-    expect(f.memory.getMemoryTopic(f.topicId)?.title).toBe('项目')
+    expect((await runtime.topicDirectoryMd.read(f.namespace)).content).toBe('# 项目\n')
     entered = false
     await runtime.adminDreamingControl(f.namespace, 'resume', status.run.id)
     await vi.waitFor(() => expect(entered).toBe(true))
     await runtime.adminDreamingControl(f.namespace, 'terminate', status.run.id)
     await vi.waitFor(() => expect(aborted).toBe(true))
     await f.memory.reloadFromStorage()
-    expect(f.memory.getMemoryTopic(f.topicId)?.title).toBe('项目')
+    expect((await runtime.topicDirectoryMd.read(f.namespace)).content).toBe('# 项目\n')
     expect(f.memory.exportSnapshot().memoryTopicState?.dreaming?.status).toBe('terminated')
   })
   it('runs scoped native DSH tools in a real session, completes pages, and fences ordinary tools', async () => {
@@ -1977,7 +1491,7 @@ describe('directory Dreaming persistence and source-only tools', () => {
       if (call === 1) {
         selectedModel = 'fast-memory'
         yield* nativeCall('shell', {}, 'denied-call')
-      } else if (call <= 3) {
+      } else if (call === 2) {
         yield { type: 'tool-call-delta', index: 0, id: `call-${call}`, name: 'dreaming_finish', argumentsDelta: '{"summary":"本批无需修改"}' } as any
         yield { type: 'finish', reason: { kind: 'tool-calls' } } as any
       } else {
@@ -1986,12 +1500,12 @@ describe('directory Dreaming persistence and source-only tools', () => {
       }
     })
     const runtime = runtimeFor(f.database, async () => { throw new Error('legacy loop must not run') })
-    runtime.setDreamingHost(new DshDreamingSessions(ctx, runtime, () => ({ provider: 'fixture', model: selectedModel, maxTokens: 32768 })), 'directory')
+    runtime.setDreamingHost(new DshDreamingSessions(ctx, runtime, () => ({ provider: 'fixture', model: selectedModel, maxTokens: 32768 })), 'memory')
     cleanups.push(async () => { await runtime.close() })
     await runtime.adminDreamingControl(f.namespace, 'start')
-    await vi.waitFor(async () => expect(await runtime.adminDreamingStatus(f.namespace)).toMatchObject({ run: { status: 'completed', completed: 2 } }), { timeout: 4000 })
-    await vi.waitFor(() => expect(requests).toHaveLength(4))
-    expect(requests.map(request => request.model)).toEqual(['fixture', 'fast-memory', 'fast-memory', 'fast-memory'])
+    await vi.waitFor(async () => expect(await runtime.adminDreamingStatus(f.namespace)).toMatchObject({ run: { status: 'completed', completed: 1 } }), { timeout: 4000 })
+    await vi.waitFor(() => expect(requests).toHaveLength(3))
+    expect(requests.map(request => request.model)).toEqual(['fixture', 'fast-memory', 'fast-memory'])
     expect(dreamingSections.length).toBeGreaterThan(0)
     expect(dreamingSections.every(section => section.order === 0)).toBe(true)
     if (['0.3.0-rc.1', '0.3.0-rc.3'].includes(process.env.DSH_VERSION ?? '') && process.env.DSH_ROOT) {
@@ -2011,14 +1525,14 @@ describe('directory Dreaming persistence and source-only tools', () => {
     expect(await runtime.adminDreamingSession(f.namespace, status.run.id)).toEqual({ sessionId: status.run.sessionId })
     expect(requests.every(request => (request.tools ?? []).every((tool: any) => tool.name !== 'shell'))).toBe(true)
     expect(requests.at(-1)?.tools.some((tool: any) => tool.name === 'dreaming_finish')).toBe(true)
-    expect(events.filter(event => event.type === 'tool/result')).toHaveLength(3)
+    expect(events.filter(event => event.type === 'tool/result')).toHaveLength(2)
     expect(JSON.stringify(events.filter(event => event.type === 'tool/result')[0])).toMatch(/denied|授权|restricted|not available|not found|unknown|不存在/i)
     expect(ordinary).not.toHaveBeenCalled()
     expect(runtime.isDreamingSession(ctx.agents.get(status.run.sessionId)!.session)).toBe(true)
   })
   it('reuses search/read without changing retrieval weight or Block decay state', async () => {
     const f = await fixture()
-    const run = await f.memory.dreaming({ kind: 'start', owner: 'a' })
+    const run = (await f.memory.startMemoryDreaming('a', 'manual', {}))!
     const before = f.memory.exportSnapshot()
     const search = await dreamingTool(f.memory, run, { tool: 'dreaming_search', args: { kind: 'events', query: '目录' } })
     expect(search.result).not.toHaveProperty('batchId')
@@ -2029,116 +1543,23 @@ describe('directory Dreaming persistence and source-only tools', () => {
 
   it('commits a sourced experience and keeps all original Events unchanged after reopen', async () => {
     const f = await fixture()
-    let run = await f.memory.dreaming({ kind: 'start', owner: 'a' })
+    let run = (await f.memory.startMemoryDreaming('a', 'manual', {}))!
     run = await f.memory.dreaming({ kind: 'prepare', ...claim(run) })
     const before = structuredClone(f.memory.listAllEvents())
-    const oldKey = memoryTopicSectionNavigation(f.memory.getMemoryTopic(f.topicId)!)[0]!.key
-    await f.memory.dreaming({ kind: 'apply', ...claim(run), operations: [
-      { kind: 'rename-section', from: '开发', title: '协作方式' },
-      { kind: 'set-overview', title: '协作方式', entries: [{ kind: 'experience', text: '整理目录时保留可追溯来源。', sourceEventIds: f.events.map(event => event.id) }] },
-    ] })
+    run = await f.memory.dreaming({ kind: 'checkpoint', ...claim(run), estimatedTokens: 0,
+      trace: { tool: 'dreaming_search', args: { kind: 'experiences', query: '协作方式' }, result: { items: [] } } })
+    const readAction = { tool: 'dreaming_read', args: { kind: 'event', id: f.events[0]!.id } }
+    const read = await dreamingTool(f.memory, run, readAction)
+    run = await f.memory.dreaming({ kind: 'checkpoint', ...claim(run), trace: { ...readAction, result: read.result }, evidenceIds: read.evidenceIds, estimatedTokens: 0 })
+    await f.memory.editDreamingExperience(claim(run), { kind: 'create', title: '协作方式', content: '整理目录时保留可追溯来源。', scope: 'project', sourceEventIds: [f.events[0]!.id] })
     const reopened = await f.reopen()
-    expect(reopened.getMemoryTopic(f.topicId)?.overview[0]).toMatchObject({ kind: 'experience', title: '协作方式' })
+    expect(reopened.listExperiences()[0]).toMatchObject({ title: '协作方式', content: '整理目录时保留可追溯来源。' })
     expect(reopened.listAllEvents()).toEqual(before)
-    expect(reopened.exportSnapshot().memoryTopicState?.dreaming?.changedBatches).toBe(1)
-    expect(memoryTopicSectionNavigation(reopened.getMemoryTopic(f.topicId)!)[0]!.key).toBe(oldKey)
-  })
-
-  it('rejects a whole batch atomically when one operation uses unknown sources', async () => {
-    const f = await fixture()
-    let run = await f.memory.dreaming({ kind: 'start', owner: 'a' })
-    run = await f.memory.dreaming({ kind: 'prepare', ...claim(run) })
-    const before = f.memory.getMemoryTopic(f.topicId)
-    await expect(f.memory.dreaming({ kind: 'apply', ...claim(run), operations: [
-      { kind: 'rename-chapter', title: '不应保存' },
-      { kind: 'move-events', eventIds: ['fabricated'], title: '新小节' },
-    ] })).rejects.toThrow('current batch')
-    expect(f.memory.getMemoryTopic(f.topicId)).toEqual(before)
-  })
-
-  it('rejects no-op edits and title cycles instead of counting them as progress', async () => {
-    const f = await fixture()
-    let run = await f.memory.dreaming({ kind: 'start', owner: 'a' })
-    run = await f.memory.dreaming({ kind: 'prepare', ...claim(run) })
-    await expect(f.memory.dreaming({ kind: 'apply', ...claim(run), operations: [{ kind: 'rename-chapter', title: '项目' }] })).rejects.toThrow('previous state')
-    await f.memory.dreaming({ kind: 'apply', ...claim(run), operations: [{ kind: 'rename-chapter', title: '项目开发' }] })
-    await expect(f.memory.dreaming({ kind: 'apply', ...claim(run), operations: [{ kind: 'rename-chapter', title: '项目' }] })).rejects.toThrow('previous state')
-    expect(f.memory.getMemoryTopic(f.topicId)?.title).toBe('项目开发')
-  })
-
-  it('pauses a persisted batch after 64 successful writes and resets its window on resume and next batch', async () => {
-    const f = await fixture(25)
-    let memory = f.memory
-    let run = await memory.dreaming({ kind: 'start', owner: 'a' })
-    run = await memory.dreaming({ kind: 'prepare', ...claim(run) })
-    for (let i = 1; i <= DREAMING_BATCH_WRITE_LIMIT; i++) {
-      run = await memory.dreaming({ kind: 'apply', ...claim(run), operations: [{ kind: 'rename-chapter', title: `成功改名 ${i}` }] })
-      expect(run.status).toBe(i === DREAMING_BATCH_WRITE_LIMIT ? 'pausing' : 'running')
-      run = await memory.dreaming({ kind: 'checkpoint', ...claim(run), trace: { tool: 'dreaming_directory', args: {}, result: { saved: true } }, estimatedTokens: 0 })
-    }
-    expect(run).toMatchObject({ status: 'paused', cursor: 0, changedBatches: 64 })
-    expect(run.reason).toContain('64')
-    await expect(memory.dreaming({ kind: 'apply', ...claim(run), operations: [{ kind: 'rename-chapter', title: '越过边界' }] })).rejects.toThrow('claim changed')
-    await memory.close(); memory = await f.reopen()
-    expect(memory.getMemoryTopic(f.topicId)?.title).toBe('成功改名 64')
-    expect(memory.exportSnapshot().memoryTopicState?.dreaming?.status).toBe('paused')
-    run = await memory.dreaming({ kind: 'resume', id: run.id, owner: 'b' })
-    expect(run.batchWriteStart).toBe(64)
-    run = await memory.dreaming({ kind: 'apply', ...claim(run), operations: [{ kind: 'rename-chapter', title: '用户继续后的改名' }] })
-    expect(run).toMatchObject({ status: 'running', changedBatches: 65 })
-    run = await memory.dreaming({ kind: 'finish-unit', ...claim(run) })
-    run = await memory.dreaming({ kind: 'prepare', ...claim(run) })
-    expect(run).toMatchObject({ status: 'running', cursor: 1, batchWriteStart: 65 })
-    run = await memory.dreaming({ kind: 'apply', ...claim(run), operations: [{ kind: 'rename-chapter', title: '下一批改名' }] })
-    expect(run).toMatchObject({ status: 'running', changedBatches: 66 })
-    expect((await memory.dreaming({ kind: 'finish-unit', ...claim(run) })).status).toBe('completed')
-  })
-
-  it('reports the boundary write as saved and stops native model calls until explicit resume', async () => {
-    const f = await fixture(1)
-    const runtime = runtimeFor(f.database, async () => { throw new Error('legacy') })
-    let dispatched = 0
-    const ctx = await nativeHost(runtime, f.directory, async function* () {
-      yield* nativeCall('dreaming_directory', { operations: [{ kind: 'rename-chapter', title: `目录版本 ${++dispatched}` }] }, `write-${dispatched}`)
-    })
-    const results: any[] = []
-    ctx.on('session/event', (_session, event) => { if (event.type === 'tool/result') results.push(event.data) })
-    await runtime.adminDreamingControl(f.namespace, 'start')
-    await vi.waitFor(async () => expect(await runtime.adminDreamingStatus(f.namespace)).toMatchObject({ run: { status: 'paused', changedBatches: 64, calls: 64 } }), { timeout: 15000 })
-    await ctx.agents.get((await runtime.adminDreamingStatus(f.namespace) as any).run.sessionId)!.whenIdle()
-    expect(dispatched).toBe(DREAMING_BATCH_WRITE_LIMIT)
-    const last = results.at(-1).message
-    expect(last.isError).not.toBe(true)
-    expect(JSON.parse(last.content.find((block: any) => block.type === 'text').text)).toEqual({ saved: true, changedBatches: 64 })
-    expect((await f.reopen()).getMemoryTopic(f.topicId)?.title).toBe('目录版本 64')
-  }, 20_000)
-
-  it('preserves merged section aliases and sourced experience through subsequent ordinary projection', async () => {
-    const f = await fixture()
-    let run = await f.memory.dreaming({ kind: 'start', owner: 'a' })
-    run = await f.memory.dreaming({ kind: 'prepare', ...claim(run) })
-    const oldKey = memoryTopicSectionNavigation(f.memory.getMemoryTopic(f.topicId)!)[0]!.key
-    await f.memory.dreaming({ kind: 'apply', ...claim(run), operations: [{ kind: 'move-events', eventIds: [f.events[1]!.id], title: '约定' }] })
-    const secondKey = memoryTopicSectionNavigation(f.memory.getMemoryTopic(f.topicId)!).find(section => section.title === '约定')!.key
-    await f.memory.dreaming({ kind: 'apply', ...claim(run), operations: [
-      { kind: 'merge-sections', from: ['开发', '约定'], title: '协作' },
-      { kind: 'set-overview', title: '协作', entries: [{ kind: 'experience', text: '目录整理保留来源。', sourceEventIds: f.events.map(event => event.id) }] },
-    ] })
-    const merged = f.memory.getMemoryTopic(f.topicId)!
-    expect(merged.sectionAliases?.[secondKey]).toBe(oldKey)
-    await f.memory.dreaming({ kind: 'finish-unit', ...claim(run) })
-    const extra = await f.memory.addEvent({ title: '新增协作', summary: '用户确认继续保留来源。', sourceBlockId: f.block.id, sourceMessageIds: [f.block.l5Raw[0]!.id] })
-    const job = (await f.memory.claimNextTopicProjection())!
-    await f.memory.completeTopicProjection(job.jobId, { topics: [{ topicId: f.topicId, title: '项目', description: '项目资料', sourceEventIds: [extra.id], sections: [{ title: '协作', sourceEventIds: [extra.id] }], overview: [] }] })
-    const after = f.memory.getMemoryTopic(f.topicId)!
-    expect(after.overview[0]).toMatchObject({ kind: 'experience', text: '目录整理保留来源。' })
-    expect(after.sectionAliases).toEqual(merged.sectionAliases)
-    expect(memoryTopicSectionNavigation(after)[0]!.key).toBe(oldKey)
   })
 
   it('pauses at a checkpoint, resumes with a new epoch and rejects stale writes', async () => {
     const f = await fixture()
-    let run = await f.memory.dreaming({ kind: 'start', owner: 'a' })
+    let run = (await f.memory.startMemoryDreaming('a', 'manual', {}))!
     run = await f.memory.dreaming({ kind: 'prepare', ...claim(run) })
     await f.memory.dreaming({ kind: 'pause', id: run.id })
     const paused = await f.memory.dreaming({ kind: 'checkpoint', ...claim(run), trace: { tool: 'dreaming_read', args: {}, result: {} }, estimatedTokens: 10 })
@@ -2151,81 +1572,25 @@ describe('directory Dreaming persistence and source-only tools', () => {
 
   it('termination fences another SQLite connection and preserves completed changes', async () => {
     const f = await fixture()
-    let run = await f.memory.dreaming({ kind: 'start', owner: 'a' })
+    let run = (await f.memory.startMemoryDreaming('a', 'manual', {}))!
     run = await f.memory.dreaming({ kind: 'prepare', ...claim(run) })
-    await f.memory.dreaming({ kind: 'apply', ...claim(run), operations: [{ kind: 'rename-chapter', title: '已完成修改' }] })
+    await f.memory.editDreamingEvent(claim(run), { kind: 'update', id: f.events[0]!.id, title: '已完成修改' })
     const other = await f.reopen()
     await other.dreaming({ kind: 'terminate', id: run.id })
     await f.memory.reloadFromStorage()
-    await expect(f.memory.dreaming({ kind: 'apply', ...claim(run), operations: [{ kind: 'rename-chapter', title: '迟到结果' }] })).rejects.toThrow('claim changed')
-    expect(f.memory.getMemoryTopic(f.topicId)?.title).toBe('已完成修改')
+    await expect(f.memory.editDreamingEvent(claim(run), { kind: 'update', id: f.events[0]!.id, title: '迟到结果' })).rejects.toThrow('claim changed')
+    expect(f.memory.listEvents().find(e => e.id === f.events[0]!.id)?.title).toBe('已完成修改')
   })
 
   it('detects a concurrent directory edit and does not overwrite it', async () => {
     const f = await fixture()
-    let run = await f.memory.dreaming({ kind: 'start', owner: 'a' })
-    run = await f.memory.dreaming({ kind: 'prepare', ...claim(run) })
-    const other = await f.reopen()
-    // A native projection modifies the same chapter while Dreaming is outside a transaction.
-    const storage = other.exportSnapshot()
-    storage.memoryTopicState!.topics[0]!.title = '并发改名'
-    const { SqliteStorage } = await import('@diqier/stratagate/sqlite')
-    const db = new SqliteStorage({ filename: f.database })
-    try { await db.save(f.namespace, storage, other.storageRevision) } finally { db.close() }
-    await f.memory.reloadFromStorage()
-    await expect(f.memory.dreaming({ kind: 'apply', ...claim(run), operations: [{ kind: 'rename-chapter', title: '覆盖' }] })).rejects.toThrow('Directory changed')
-    expect(f.memory.getMemoryTopic(f.topicId)?.title).toBe('并发改名')
-  })
-
-  it('splits growing history into context pages without a total model-call allowance', async () => {
-    const f = await fixture(55)
-    const run = await f.memory.dreaming({ kind: 'start', owner: 'a' })
-    expect(run.units.length).toBeGreaterThan(2)
-    expect(run.units.flatMap(unit => unit.eventIds)).toHaveLength(55)
-    expect(run.tokenLimit).toBeNull()
-    expect(dreamingPayload(f.memory, run)).toHaveProperty('totalBatches', run.units.length)
-  })
-
-  it('protects existing overview evidence from an empty or incomplete replacement', async () => {
-    const f = await fixture()
-    let run = await f.memory.dreaming({ kind: 'start', owner: 'a' })
-    run = await f.memory.dreaming({ kind: 'prepare', ...claim(run) })
-    await f.memory.dreaming({ kind: 'apply', ...claim(run), operations: [{ kind: 'set-overview', title: '开发', entries: [{ kind: 'history', text: '目录保留来源。', sourceEventIds: f.events.map(event => event.id) }] }] })
-    await expect(f.memory.dreaming({ kind: 'apply', ...claim(run), operations: [{ kind: 'set-overview', title: '开发', entries: [] }] })).rejects.toThrow('preserve existing overview evidence')
-    expect(f.memory.getMemoryTopic(f.topicId)?.overview).toHaveLength(1)
-    await f.memory.dreaming({ kind: 'apply', ...claim(run), operations: [{ kind: 'append-overview', title: '开发', entries: [{ kind: 'experience', text: '可以分批补充有来源的新经验。', sourceEventIds: [f.events[0]!.id] }] }] })
-    expect(f.memory.getMemoryTopic(f.topicId)?.overview).toHaveLength(2)
-    expect(f.memory.getMemoryTopic(f.topicId)?.overview[0]?.kind).toBe('history')
-  })
-
-  it('accepts a large source only after contiguous read pages and persists that checkpoint', async () => {
-    const f = await fixture(1)
-    const { SqliteStorage } = await import('@diqier/stratagate/sqlite')
-    const db = new SqliteStorage({ filename: f.database })
-    const snapshot = f.memory.exportSnapshot()
-    snapshot.events[0]!.quotes = ['证据'.repeat(15_000)]
-    // Changing the source invalidates derived language; seed a current valid directory for the page test.
-    const { memoryTopicEventFingerprint } = await import('@diqier/stratagate')
-    const fingerprint = memoryTopicEventFingerprint(snapshot.events[0]!)
-    snapshot.memoryTopicState!.topics[0]!.sourceVersions[snapshot.events[0]!.id] = fingerprint
-    snapshot.memoryTopicState!.topics[0]!.dependencyVersions![snapshot.events[0]!.id] = fingerprint
-    snapshot.memoryTopicState!.projectedVersions[snapshot.events[0]!.id] = fingerprint
-    try { await db.save(f.namespace, snapshot, f.memory.storageRevision) } finally { db.close() }
-    await f.memory.reloadFromStorage()
-    let run = await f.memory.dreaming({ kind: 'start', owner: 'a' })
-    run = await f.memory.dreaming({ kind: 'prepare', ...claim(run) })
-    expect(run.evidenceVersions).not.toHaveProperty(f.events[0]!.id)
-    let offset = 0
-    for (;;) {
-      const action = { tool: 'dreaming_read', args: { kind: 'event', id: f.events[0]!.id, offset } }
-      const read = await dreamingTool(f.memory, run, action)
-      const result = read.result as { nextOffset: number | null }
-      run = await f.memory.dreaming({ kind: 'checkpoint', ...claim(run), trace: { ...action, result: read.result }, estimatedTokens: 100 })
-      if (result.nextOffset === null) break
-      offset = result.nextOffset
-    }
-    expect(run.evidenceVersions[f.events[0]!.id]).toBe(fingerprint)
-    expect((await f.reopen()).exportSnapshot().memoryTopicState?.dreaming?.readOffsets[f.events[0]!.id]).toBe(-1)
+    const runtime = runtimeFor(f.database, async () => { throw new Error('legacy') })
+    const initial = await runtime.topicDirectoryMd.write(f.namespace, { kind: 'write', content: '# 项目\n\n- 初始版本\n' })
+    await runtime.topicDirectoryMd.write(f.namespace, { kind: 'write', content: '# 并发改名\n\n- 外部写入\n' })
+    await expect(runtime.topicDirectoryMd.write(f.namespace, {
+      kind: 'write', content: '# 覆盖\n', expectedVersion: initial.version,
+    })).rejects.toThrow()
+    expect((await runtime.topicDirectoryMd.read(f.namespace)).content).toContain('# 并发改名')
   })
 })
 
@@ -2413,7 +1778,7 @@ describe('Dreaming Agent orchestration and admin API', () => {
     const ctx = await nativeHost(runtime, f.directory, async function* () {}, false)
     const cwd = join(f.directory, 'removed-workspace')
     await mkdir(cwd)
-    let run = await f.memory.dreaming({ kind: 'start', owner: 'old' })
+    let run = (await f.memory.startMemoryDreaming('old', 'manual', {}))!
     const sessionId = `stratagate-dreaming:${run.id}`
     run = await f.memory.dreaming({ kind: 'bind-session', ...claim(run), sessionId })
     const handle = await ctx.agents.create({ sessionId: sessionId as any, meta: { cwd } })
@@ -2428,7 +1793,7 @@ describe('Dreaming Agent orchestration and admin API', () => {
 
   it('gracefully handles termination with no workspace registry', async () => {
     const f = await fixture(1)
-    let run = await f.memory.dreaming({ kind: 'start', owner: 'old' })
+    let run = (await f.memory.startMemoryDreaming('old', 'manual', {}))!
     run = await f.memory.dreaming({ kind: 'bind-session', ...claim(run), sessionId: 'legacy-session' })
     run = await f.memory.dreaming({ kind: 'suspend', ...claim(run), reason: '暂停' })
     const runtime = runtimeFor(f.database, async () => ({}))
@@ -2510,194 +1875,44 @@ describe('Dreaming Agent orchestration and admin API', () => {
     expect((await runtime.adminDreamingStatus(f.namespace) as any).run).toBeNull()
     expect(run).not.toHaveBeenCalled()
   })
-  it.each(['native', 'detached'] as const)('starts the %s runner while the first chapter is still being projected', async mode => {
-    const f = await fixture(0)
-    const { job, event } = await pendingProjection(f)
-    const step = vi.fn(async () => ({ tool: 'finish', args: {} }))
-    const hostCalls = vi.fn()
-    const runtime = runtimeFor(f.database, step)
-    if (mode === 'native') await nativeHost(runtime, f.directory, async function* () {
-      hostCalls()
-      if (hostCalls.mock.calls.length === 1) yield* nativeCall('dreaming_finish', {})
-      else { yield { type: 'text-delta', index: 0, text: '完成。' }; yield { type: 'finish', reason: { kind: 'stop' } } }
-    })
-    expect(await runtime.adminDreamingControl(f.namespace, 'start')).toMatchObject({ run: {
-      status: 'running', waitingForProjection: true, total: 0, calls: 0 } })
-    expect(step).not.toHaveBeenCalled(); expect(hostCalls).not.toHaveBeenCalled()
-    const other = await f.reopen()
-    await other.completeTopicProjection(job.jobId, { topics: [{ title: '首次章节', description: '等待后生成', sourceEventIds: [event.id], overview: [] }] })
-    await vi.waitFor(async () => expect(await runtime.adminDreamingStatus(f.namespace)).toMatchObject({ run: {
-      status: 'completed', total: 1, completed: 1, waitingForProjection: false } }), { timeout: 4000 })
-    expect(mode === 'native' ? hostCalls : step).toHaveBeenCalled()
-  })
-  it.each(['native', 'detached'] as const)('drains a preclaimed projection before the %s runner spends a model call and plans the resulting chapters', async mode => {
-    const f = await fixture(1)
-    const { job, event } = await pendingProjection(f)
-    const step = vi.fn(async () => ({ tool: 'finish', args: {} }))
-    const runtime = runtimeFor(f.database, step)
-    const hostCalls = vi.fn()
-    if (mode === 'native') await nativeHost(runtime, f.directory, async function* (options) {
-      hostCalls()
-      if (hostCalls.mock.calls.length <= 2) {
-        const task = directoryTask(options)
-        expect(task.totalBatches).toBe(2)
-        yield* nativeCall('dreaming_finish', {})
-      } else { yield { type: 'text-delta', index: 0, text: '完成。' }; yield { type: 'finish', reason: { kind: 'stop' } } }
-    })
-    await runtime.adminDreamingControl(f.namespace, 'start')
-    await vi.waitFor(async () => expect(await runtime.adminDreamingStatus(f.namespace)).toMatchObject({ run: {
-      status: 'running', waitingForProjection: true, calls: 0, activity: expect.stringContaining('等待当前后台目录整理') } }))
-    expect(step).not.toHaveBeenCalled()
-    expect(hostCalls).not.toHaveBeenCalled()
-    const other = await f.reopen()
-    expect(other.hasPendingTopicWork()).toBe(false)
-    expect(await other.claimNextTopicProjection()).toBeNull()
-    await (runtime as any).retryTopicWrite(f.namespace, other, () => other.completeTopicProjection(job.jobId, { topics: [{ title: '投影新增章节', description: '等待期间由既有投影生成',
-      sourceEventIds: [event.id], sections: [{ title: '新小节', sourceEventIds: [event.id] }], overview: [] }] }))
-    await vi.waitFor(async () => expect(await runtime.adminDreamingStatus(f.namespace)).toMatchObject({ run: {
-      status: 'completed', waitingForProjection: false, completed: 2, total: 2 } }), { timeout: 4000 })
-    const saved = (await f.reopen()).exportSnapshot().memoryTopicState!.dreaming!
-    expect(saved.units.flatMap(unit => unit.eventIds)).toContain(event.id)
-    expect(mode === 'native' ? hostCalls : step).toHaveBeenCalled()
-  })
-
-  it('lets a user pause and terminate while waiting without issuing a model request', async () => {
-    const f = await fixture(1)
-    const { job, event } = await pendingProjection(f)
-    const step = vi.fn(async () => ({ tool: 'finish', args: {} }))
-    const runtime = runtimeFor(f.database, step)
-    const started = await runtime.adminDreamingControl(f.namespace, 'start') as any
-    await runtime.adminDreamingControl(f.namespace, 'pause', started.run.id)
-    await vi.waitFor(async () => expect(await runtime.adminDreamingStatus(f.namespace)).toMatchObject({ run: { status: 'paused', calls: 0 } }))
-    const other = await f.reopen()
-    await other.completeTopicProjection(job.jobId, { topics: [{ title: '收尾章节', description: '暂停仍允许既有投影收尾',
-      sourceEventIds: [event.id], sections: [{ title: '新小节', sourceEventIds: [event.id] }], overview: [] }] })
-    expect(await other.claimNextTopicProjection()).toBeNull()
-    await runtime.adminDreamingControl(f.namespace, 'terminate', started.run.id)
-    expect(step).not.toHaveBeenCalled()
-    expect(await runtime.adminDreamingStatus(f.namespace)).toMatchObject({ run: { status: 'terminated' } })
-  })
-
-  it.each(['finish', 'terminate'] as const)('reserves only the selected namespace across connections and pause, and releases it on %s', async end => {
-    const f = await fixture(1)
-    let run = await f.memory.dreaming({ kind: 'start', owner: 'a' })
-    run = await f.memory.dreaming({ kind: 'prepare', ...claim(run) })
-    const other = await f.reopen()
-    await other.addEvent({ title: '之后的投影待办', summary: '不能抢占 Dreaming 的目录', sourceBlockId: f.block.id, sourceMessageIds: [f.block.l5Raw[0]!.id] })
-    expect(other.hasPendingTopicWork()).toBe(false)
-    expect(await other.claimNextTopicProjection()).toBeNull()
-    await f.memory.reloadFromStorage()
-    await f.memory.dreaming({ kind: 'suspend', ...claim(run), reason: '用户暂停' })
-    const cold = await f.reopen()
-    expect(cold.hasPendingTopicWork()).toBe(false)
-    expect(await cold.claimNextTopicProjection()).toBeNull()
-    const different = await StrataGate.open({ database: f.database, namespace: 'independent-namespace', blockTurnSize: 1, disableElementProjection: true,
-      summarizer: async () => ({ l0Title: '独立空间', l0Tags: [], l1Summary: '独立空间', l2Keypoints: [], shouldExtract: false }) })
-    try {
-      await different.appendTurn({ user: '另一个空间', assistant: '记录' })
-      const block = different.listBlocks()[0]!
-      await different.addEvent({ title: '其他空间待办', summary: '不被这个 Dreaming 阻挡', sourceBlockId: block.id, sourceMessageIds: [block.l5Raw[0]!.id] })
-      expect(await different.claimNextTopicProjection()).not.toBeNull()
-    } finally { await different.close() }
-    await f.memory.reloadFromStorage()
-    if (end === 'finish') {
-      run = await f.memory.dreaming({ kind: 'resume', id: run.id, owner: 'a' })
-      await f.memory.dreaming({ kind: 'finish-unit', ...claim(run) })
-    } else await f.memory.dreaming({ kind: 'terminate', id: run.id })
-    await cold.reloadFromStorage()
-    expect(cold.hasPendingTopicWork()).toBe(true)
-    expect(await cold.claimNextTopicProjection()).not.toBeNull()
-  })
-
-  it('finishes waiting after a projection lease expires and rejects its late result without overwriting Dreaming', async () => {
-    let now = Date.now()
-    const f = await fixture(1, undefined, undefined, () => new Date(now))
-    const { job, event } = await pendingProjection(f)
-    let run = await f.memory.dreaming({ kind: 'start', owner: 'a' })
-    expect(run.waitingForProjection).toBe(true)
-    // Advance the fixture clock while renewing only Dreaming, as if the
-    // projection's owning process crashed and stopped renewing its own lease.
-    for (let minute = 0; minute < 6; minute++) {
-      now += 60_000
-      await f.memory.dreaming({ kind: 'heartbeat', ...claim(run) })
-    }
-    run = await f.memory.dreaming({ kind: 'prepare', ...claim(run) })
-    expect(run.waitingForProjection).not.toBe(true)
-    await f.memory.dreaming({ kind: 'apply', ...claim(run), operations: [{ kind: 'rename-chapter', title: 'Dreaming 已整理' }] })
-    await expect(f.memory.completeTopicProjection(job.jobId, { topics: [{ title: '过期投影', description: '迟到结果',
-      sourceEventIds: [event.id], overview: [] }] })).rejects.toThrow('source-changed')
-    expect(f.memory.getMemoryTopic(f.topicId)?.title).toBe('Dreaming 已整理')
-    await f.memory.dreaming({ kind: 'finish-unit', ...claim(run) })
-    expect(await f.memory.claimNextTopicProjection()).not.toBeNull()
-  })
-
-  it('resumes waiting after a host restart and handles a failed draining projection without spending Dreaming calls early', async () => {
-    const f = await fixture(1)
-    const { job } = await pendingProjection(f)
-    const step = vi.fn(async () => ({ tool: 'finish', args: {} }))
-    const first = runtimeFor(f.database, step)
-    const status = await first.adminDreamingControl(f.namespace, 'start') as any
-    await first.close()
-    expect(step).not.toHaveBeenCalled()
-    const next = runtimeFor(f.database, step)
-    await next.adminDreamingControl(f.namespace, 'resume', status.run.id)
-    expect(step).not.toHaveBeenCalled()
-    const other = await f.reopen()
-    await (next as any).retryTopicWrite(f.namespace, other, () => other.failTopicProjection(job.jobId, new Error('test provider failure')))
-    await vi.waitFor(async () => expect(await next.adminDreamingStatus(f.namespace)).toMatchObject({ run: { status: 'completed', completed: 1 } }))
-    expect(step).toHaveBeenCalledTimes(1)
-  })
-
-  it('stops a changed-directory proposal immediately in the native runner without another model request', async () => {
+  it('returns conflict metadata on a concurrent directory.md edit without overwriting external changes', async () => {
     const f = await fixture(1)
     const runtime = runtimeFor(f.database, async () => { throw new Error('legacy must not run') })
-    const requests = vi.fn()
-    const ctx = await nativeHost(runtime, f.directory, async function* () {
-      requests()
-      await editTopicOutsideDreaming(f)
-      yield* nativeCall('dreaming_directory', { operations: [{ kind: 'rename-chapter', title: '过期提案' }] })
+    const initial = await runtime.topicDirectoryMd.write(f.namespace, { kind: 'write', content: '# 项目\n\n- 初始版本\n' })
+    let requests = 0
+    const ctx = await nativeHost(runtime, f.directory, async function* (options) {
+      requests++
+      if (requests === 1) {
+        await runtime.topicDirectoryMd.write(f.namespace, { kind: 'write', content: '# 并发改名\n\n- 外部写入\n' })
+        yield* nativeCall('dreaming_write', { target: 'directory', kind: 'write', content: '# 过期提案\n', version: initial.version })
+      } else if (requests === 2) {
+        expect(JSON.stringify(options.messages)).toContain('# 并发改名')
+        yield* nativeCall('dreaming_finish', {})
+      } else {
+        yield { type: 'text-delta', index: 0, text: '已检测到并发修改并跳过覆盖。' }
+        yield { type: 'finish', reason: { kind: 'stop' } }
+      }
     })
     await runtime.adminDreamingControl(f.namespace, 'start')
-    await vi.waitFor(async () => expect(await runtime.adminDreamingStatus(f.namespace)).toMatchObject({ run: {
-      status: 'paused', replanRequired: true, calls: 1, reason: expect.stringContaining('终止本轮后重新开始') } }))
+    await vi.waitFor(async () => expect(await runtime.adminDreamingStatus(f.namespace)).toMatchObject({ run: { status: 'completed' } }))
     const status = (await runtime.adminDreamingStatus(f.namespace) as any).run
     await ctx.agents.get(status.sessionId)!.whenIdle()
-    expect(requests).toHaveBeenCalledTimes(1)
-    const history = JSON.stringify(ctx.agents.get(status.sessionId)!.session.deriveMessages())
-    expect(history).toContain('请从总览或 Dreaming 页面终止本轮后重新开始')
-    expect(await runtime.adminDreamingControl(f.namespace, 'terminate', status.id)).toMatchObject({ run: { status: 'terminated' } })
-    expect((await f.reopen()).getMemoryTopic(f.topicId)?.title).toBe('并发改名')
-  })
-
-  it('marks an old paused directory conflict as requiring replan on resume without spending a model call', async () => {
-    const f = await fixture(1)
-    let run = await f.memory.dreaming({ kind: 'start', owner: 'old' })
-    run = await f.memory.dreaming({ kind: 'prepare', ...claim(run) })
-    await f.memory.dreaming({ kind: 'suspend', ...claim(run), reason: '连续调用没有有效进展，断点已保存' })
-    await editTopicOutsideDreaming(f)
-    const step = vi.fn(async () => ({ tool: 'finish', args: {} }))
-    const runtime = runtimeFor(f.database, step)
-    expect(await runtime.adminDreamingControl(f.namespace, 'resume', run.id)).toMatchObject({ run: {
-      status: 'paused', replanRequired: true, calls: 0, reason: expect.stringContaining('继续本轮无法解除冲突') } })
-    expect(step).not.toHaveBeenCalled()
-    await expect(runtime.adminDreamingControl(f.namespace, 'resume', run.id)).rejects.toThrow('终止本轮后重新开始')
+    expect((await runtime.topicDirectoryMd.read(f.namespace)).content).toContain('# 并发改名')
   })
 
   it('lets the Agent retrieve, modify and finish through the real persistent runner', async () => {
     const f = await fixture()
     const actions = [
       { tool: 'dreaming_search', args: { kind: 'events', query: '目录' } },
-      { tool: 'dreaming_directory', args: { operations: [{ kind: 'rename-section', from: '开发', title: '协作' }] } },
+      { tool: 'dreaming_write', args: { target: 'directory', kind: 'write', content: `# 项目\n\n## 协作\n- 目录整理 [${f.events[0]!.id}]\n` } },
       { tool: 'finish', args: {} },
     ]
     const step = vi.fn(async () => actions.shift()!)
     const runtime = runtimeFor(f.database, step)
     await runtime.adminDreamingControl(f.namespace, 'start')
     await vi.waitFor(async () => expect(await runtime.adminDreamingStatus(f.namespace)).toMatchObject({ run: { status: 'completed', completed: 1, changedBatches: 1 } }), { timeout: 3000 })
-    await f.memory.reloadFromStorage()
-    expect(f.memory.getMemoryTopic(f.topicId)?.sections?.[0]?.title).toBe('协作')
+    expect((await runtime.topicDirectoryMd.read(f.namespace)).content).toContain('## 协作')
     expect(step).toHaveBeenCalledTimes(3)
-    expect((step.mock.calls[1] as any[])[0].recentTools[0].result).not.toHaveProperty('batchId')
   })
 
   it('terminates an outstanding model call and discards its late directory proposal', async () => {
@@ -2705,35 +1920,30 @@ describe('Dreaming Agent orchestration and admin API', () => {
     let release!: (value: any) => void
     const step = vi.fn(() => new Promise(resolve => { release = resolve }))
     const runtime = runtimeFor(f.database, step)
+    await runtime.topicDirectoryMd.write(f.namespace, { kind: 'write', content: '# 项目\n' })
     await runtime.adminDreamingControl(f.namespace, 'start')
     await vi.waitFor(() => expect(step).toHaveBeenCalled())
     const status = await runtime.adminDreamingStatus(f.namespace) as { run: { id: string } }
     await runtime.adminDreamingControl(f.namespace, 'terminate', status.run.id)
-    release({ tool: 'dreaming_directory', args: { operations: [{ kind: 'rename-chapter', title: '迟到' }] } })
+    release({ tool: 'dreaming_write', args: { target: 'directory', kind: 'write', content: '# 迟到\n' } })
     await runtime.close()
     await f.memory.reloadFromStorage()
-    expect(f.memory.getMemoryTopic(f.topicId)?.title).toBe('项目')
+    expect((await runtime.topicDirectoryMd.read(f.namespace)).content).toBe('# 项目\n')
     expect(f.memory.exportSnapshot().memoryTopicState?.dreaming?.status).toBe('terminated')
   })
 
   it.each(['detached', 'native'] as const)('resumes a persisted legacy token limit through the %s runner without losing progress', async mode => {
-    const f = await fixture(25)
-    let run = await f.memory.dreaming({ kind: 'start', owner: 'old' })
+    const f = await fixture(2)
+    let run = (await f.memory.startMemoryDreaming('old', 'manual', {}))!
     run = await f.memory.dreaming({ kind: 'prepare', ...claim(run) })
-    run = await f.memory.dreaming({ kind: 'apply', ...claim(run), operations: [{ kind: 'rename-chapter', title: '已保存的整理' }] })
-    run = await f.memory.dreaming({ kind: 'finish-unit', ...claim(run) })
-    run = await f.memory.dreaming({ kind: 'prepare', ...claim(run) })
+    await f.memory.editDreamingEvent(claim(run), { kind: 'update', id: f.events[0]!.id, title: '已保存的整理' })
     run = await f.memory.dreaming({ kind: 'suspend', ...claim(run), reason: '已达到本轮消耗边界' })
-    // Seed the old on-disk format, rather than create a cap via the new API.
     await seedLegacyTokenLimit(f)
     const before = (await f.reopen()).exportSnapshot().memoryTopicState!.dreaming!
-    expect(before).toMatchObject({ status: 'paused', cursor: 1, changedBatches: 1, tokenLimit: 1000, estimatedTokens: 17769 })
+    expect(before).toMatchObject({ status: 'paused', changedBatches: 1, tokenLimit: 1000, estimatedTokens: 17769 })
     const step = vi.fn(async (payload: any) => {
-      expect(payload.completedBatches).toBe(1)
       expect(payload).not.toHaveProperty('tokenBoundary')
       expect(payload).not.toHaveProperty('estimatedTokensConsumed')
-      expect(payload.retrievedEvidenceIds).toEqual(Object.keys(before.evidenceVersions))
-      expect(payload.currentTopic.title).toBe('已保存的整理')
       return { tool: 'finish', args: {} }
     })
     const runtime = runtimeFor(f.database, step)
@@ -2759,7 +1969,7 @@ describe('Dreaming Agent orchestration and admin API', () => {
     expect(saved).toMatchObject({ id: run.id, tokenLimit: null, reason: null, changedBatches: 1 })
     expect(saved.estimatedTokens).toBeGreaterThan(17769)
     expect(saved.epoch).toBeGreaterThan(before.epoch)
-    expect(f.memory.getMemoryTopic(f.topicId)?.title).toBe('已保存的整理')
+    expect(f.memory.listEvents().find(e => e.id === f.events[0]!.id)?.title).toBe('已保存的整理')
     expect(status).not.toHaveProperty('tokenLimit')
     expect(step).toHaveBeenCalledTimes(1)
   })
@@ -2776,11 +1986,11 @@ describe('Dreaming Agent orchestration and admin API', () => {
     expect(saved.estimatedTokens).toBeGreaterThan(1)
   })
 
-  it('pauses a repeated unproductive tool loop and retains the checkpoint', async () => {
+  it('stops a repeated unproductive tool loop and retains the checkpoint', async () => {
     const f = await fixture()
     const runtime = runtimeFor(f.database, async () => ({ tool: 'dreaming_search', args: { kind: 'events', query: '目录' } }))
     await runtime.adminDreamingControl(f.namespace, 'start')
-    await vi.waitFor(async () => expect(await runtime.adminDreamingStatus(f.namespace)).toMatchObject({ run: { status: 'paused', completed: 0, calls: 3 } }), { timeout: 3000 })
+    await vi.waitFor(async () => expect(await runtime.adminDreamingStatus(f.namespace)).toMatchObject({ run: { status: 'terminated', pauseReason: 'error', completed: 0, calls: 12 } }), { timeout: 5000 })
   })
 
   it('persists graceful shutdown as paused and resumes from a new Runtime', async () => {
@@ -3146,7 +2356,7 @@ describe('Dreaming Agent orchestration and admin API', () => {
       await runtime2.adminDreamingControl(f.namespace, 'start')
       await vi.waitFor(async () => {
         const after = await runtime2.adminDreamingStatus(f.namespace) as { run?: { status?: string; reason?: string } }
-        expect(after.run?.status).toBe('paused')
+        expect(after.run?.status).toBe('terminated')
         expect(after.run?.reason).toContain('今日 Dreaming 额度已用完')
       }, { timeout: 3000 })
       expect(step).not.toHaveBeenCalled()
@@ -3474,64 +2684,6 @@ describe('Dreaming Agent orchestration and admin API', () => {
     expect(step).toHaveBeenCalledTimes(1)
   })
 
-  it('surfaces unassignedEvents in memory tools, supports merge-chapters, and assigns scattered events into sections', async () => {
-    const f = await fixture(2, 'StrataGate Dreaming 目录整理与碎片合并。', 'dreaming-merge-chapters')
-    const extra = await f.memory.addEvent({
-      title: 'StrataGate Dreaming 提示词优化',
-      summary: '同项目碎片章节待并入主章。',
-      sourceBlockId: f.block.id,
-      sourceMessageIds: [f.block.l5Raw[0]!.id],
-    })
-    const snapshot = f.memory.exportSnapshot()
-    const primary = snapshot.memoryTopicState!.topics.find(topic => !topic.invalidated)!
-    primary.title = 'StrataGate 开发'
-    primary.sections = [{ id: 'sec-main', title: '核心机制', sourceEventIds: [f.events[0]!.id] }]
-    primary.sourceEventIds = [f.events[0]!.id, f.events[1]!.id]
-    snapshot.memoryTopicState!.topics.push({
-      ...structuredClone(primary),
-      id: 'topic_fragment_sg',
-      title: 'StrataGate 与 Dreaming 专题',
-      description: '碎片分支章',
-      sourceEventIds: [extra.id],
-      sections: [{ id: 'sec-frag', title: '提示词实验', sourceEventIds: [extra.id] }],
-      overview: [],
-    })
-    await f.memory.close()
-    const { SqliteStorage } = await import('@diqier/stratagate/sqlite')
-    const storage = new SqliteStorage({ filename: f.database })
-    try {
-      const loaded = await storage.load(f.namespace)
-      await storage.save(f.namespace, snapshot, loaded?.revision ?? 0)
-    } finally {
-      await storage.close()
-    }
-    const memory = await f.reopen()
-
-    let run = (await memory.startMemoryDreaming('owner', 'manual', {}))!
-    const listed = await dreamingTool(memory, run, { tool: 'memory_list_topics', args: {} })
-    expect((listed.result as any).topics.find((t: any) => t.id === primary.id)?.unassignedEventCount).toBe(1)
-    const expanded = await dreamingTool(memory, run, { tool: 'memory_expand_topic', args: { id: primary.id } })
-    expect((expanded.result as any).unassignedEvents).toEqual([
-      expect.objectContaining({ id: f.events[1]!.id }),
-    ])
-
-    run = await memory.dreaming({
-      ...claim(run),
-      kind: 'apply',
-      topicId: primary.id,
-      operations: [
-        { kind: 'merge-chapters', fromTopicIds: ['topic_fragment_sg'] },
-        { kind: 'move-events', eventIds: [f.events[1]!.id], title: '其他与杂项' },
-      ],
-    })
-    const reopened = await f.reopen()
-    const chapters = reopened.listMemoryTopics().filter(topic => !topic.isFallback)
-    expect(chapters.map(topic => topic.id)).toEqual([primary.id])
-    const merged = reopened.getMemoryTopic(primary.id)!
-    expect(merged.sourceEventIds).toEqual(expect.arrayContaining([f.events[0]!.id, f.events[1]!.id, extra.id]))
-    expect(merged.sections?.map(sec => sec.title)).toEqual(expect.arrayContaining(['核心机制', '提示词实验', '其他与杂项']))
-  })
-
   it('creates chapters with initial sections in memory scope and requires raw reads before deleting an Event', async () => {
     let tick = Date.parse('2026-11-21T08:00:00Z')
     const f = await fixture(0, '原始聊天：项目确认使用 SQLite 存储。', 'dreaming-delete-raw-check', () => new Date(tick += 1000))
@@ -3601,88 +2753,7 @@ describe('Dreaming Agent orchestration and admin API', () => {
     expect(created.sections).toEqual([expect.objectContaining({ title: '存储架构', sourceEventIds: [eventA.id] })])
   })
 
-  it('auto-injects directoryOverview into memory payload and returns section-grouped memory_expand_topic with full section overviews', async () => {
-    const f = await fixture(2, 'StrataGate 版本演进与目录整理。', 'dreaming-directory-overview')
-    const snapshot = f.memory.exportSnapshot()
-    const primary = snapshot.memoryTopicState!.topics.find(topic => !topic.invalidated)!
-    primary.title = 'StrataGate 开发'
-    primary.sections = [{ id: 'sec-rel', title: '版本发布与安装', sourceEventIds: [f.events[0]!.id] }]
-    primary.sourceEventIds = [f.events[0]!.id, f.events[1]!.id]
-    primary.overview = Array.from({ length: 14 }, (_, idx) => ({
-      kind: 'history' as const,
-      title: '版本发布与安装',
-      text: `第 ${idx + 1} 段版本流水记录，长度测试内容。`,
-      sourceEventIds: [f.events[0]!.id],
-    }))
-    await f.memory.close()
-    const { SqliteStorage } = await import('@diqier/stratagate/sqlite')
-    const storage = new SqliteStorage({ filename: f.database })
-    try {
-      const loaded = await storage.load(f.namespace)
-      await storage.save(f.namespace, snapshot, loaded?.revision ?? 0)
-    } finally {
-      await storage.close()
-    }
-    const memory = await f.reopen()
-    let run = (await memory.startMemoryDreaming('owner', 'manual', {}))!
-
-    const payload = dreamingPayload(memory, run) as any
-    expect(payload.directoryOverview.totalChapters).toBe(1)
-    expect(payload.directoryOverview.chapters[0]).toMatchObject({
-      id: primary.id,
-      title: 'StrataGate 开发',
-      eventCount: 2,
-      unassignedCount: 1,
-      sections: [expect.objectContaining({
-        title: '版本发布与安装',
-        eventCount: 1,
-        overviewCount: 14,
-        needsOverviewCondense: true,
-      })],
-    })
-    expect(payload.directoryOverview.chapters[0].sections[0].overviewChars).toBeGreaterThan(200)
-
-    const listed = await dreamingTool(memory, run, { tool: 'memory_list_topics', args: {} })
-    expect((listed.result as any).topics[0].sections).toEqual([
-      expect.objectContaining({ title: '版本发布与安装', eventCount: 1, overviewCount: 14, needsOverviewCondense: true }),
-    ])
-
-    const action = { tool: 'memory_expand_topic', args: { id: primary.id, section: '版本发布与安装' } }
-    const expanded = await dreamingTool(memory, run, action)
-    const expandedResult = expanded.result as any
-    const unified = await dreamingTool(memory, run, { tool: 'dreaming_read', args: { kind: 'topic', id: primary.id, limit: 20 } })
-    expect((unified.result as any).sections.items).toHaveLength(1)
-    await expect(dreamingTool(memory, run, { tool: 'dreaming_read', args: { kind: 'topic', id: primary.id, limit: 21 } })).rejects.toThrow(/0 to 20/)
-    expect(expandedResult.chapterEvents).toBeUndefined()
-    expect(expandedResult.sections.items).toHaveLength(1)
-    expect(expandedResult.sections.items[0].overview).toHaveLength(14)
-    expect(expandedResult.sections.items[0].needsOverviewCondense).toBe(true)
-    expect(expandedResult.sections.items[0].events).toEqual([
-      expect.objectContaining({ id: f.events[0]!.id }),
-    ])
-    expect(expandedResult.unassignedEvents).toEqual([
-      expect.objectContaining({ id: f.events[1]!.id }),
-    ])
-
-    run = await memory.dreaming({ ...claim(run), kind: 'checkpoint', trace: { ...action, result: expandedResult }, evidenceIds: expanded.evidenceIds, estimatedTokens: 0 })
-    expect(run.idleCalls).toBe(0)
-
-    run = await memory.dreaming({
-      ...claim(run),
-      kind: 'apply',
-      topicId: primary.id,
-      operations: [{
-        kind: 'set-overview',
-        title: '版本发布与安装',
-        entries: [{ kind: 'history', text: '已完成多轮版本打包与桌面端验证。', sourceEventIds: [f.events[0]!.id] }],
-      }],
-    })
-    const condensedPayload = dreamingPayload(memory, run) as any
-    expect(condensedPayload.directoryOverview.chapters[0].sections[0].needsOverviewCondense).toBeUndefined()
-    expect(condensedPayload.directoryOverview.chapters[0].sections[0].overviewCount).toBe(1)
-  })
-
-  it('supports unique short event id prefixes, exposes event status/supersededBy, prevents merge-chapters section.id collisions, and emits lossless raw search JSON', async () => {
+  it('supports unique short event id prefixes, exposes event status/supersededBy, renders colliding section ids defensively, and emits lossless raw search JSON', async () => {
     const f = await fixture(2, 'StrataGate 架构机制与版本整理。', 'dreaming-four-fixes')
     const rawMsgId = f.block.l5Raw[0]!.id
     const supersededCard = f.events[0]!
@@ -3694,47 +2765,12 @@ describe('Dreaming Agent orchestration and admin API', () => {
       sourceMessageIds: [rawMsgId],
     })
     const snapshot = f.memory.exportSnapshot()
-    // Mark event[0] superseded by event[1] and null out threadId + add emoji right on the 1500-char boundary on a raw message.
     const storedSuperseded = snapshot.events.find(e => e.id === supersededCard.id)!
     storedSuperseded.status = 'superseded'
     storedSuperseded.supersededBy = activeCard.id
-    const { memoryTopicEventFingerprint } = await import('@diqier/stratagate')
-    const supersededFp = memoryTopicEventFingerprint(storedSuperseded)
-    const activeFp = memoryTopicEventFingerprint(snapshot.events.find(e => e.id === activeCard.id)!)
-    const extraFp = memoryTopicEventFingerprint(snapshot.events.find(e => e.id === extraCard.id)!)
     const rawMessage = snapshot.blocks[0]!.l5Raw[0]!
     delete rawMessage.threadId
     rawMessage.content = `${'a'.repeat(1499)}🚀尾段关键词`
-    const primary = snapshot.memoryTopicState!.topics.find(topic => !topic.invalidated)!
-    const sharedSectionId = 'section:colliding-id-test'
-    primary.title = 'StrataGate 主章'
-    primary.sourceEventIds = [supersededCard.id, activeCard.id]
-    primary.sourceVersions = { [supersededCard.id]: supersededFp, [activeCard.id]: activeFp }
-    primary.dependencyVersions = { [supersededCard.id]: supersededFp, [activeCard.id]: activeFp }
-    primary.sections = [
-      { id: sharedSectionId, title: '架构、机制与设计基调', sourceEventIds: [supersededCard.id] },
-    ]
-    primary.overview = []
-    snapshot.memoryTopicState!.topics.push({
-      id: 'topic_secondary_merge',
-      title: 'StrataGate 碎片章',
-      description: '待合并章节',
-      sourceEventIds: [extraCard.id],
-      sourceVersions: { [extraCard.id]: extraFp },
-      dependencyVersions: { [extraCard.id]: extraFp },
-      sections: [
-        { id: sharedSectionId, title: '架构与配置决策', sourceEventIds: [extraCard.id] },
-      ],
-      overview: [],
-      projectorVersion: primary.projectorVersion,
-      invalidated: false,
-      dreamingManaged: true,
-      createdAt: primary.createdAt,
-      updatedAt: primary.updatedAt,
-    })
-    snapshot.memoryTopicState!.projectedVersions[supersededCard.id] = supersededFp
-    snapshot.memoryTopicState!.projectedVersions[activeCard.id] = activeFp
-    snapshot.memoryTopicState!.projectedVersions[extraCard.id] = extraFp
     await f.memory.close()
     const { SqliteStorage } = await import('@diqier/stratagate/sqlite')
     const storage = new SqliteStorage({ filename: f.database })
@@ -3755,36 +2791,14 @@ describe('Dreaming Agent orchestration and admin API', () => {
     run = await memory.dreaming({ ...claim(run), kind: 'checkpoint', trace: { ...readAction, result: readOut.result }, evidenceIds: readOut.evidenceIds, estimatedTokens: 0 })
     expect(run.idleCalls).toBe(0)
 
-    // 2. memory_expand_topic & dreaming_search(kind="events") expose status and supersededBy.
-    const expandedBefore = (await dreamingTool(memory, run, { tool: 'memory_expand_topic', args: { id: primary.id } })).result as any
-    expect(expandedBefore.sections.items[0].events[0]).toMatchObject({
-      id: supersededCard.id,
-      status: 'superseded',
-      supersededBy: activeCard.id,
-    })
-    expect(expandedBefore.unassignedEvents[0]).toMatchObject({
-      id: activeCard.id,
-      status: 'active',
-    })
+    // 2. dreaming_search(kind="events") exposes status and supersededBy.
     const searchedEvents = (await dreamingTool(memory, run, { tool: 'dreaming_search', args: { kind: 'events', query: supersededCard.title } })).result as any
     const hitSuperseded = searchedEvents.items.find((item: any) => item.id === supersededCard.id)
     expect(hitSuperseded).toMatchObject({ status: 'superseded', supersededBy: activeCard.id })
 
-    // 3. merge-chapters mints distinct section.id when source section.id collides with a differently titled section.
-    run = await memory.dreaming({
-      ...claim(run),
-      kind: 'apply',
-      topicId: primary.id,
-      operations: [{ kind: 'merge-chapters', fromTopicIds: ['topic_secondary_merge'] }],
-    })
-    const mergedTopic = memory.listMemoryTopics().find(t => t.id === primary.id)!
-    const sectionIds = (mergedTopic.sections ?? []).map(sec => sec.id)
-    expect(new Set(sectionIds).size).toBe(2)
-    const expandedMerged = (await dreamingTool(memory, run, { tool: 'memory_expand_topic', args: { id: primary.id } })).result as any
-    expect(expandedMerged.sections.items.map((s: any) => s.title).sort()).toEqual(['架构、机制与设计基调', '架构与配置决策'])
-
-    // Pre-existing colliding section.ids (from older merges) still render as distinct sections via memoryTopicSections.
+    // 3. Pre-existing colliding section.ids (from older merges) still render as distinct sections via memoryTopicSections.
     const { memoryTopicSections } = await import('../src/topics.js')
+    const sharedSectionId = 'section:colliding-id-test'
     const defensive = memoryTopicSections({
       sourceEventIds: [supersededCard.id, extraCard.id],
       sections: [
@@ -4037,70 +3051,6 @@ describe('Dreaming Agent orchestration and admin API', () => {
     const finished = await f.memory.dreaming({ ...runClaim, kind: 'finish-unit' })
     expect(finished.status).toBe('completed')
     expect(finished.phase).toBe('prune')
-  })
-
-  it('Auto-Dream: direct dreaming_directory overview rewrite skips Topic Projector for rewritten events while untouched edited events still re-project', async () => {
-    const f = await fixture(2, '话题概要维护测试。', 'auto-dream-direct-overview')
-    await f.memory.appendTurn({ threadId: 'overview-thread-2', user: '外围工具准备升级。', assistant: '收到。' })
-    const blocks = f.memory.listBlocks()
-    const evRewritten = await f.memory.addEvent({
-      title: '核心架构重构',
-      summary: '初版摘要。',
-      sourceBlockId: blocks[0]!.id,
-      sourceMessageIds: [blocks[0]!.l5Raw[0]!.id],
-    })
-    const evUntouched = await f.memory.addEvent({
-      title: '外围工具升级',
-      summary: '初版外围摘要。',
-      sourceBlockId: blocks[1]!.id,
-      sourceMessageIds: [blocks[1]!.l5Raw[0]!.id],
-    })
-    const job = (await f.memory.claimNextTopicProjection())!
-    const projected = await f.memory.completeTopicProjection(job.jobId, {
-      topics: [{
-        title: '系统架构',
-        description: '架构与工具',
-        sourceEventIds: [evRewritten.id, evUntouched.id],
-        sections: [
-          { title: '演进', sourceEventIds: [evRewritten.id] },
-          { title: '外围工具', sourceEventIds: [evUntouched.id] },
-        ],
-        overview: [
-          { kind: 'decision', title: '演进', text: '旧的核心架构描述。', sourceEventIds: [evRewritten.id] },
-          { kind: 'change', title: '外围工具', text: '旧的外围工具描述。', sourceEventIds: [evUntouched.id] },
-        ],
-      }],
-    })
-    const topicId = projected.topicIds[0]!
-
-    const run = (await f.memory.startMemoryDreaming('owner', 'manual', {}))!
-    const runClaim = claim(run)
-    await f.memory.editDreamingEvent(runClaim, { kind: 'update', id: evRewritten.id, summary: '已全面迁移到 Auto-Dream 四阶段。' })
-    await f.memory.editDreamingEvent(runClaim, { kind: 'update', id: evUntouched.id, summary: '外围工具升级到 2.0。' })
-
-    // Directly rewrite overview for evRewritten WITHOUT calling dreaming_read first
-    const version = f.memory.getDreamingTopicVersion(topicId)!
-    const applied = await f.memory.dreaming({
-      ...runClaim,
-      kind: 'apply',
-      topicId,
-      topicVersion: version,
-      operations: [{
-        kind: 'set-overview',
-        title: '演进',
-        entries: [
-          { kind: 'decision', text: 'Dreaming 直接改写后的核心架构概要。', sourceEventIds: [evRewritten.id] },
-        ],
-      }],
-    })
-    expect(applied.phase).toBe('prune')
-    await f.memory.dreaming({ ...runClaim, kind: 'finish-unit' })
-
-    // Background Topic Projector should skip evRewritten (directly rewritten by Dreaming) and only project evUntouched
-    const nextJob = await f.memory.claimNextTopicProjection()
-    expect(nextJob).not.toBeNull()
-    expect(nextJob!.events.map(event => event.id)).toEqual([evUntouched.id])
-    expect(nextJob!.events.map(event => event.id)).not.toContain(evRewritten.id)
   })
 
   it('Auto-Dream: records pre-mutation event snapshots and supports single-item & full-run rollback via HTTP API', async () => {

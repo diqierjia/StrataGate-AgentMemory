@@ -28,21 +28,13 @@ import type {
   MemoryBlock,
   SuccessfulModelResponse,
   SuccessfulModelResponseKind,
-  TopicProjectionContext,
-  TopicProjectionResult,
-  TopicProjector,
-  TopicProjectionDiagnostics,
 } from '@diqier/stratagate'
-import { EVENT_DUPLICATE_REVIEW_RULES, ExtractionPausedError, TopicProjectionError, buildMemoryDerivationMessages, estimateTokens, EVENT_EXTRACTOR_VERSION, EXTERNAL_MEMORY_DECIDER_PROMPT_ZH_CN, nowUtc8, normalizeEventMetadata, normalizeEventTemporal, parseExternalMemoryExport } from '@diqier/stratagate'
+import { EVENT_DUPLICATE_REVIEW_RULES, ExtractionPausedError, buildMemoryDerivationMessages, estimateTokens, EVENT_EXTRACTOR_VERSION, EXTERNAL_MEMORY_DECIDER_PROMPT_ZH_CN, nowUtc8, normalizeEventMetadata, normalizeEventTemporal, parseExternalMemoryExport } from '@diqier/stratagate'
 import { PROFILE_FIELDS, PROFILE_PROTECTED_SHORT_FIELDS, PROFILE_TOTAL_MAX_LENGTH, validateProfile, type PersistentProfile } from '@diqier/stratagate'
 import { resolveMemoryModel, type MemoryModelSelection, type ResolvedConfig, type StructuredReasoningEffortMode } from './config.js'
 import { dshMessageSource } from './dsh-compatibility.js'
 import { ModelJsonResponseError, parseJsonResponse } from './json-response.js'
 import { JSON_RETRY_INSTRUCTION, object, STRING_ARRAY, toolSchema } from './structured-tool.js'
-import {
-  normalizeTopicProjectionRaw, parseTopicProjection, TOPIC_PROJECTOR_SYSTEM_PROMPT, TOPIC_PROJECTOR_TOOL,
-  topicProjectionPayload, validateTopicOverviewFields,
-} from './topic-projection.js'
 import {
   EXTRACTION_CHECKPOINT_VERSION,
   ExtractionCapacityError,
@@ -137,7 +129,6 @@ const STRUCTURED_FIELDS = {
   extractor: ['shouldExtract', 'reason', 'events'],
   projector: ['reason', 'changes'],
   graphProjector: ['reason', 'nodes', 'edges'],
-  topicProjector: ['topics'],
   dreamingStep: ['tool', 'args'],
   externalMemoryExtractor: ['reason', 'candidates'],
   externalMemoryDecider: ['action', 'reason', 'confidence'],
@@ -317,15 +308,6 @@ function compactMiddleText(value: string, maxChars: number): string {
   return `${chars.slice(0, head).join('')}${marker}${chars.slice(chars.length - tail).join('')}`
 }
 
-function sanitizeSchemaViolations(violations: readonly string[]): string[] {
-  return violations.slice(0, 8).map((violation) =>
-    violation
-      .replace(/"[^"]{16,}"/g, '"..."')
-      .replace(/'[^']{16,}'/g, "'...'")
-      .slice(0, 140),
-  )
-}
-
 function compactSummarizerPayload(
   payload: unknown,
   system: string,
@@ -403,7 +385,6 @@ const STRUCTURED_TOOLS = {
     description: 'Project stable graph nodes and directed edges from supplied event evidence.',
     parameters: GRAPH_PROJECTOR_PARAMETERS,
   },
-  topicProjector: TOPIC_PROJECTOR_TOOL,
   dreamingStep: {
     name: 'stratagate_dreaming_step',
     description: 'Choose the next tool action of the directory Dreaming Agent.',
@@ -962,7 +943,7 @@ Only target.messages may supply new facts, exact quotes, and sourceMessageIds (c
     const eventIds = new Set(context.events.map((event) => event.id))
     const raw = object(await this.callStructured('graphProjector',
       `Project the supplied Events into the current Knowledge Graph, then call ${STRUCTURED_TOOLS.graphProjector.name} exactly once. Events are the sole source of truth; never use legacy Element data. Return only nodes and edges touched by the supplied Events; never echo unchanged historical graph records. Return at most 24 nodes and 32 edges. Use stable entity nodes for people, projects, organizations, tools, and places. Use aliases to merge spelling/case/separator variants. Give every returned node 1-6 concise semantic role tags such as benchmark, evaluation, memory-plugin, parser, or development-tool; tags describe the node's specific role and never replace its person/project/organization/tool/place type. Reuse stable tag wording when possible. For every node name, alias, and tag, include metadataProvenance with the exact supplied Event ids that support that individual value; never use an unrelated active Event as a substitute. The shapes are different: metadataProvenance.name is an Event ID string array, e.g. ["evt_x"], supporting node.name; it is never an array of objects. Only metadataProvenance.aliases and metadataProvenance.tags are arrays of { value, sourceEventIds: ["evt_x"] } objects for each alias/tag. Example for node.name="StrataGate": metadataProvenance={"name":["evt_x"],"aliases":[{"value":"strata_gate","sourceEventIds":["evt_x"]}],"tags":[{"value":"memory-plugin","sourceEventIds":["evt_x"]}]}. Put attributes in node facts and every relationship in a directed edge using fromRef/toRef—never encode a relationship as a fact string. Prefer concise canonical Chinese relation labels such as 使用、属于、创建、参与、贡献、依赖、位于、相关. Multiple targets for one relation may all be current at once. Only when supplied Events explicitly document a replacement or correction should an edge include supersedesEdgeIds copied from existingEdges.id; never supersede a same-relation edge merely because its target differs. Every node, fact, edge, and metadata provenance id must cite only supplied Event ids. Do not return text.`,
-      compactGraphProjectionContext(context), undefined, undefined, context.assertActive,
+      compactGraphProjectionContext(context), undefined, context.assertActive,
     ))
     const droppedNodeErrors: string[] = []
     const nodes = (Array.isArray(raw.nodes) ? raw.nodes : []).flatMap((candidate) => {
@@ -1031,23 +1012,6 @@ Only target.messages may supply new facts, exact quotes, and sourceMessageIds (c
     return { reason: text(raw.reason, 'Projected Event evidence into the Knowledge Graph.'), nodes, edges }
   }
 
-  readonly topicProjector: TopicProjector = async (context: TopicProjectionContext): Promise<TopicProjectionResult> => {
-    const { payload, shownContext } = topicProjectionPayload(context, TOPIC_OUTPUT_TOKEN_BUDGET)
-    try {
-      const raw = await this.callStructured('topicProjector', TOPIC_PROJECTOR_SYSTEM_PROMPT, payload,
-        (value) => { parseTopicProjection(value, shownContext) },
-        { eventCount: shownContext.events.length, candidateTopicCount: shownContext.existingTopics.length },
-      )
-      return parseTopicProjection(raw, shownContext)
-    } catch (error) {
-      if (error instanceof TopicProjectionError) throw error
-      if (error instanceof Error && /^StrataGate structured model task timed out after \d+ms$/.test(error.message)) {
-        throw new TopicProjectionError('timeout', 'structured model task timed out')
-      }
-      throw error
-    }
-  }
-
   readonly eventDuplicateDecider = async (context: unknown): Promise<EventDuplicateDecision> => {
     const raw = object(await this.callStructured('eventDuplicateDecider',
       EVENT_DUPLICATE_REVIEW_RULES + '\nCall stratagate_review_duplicate_events exactly once.', context))
@@ -1096,7 +1060,7 @@ Only target.messages may supply new facts, exact quotes, and sourceMessageIds (c
   async maintainProfile(profile: PersistentProfile, totalMaxLength = PROFILE_TOTAL_MAX_LENGTH, options?: { assertActive?: () => void }): Promise<PersistentProfile> {
     const raw = object(await this.callStructured('profileMaintenance',
       `You maintain only the supplied StrataGate Persistent Profile. Call ${STRUCTURED_TOOLS.profileMaintenance.name} exactly once with all ${Object.keys(PROFILE_FIELDS).length} string fields. You may deduplicate, merge repeated meaning, shorten redundant wording, and improve organization. Preserve every unique fact, uncertainty, constraint, and instruction. Never infer or add facts, broaden meaning, or read Event, Graph, or conversation history. If two statements might conflict or cannot safely merge, retain both. Keep ${PROFILE_PROTECTED_SHORT_FIELDS.join(", ")} unchanged except necessary whitespace cleanup. defaultLocation is the reference when a task specifies no location and no currentCity is set; homeCity is the stable city of residence. They are independent, neither means temporary/current location, and travel must not overwrite either. currentCity is the current location, possibly temporary travel or business travel; it persists across sessions until the user updates or clears it. Never expire currentCity automatically, clear it because a trip seems temporary, or copy it into either stable field. preferredLanguage and reasoningLanguage are independent: never infer, copy, or merge either language field into the other. reasoningLanguage is only for user-visible reasoning/thinking text when supported, not hidden chain-of-thought. Character limits (Unicode code points): ${JSON.stringify(Object.fromEntries(Object.entries(PROFILE_FIELDS).map(([field, spec]) => [field, spec.maxLength])))}. Total maximum: ${totalMaxLength}. If safe compression is impossible, return the original value.`,
-      { profile, fieldDefinitions: PROFILE_FIELDS }, undefined, undefined, options?.assertActive,
+      { profile, fieldDefinitions: PROFILE_FIELDS }, undefined, options?.assertActive,
     ))
     const proposed = { ...profile }
     const protectedSet = new Set<string>(PROFILE_PROTECTED_SHORT_FIELDS)
@@ -1118,15 +1082,15 @@ Only target.messages may supply new facts, exact quotes, and sourceMessageIds (c
     return proposed
   }
 
-  private async callStructured(kind: Exclude<SuccessfulModelResponseKind, 'dailyLetter'>, system: string, payload: unknown,
-    validate?: (value: unknown) => void, topicMetadata?: Partial<TopicProjectionDiagnostics>, assertActive?: () => void): Promise<unknown> {
+  private async callStructured(kind: Exclude<SuccessfulModelResponseKind, 'dailyLetter' | 'topicProjector'>, system: string, payload: unknown,
+    validate?: (value: unknown) => void, assertActive?: () => void): Promise<unknown> {
     const execution = this.sessions.getStore()
     const scope: DiagnosticScope = { namespace: execution?.namespace ?? this.diagnosticNamespace(execution?.session, String(execution?.sessionId ?? '')),
       stage: kind, taskId: `task_${randomUUID()}`, calls: 0 }
     const start = Date.now()
     return this.diagnosticScopes.run(scope, async () => {
       try {
-        const result = await this.callStructuredInner(kind, system, payload, validate, topicMetadata, assertActive)
+        const result = await this.callStructuredInner(kind, system, payload, validate, assertActive)
         this.diagnostics?.record(scope, { operations: 1, operationsSucceeded: 1, operationsFailed: 0,
           operationsRecovered: (scope.calls ?? 0) > 1 ? 1 : 0, firstAttemptSucceeded: (scope.calls ?? 0) === 1 ? 1 : 0,
           retries: Math.max(0, (scope.calls ?? 0) - 1), operationMs: Date.now() - start })
@@ -1145,8 +1109,8 @@ Only target.messages may supply new facts, exact quotes, and sourceMessageIds (c
     })
   }
 
-  private async callStructuredInner(kind: Exclude<SuccessfulModelResponseKind, 'dailyLetter'>, system: string, payload: unknown,
-    validate?: (value: unknown) => void, topicMetadata?: Partial<TopicProjectionDiagnostics>, assertActive?: () => void): Promise<unknown> {
+  private async callStructuredInner(kind: Exclude<SuccessfulModelResponseKind, 'dailyLetter' | 'topicProjector'>, system: string, payload: unknown,
+    validate?: (value: unknown) => void, assertActive?: () => void): Promise<unknown> {
     const execution = this.sessions.getStore()
     if (!execution) throw new Error('StrataGate model callback ran without an execution context')
     // Structured memory jobs need a bounded machine-readable response. Prefer
@@ -1156,19 +1120,12 @@ Only target.messages may supply new facts, exact quotes, and sourceMessageIds (c
     const routeKey = `${baseRoute.provider}\u0000${baseRoute.model}`
     assertActive?.()
     let useOff = await this.shouldUseOff(baseRoute)
-    const isTopic = kind === 'topicProjector'
     const isGraph = kind === 'graphProjector'
-    const topicDiagnostics: Partial<TopicProjectionDiagnostics> = { ...topicMetadata,
-      requestedOutputTokens: TOPIC_OUTPUT_TOKEN_BUDGET, modelCalls: 0 }
-    const topicError = (category: TopicProjectionDiagnostics['category'], reason: string) =>
-      new TopicProjectionError(category, reason, topicDiagnostics)
-    let lastError: ModelJsonResponseError | TopicProjectionError | undefined
+    let lastError: ModelJsonResponseError | undefined
     let lastResponse = ''
     let attemptsUsed = 0
     let noAdapterRetried = false
     let graphRetryFeedback = ''
-    let topicRetryFeedback = ''
-    let topicSchemaHint = ''
     let offFallback = false
     for (let attempt = 1; attempt <= JSON_RESPONSE_ATTEMPTS; attempt += 1) {
       assertActive?.()
@@ -1178,7 +1135,7 @@ Only target.messages may supply new facts, exact quotes, and sourceMessageIds (c
         description: STRUCTURED_TOOLS[kind].description,
         parameters: toolSchema(STRUCTURED_TOOLS[kind].parameters),
       }]
-      const effectiveSystem = attempt === 1 ? system : `${system}\n\n${JSON_RETRY_INSTRUCTION}${graphRetryFeedback}${topicRetryFeedback}`
+      const effectiveSystem = attempt === 1 ? system : `${system}\n\n${JSON_RETRY_INSTRUCTION}${graphRetryFeedback}`
       if (kind === 'dreamingStep') {
         payload = structuredClone(payload)
         const draft = payload as { recentTools?: unknown[]; olderToolsOmitted?: number }
@@ -1212,7 +1169,7 @@ Only target.messages may supply new facts, exact quotes, and sourceMessageIds (c
         },
         maxTokens: kind === 'dreamingStep' ? TOPIC_OUTPUT_TOKEN_BUDGET : kind === 'profileMaintenance'
           ? Math.max(this.config.maxOutputTokens, Math.min(12_000, 512 + 2 * Array.from(JSON.stringify(payload)).length))
-          : isTopic ? TOPIC_OUTPUT_TOKEN_BUDGET : isGraph ? GRAPH_OUTPUT_TOKEN_BUDGET
+          : isGraph ? GRAPH_OUTPUT_TOKEN_BUDGET
             : kind === 'extractor' ? Math.max(EXTRACTION_OUTPUT_TOKENS, this.config.maxOutputTokens)
                 : kind === 'summarizer' ? summarizerTargetOutput
                   : this.config.maxOutputTokens,
@@ -1259,28 +1216,6 @@ Only target.messages may supply new facts, exact quotes, and sourceMessageIds (c
           throw new ExtractionCapacityError('input')
         }
         request.maxTokens = Math.min(request.maxTokens!, Math.floor(window - input - 1_024))
-      }
-      if (isTopic) {
-        const estimateInput = () => estimateTokens(JSON.stringify({ system: request.system, tools: request.tools, messages: request.messages }))
-        let inputTokens = estimateInput()
-        const window = this.contextWindows.get(routeKey)
-        if (window !== undefined && window - inputTokens - 1_024 < 256) {
-          Object.assign(topicDiagnostics, { estimatedInputTokens: inputTokens, maxOutputTokens: 0 })
-          throw topicError('provider-failed', 'topic input exceeds model context capacity')
-        }
-        if (window !== undefined) request.maxTokens = Math.min(TOPIC_OUTPUT_TOKEN_BUDGET, Math.floor(window - inputTokens - 1_024))
-        // Clamp with the ceiling-sized payload first: replacing its budget with
-        // a smaller integer cannot increase the input estimate. Tell the model
-        // the actual budget on every request, including JSON/off fallback retries.
-        request.messages = [{ ...message, content: [{ type: 'text', text: JSON.stringify({
-          ...(payload as Record<string, unknown>), outputTokenBudget: request.maxTokens,
-        }) }] }]
-        inputTokens = estimateInput()
-        delete topicDiagnostics.finishReason
-        delete topicDiagnostics.reasoningObserved
-        Object.assign(topicDiagnostics, { estimatedInputTokens: inputTokens, maxOutputTokens: request.maxTokens,
-          modelCalls: (topicDiagnostics.modelCalls ?? 0) + 1,
-          reasoningOff: useOff ? 'requested-unverified' : offFallback ? 'fallback' : 'unavailable' })
       }
       let budget: ExtractionRunBudget | undefined
       try {
@@ -1340,18 +1275,11 @@ Only target.messages may supply new facts, exact quotes, and sourceMessageIds (c
           attempt -= 1
           continue
         }
-        if (isTopic) {
-          const timedOut = error instanceof Error && /^StrataGate structured model task timed out after \d+ms$/.test(error.message)
-          const wrapped = topicError(timedOut ? 'timeout' : 'provider-failed', timedOut ? 'structured model task timed out' : 'provider or route error')
-          Object.defineProperty(wrapped, 'cause', { value: error, configurable: true })
-          throw wrapped
-        }
         throw error
       }
       assertActive?.()
       const finish = assembler.finish
       if (kind === 'extractor' && finish.kind === 'max-tokens') throw new ExtractionCapacityError('output')
-      if (isTopic) topicDiagnostics.finishReason = finish.kind
       if (finish.kind === 'error' || finish.kind === 'aborted') {
         const failure = modelStreamError(finish.failure)
         if (isTerminalModelError(failure)) throw failure
@@ -1373,14 +1301,7 @@ Only target.messages may supply new facts, exact quotes, and sourceMessageIds (c
       if (useOff) this.offCapabilities.set(routeKey, 'supported')
       const blocks = assembler.blocks()
       const calls = blocks.filter((block): block is Extract<ContentBlock, { type: 'tool-call' }> => block.type === 'tool-call')
-      if (isTopic) {
-        topicDiagnostics.reasoningObserved = blocks.some((block) => block.type === 'reasoning' && block.text.trim().length > 0)
-        if (topicDiagnostics.reasoningObserved && useOff) topicDiagnostics.reasoningOff = 'reasoning-observed'
-        // Even syntactically complete arguments cannot prove a truncated task
-        // finished. Reject before parsing, and never attach raw blocks.
-        if (finish.kind === 'max-tokens') throw topicError('max-tokens', 'output token limit reached')
-      }
-      const responseForError = isTopic ? '' : `${renderBlocksForDiagnostics(blocks, finish.kind)}\n[finish=${finish.kind}; toolCalls=${calls.length}]`
+      const responseForError = `${renderBlocksForDiagnostics(blocks, finish.kind)}\n[finish=${finish.kind}; toolCalls=${calls.length}]`
       lastResponse = responseForError
       try {
         // Complete JSON cannot establish that a truncated batch was finished.
@@ -1391,7 +1312,7 @@ Only target.messages may supply new facts, exact quotes, and sourceMessageIds (c
         let parsed: unknown
         if (calls.length !== 1 || calls[0]?.name !== expectedTool) {
           const textFallback = blocks
-            .filter((block): block is Extract<ContentBlock, { type: 'text' | 'reasoning' }> => block.type === 'text' || (!isTopic && block.type === 'reasoning'))
+            .filter((block): block is Extract<ContentBlock, { type: 'text' | 'reasoning' }> => block.type === 'text' || block.type === 'reasoning')
             .map((block) => block.text)
             .join('\n')
           if (calls.length === 0 && /<bili-snapshot\b/i.test(textFallback)) {
@@ -1400,7 +1321,6 @@ Only target.messages may supply new facts, exact quotes, and sourceMessageIds (c
           try {
             parsed = parseJsonResponse(textFallback, STRUCTURED_FIELDS[kind])
           } catch {
-            if (isTopic) throw topicError('schema-invalid', 'expected exactly one structured topic call')
             throw new ModelJsonResponseError(
               `StrataGate model response did not call ${expectedTool} exactly once`,
               { response: responseForError },
@@ -1410,7 +1330,6 @@ Only target.messages may supply new facts, exact quotes, and sourceMessageIds (c
           try {
             parsed = JSON.parse(calls[0].arguments)
           } catch {
-            if (isTopic) throw topicError('schema-invalid', 'tool arguments are not valid JSON')
             throw new ModelJsonResponseError(
               `StrataGate ${expectedTool} arguments were not valid JSON`,
               { response: responseForError },
@@ -1418,7 +1337,6 @@ Only target.messages may supply new facts, exact quotes, and sourceMessageIds (c
           }
         }
         if (kind === 'graphProjector') parsed = normalizeGraphNameProvenance(parsed)
-        if (isTopic) parsed = normalizeTopicProjectionRaw(parsed)
         let violations = validateArgs(STRUCTURED_TOOLS[kind].parameters, parsed)
         if (kind === 'graphProjector' && violations.length > 0 && attempt === JSON_RESPONSE_ATTEMPTS) {
           // On the final attempt, isolate individual invalid graph nodes/edges rather
@@ -1442,11 +1360,6 @@ Only target.messages may supply new facts, exact quotes, and sourceMessageIds (c
           }
         }
         if (violations.length > 0) {
-          if (isTopic) {
-            topicSchemaHint = sanitizeSchemaViolations(violations).join('; ')
-            validateTopicOverviewFields(parsed)
-            throw topicError('schema-invalid', 'structured topic schema mismatch')
-          }
           if (kind === 'graphProjector') {
             const paths = violations.flatMap((violation) => violation.match(/nodes\[\d+\]\.metadataProvenance\.name(?:\[\d+\])?/g) ?? [])
             graphRetryFeedback = paths.length > 0
@@ -1470,13 +1383,10 @@ Only target.messages may supply new facts, exact quotes, and sourceMessageIds (c
         try {
           validate?.(parsed)
         } catch (error) {
-          if (isTopic) throw error instanceof TopicProjectionError
-            ? new TopicProjectionError(error.diagnostics.category, error.diagnostics.reason, { ...topicDiagnostics, ...error.diagnostics })
-            : topicError('validation-failed', 'topic semantic validation failed')
           throw new ModelJsonResponseError(`StrataGate ${expectedTool} arguments were invalid: ${error instanceof Error ? error.message : String(error)}`,
             { cause: error, response: responseForError })
         }
-        if (kind !== 'profileMaintenance' && kind !== 'topicProjector' && kind !== 'dreamingStep' && kind !== 'eventDuplicateDecider') {
+        if (kind !== 'profileMaintenance' && kind !== 'dreamingStep' && kind !== 'eventDuplicateDecider') {
           this.successfulResponses.push({
             id: `model_response_${crypto.randomUUID()}`,
             kind,
@@ -1487,30 +1397,22 @@ Only target.messages may supply new facts, exact quotes, and sourceMessageIds (c
         }
         return parsed
       } catch (error) {
-        if (!(error instanceof ModelJsonResponseError) && !(isTopic && error instanceof TopicProjectionError)) throw error
+        if (!(error instanceof ModelJsonResponseError)) throw error
         const scope = this.diagnosticScopes.getStore()
         if (scope) this.diagnostics?.record(scope, { validationFailures: 1 }, { error })
-        let retryError: ModelJsonResponseError | TopicProjectionError = error
-        if (isTopic && error instanceof TopicProjectionError) {
-          const safe = new TopicProjectionError(error.diagnostics.category, error.diagnostics.reason, { ...topicDiagnostics, ...error.diagnostics })
-          const schemaDetail = topicSchemaHint ? ` Structural schema mismatches: ${topicSchemaHint}.` : ''
-          topicSchemaHint = ''
-          topicRetryFeedback = `\nCorrect the previous Topic output using these validation errors: ${JSON.stringify(safe.diagnostics)}.${schemaDetail} Return the complete result; preserve evidence, references and Event assignments. Unsaved invalid overview drafts may be omitted; stored valid overviews are inherited. Do not truncate text, omit Events, or fabricate sources to bypass validation.`
-          retryError = safe
-        }
+        const retryError = error
         lastError = finish.kind === 'max-tokens'
           ? new ModelJsonResponseError(
             `StrataGate ${STRUCTURED_TOOLS[kind].name} call was truncated before valid arguments`,
             { cause: retryError, response: responseForError },
           )
           : retryError
-        if ((kind === 'graphProjector' || kind === 'topicProjector') && finish.kind === 'max-tokens') break
+        if (kind === 'graphProjector' && finish.kind === 'max-tokens') break
         if (attempt < JSON_RESPONSE_ATTEMPTS) {
           this.ctx.logger.warn(`stratagate-memory model returned an invalid structured tool call; retrying (${attempt}/${JSON_RESPONSE_ATTEMPTS})`)
         }
       }
     }
-    if (isTopic && lastError instanceof TopicProjectionError) throw lastError
     const validationDetail = lastError?.message ? `: ${lastError.message}` : ''
     throw new ModelJsonResponseError(
       `StrataGate model did not produce a valid ${STRUCTURED_TOOLS[kind].name} call after ${attemptsUsed} attempt${attemptsUsed === 1 ? '' : 's'}${validationDetail}`,
