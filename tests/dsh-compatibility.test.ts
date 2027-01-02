@@ -74,8 +74,8 @@ describe('DSH runtime compatibility', () => {
     expect(lock.packages[''].peerDependencies).toEqual(manifest.peerDependencies)
     expect(lock.packages[''].engines).toEqual(manifest.engines)
     expect(manifest.engines.dsh).toBe('>=0.1.7-rc.1 <0.5.0-0')
-    expect(manifest.peerDependencies['@deepseek-ai/cordis']).toBe('~4.0.4 || ~4.1.0 || ~4.2.0')
-    expect(manifest.peerDependencies['@deepseek-ai/schemastery']).toBe('~3.18.4 || ~3.19.0 || ~3.20.0')
+    expect(manifest.peerDependencies['@deepseek-ai/cordis']).toBe('~4.0.4 || ~4.1.0 || ~4.2.0 || ~4.3.1-alpha.1 || ~4.3.0')
+    expect(manifest.peerDependencies['@deepseek-ai/schemastery']).toBe('~3.18.4 || ~3.19.0 || ~3.20.0 || ~3.21.1-alpha.1 || ~3.21.0')
     for (const [name, range] of Object.entries(manifest.peerDependencies)) {
       if (!name.startsWith('@deepseek-ai/dsh-')) continue
       expect(range).toBe('>=0.1.7-rc.1 <0.5.0-0')
@@ -90,7 +90,8 @@ describe('DSH runtime compatibility', () => {
     const actual = { ...versions('0.4.0-alpha.1'), '@deepseek-ai/cordis': '4.2.2-alpha.3', '@deepseek-ai/schemastery': '3.20.2-alpha.3' }
     expect(classifyDshRuntime(actual).warnings).toBeUndefined()
     expect(() => classifyDshRuntime({ ...actual, '@deepseek-ai/dsh-tools': '0.3.0-rc.5' })).toThrow(/mixed core runtime/)
-    for (const v of ['0.3.0-rc.4', '0.3.0-rc.5', '0.4.0-alpha.1', '0.4.0']) {
+    expect(classifyDshRuntime({ ...versions('0.4.1-alpha.1'), '@deepseek-ai/cordis': '4.3.1-alpha.1', '@deepseek-ai/schemastery': '3.21.1-alpha.1' }).warnings).toBeUndefined()
+    for (const v of ['0.3.0-rc.4', '0.3.0-rc.5', '0.4.0-alpha.1', '0.4.0', '0.4.0-rc.2', '0.4.1-alpha.1']) {
       expect(evaluatePluginCompatibility(manifest, {}, v)).toBeUndefined()
       for (const [name, range] of Object.entries(manifest.peerDependencies)) if (name.startsWith('@deepseek-ai/dsh-')) expect(satisfies(v, range as string, { includePrerelease: true })).toBe(true)
       expect(satisfies(v, manifest.engines.dsh, { includePrerelease: true })).toBe(true)
@@ -294,12 +295,14 @@ describe('DSH tool schema compatibility', () => {
   it('allows coherent newer DSH generations and compatible minor vendor bumps with warnings instead of bricking startup', () => {
     const coherent040: DshRuntimePackageVersions = {
       ...versions('0.4.0-rc.1'),
-      '@deepseek-ai/cordis': '4.3.0',
-      '@deepseek-ai/schemastery': '3.21.0',
+      '@deepseek-ai/cordis': '4.4.0',
+      '@deepseek-ai/schemastery': '3.22.0',
     }
     const classified040 = classifyDshRuntime(coherent040)
     expect(classified040.cliVersion).toBe('0.4.0-rc.1')
     expect(classified040.warnings?.length).toBeGreaterThan(0)
+    expect(classifyDshRuntime({ ...coherent040, '@deepseek-ai/schemastery': '3.21.0' }).warnings?.length).toBeGreaterThan(0)
+    expect(classifyDshRuntime({ ...coherent040, '@deepseek-ai/cordis': '4.3.0' }).warnings?.length).toBeGreaterThan(0)
 
     const newerVendorOn03: DshRuntimePackageVersions = {
       ...versions('0.3.0-rc.4'),
