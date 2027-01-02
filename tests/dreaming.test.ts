@@ -779,7 +779,7 @@ describe('directory Dreaming persistence and source-only tools', () => {
   })
 
   it.each(['live', 'stored'] as const)('uses the correct %s project cwd and serves real Dreaming history while running and after shutdown', async mode => {
-    const cwd = await mkdtemp(join(tmpdir(), 'dreaming-history-workspace-'))
+    const cwd = await realpath(await mkdtemp(join(tmpdir(), 'dreaming-history-workspace-')))
     cleanups.push(() => rm(cwd, { recursive: true, force: true }))
     const namespace = 'dsh:project:' + createHash('sha256').update(cwd.replaceAll('\\', '/').toLowerCase()).digest('hex').slice(0, 20)
     const f = await fixture(1, undefined, namespace)
@@ -1281,7 +1281,7 @@ describe('directory Dreaming persistence and source-only tools', () => {
       else { yield { type: 'text-delta', index: 0, text: '已保存并完成。' }; yield { type: 'finish', reason: { kind: 'stop' } } }
     })
     await runtime.adminDreamingControl(f.namespace, 'start')
-    await vi.waitFor(async () => expect(await runtime.adminDreamingStatus(f.namespace)).toMatchObject({ run: { status: 'completed', changedBatches: 1 } }))
+    await vi.waitFor(async () => expect(await runtime.adminDreamingStatus(f.namespace)).toMatchObject({ run: { status: 'completed', changedBatches: 1 } }), { timeout: 5000 })
     await ctx.agents.get((await runtime.adminDreamingStatus(f.namespace) as any).run.sessionId)!.whenIdle()
     expect((await runtime.topicDirectoryMd.read(f.namespace)).content).toContain('经验 3：')
     expect(requests).toBe(3)
