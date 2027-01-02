@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.58
+
+- 彻底下线已退役的旧 `topicProjector` 投影链路，将活跃 Dreaming 状态独立迁入 `dreaming_state`（Schema v16），并在无损导出 `directory.md` 后物理清理 4 张遗留 `memory_topic*` 表与 12 个旧触发器（PR #306）：
+  - **独立 `dreaming_state` 与 Schema v16 升级**：新建极简 `dreaming_state(namespace, state_json, updated_at)` 表，原子迁移活跃 Dreaming 运行态、水位线（合并旧 `projectedVersions`）与失败任务延后记录，收敛升级前残留的 `waitingForProjection` 运行态；删除 `src/topic-projection.ts` 及旧重试后门（旧重试路由返回 `410`），保留 `DIAGNOSTIC_STAGES` 中 `'topicProjector'` 以兼容历史诊断记录；
+  - **全空间无损导出与安全物理清表**：新增幂等 `StrataGateRuntime.retireLegacyTopicsIfNeeded()`，启动/读取目录前自动扫描全空间尚未迁移的旧 `memory_topics`，在不覆盖已有 `directory.md` 的前提下无损导出并回读校验通过后再物理删除 `memory_topics` / `memory_topic_state` / `memory_topic_jobs` / `memory_topic_versions` 及 12 个脏标记触发器（任一写入失败均保留旧表兜底）；
+  - **目录过滤与 V2 细节修复**：修复 `filterDirectoryMdForVisibleEvents` 在遗忘/隐藏事件后残留空章节标题与摘要的问题，并补齐 Dreaming V2 独立运行器的 `directory.md` 写入与 token/call 计数。
+
 ## 0.4.57
 
 - 固化合并前按风险分层的真库端到端实操规范并强化浏览器 E2E 体检脚手架卫生校验（PR #305）：
