@@ -163,10 +163,10 @@ test('buildWorkerPrompt includes queue guidance and respects --chore vs --fronte
   assert.match(chorePrompt, /0\.3\.64/)
   assert.match(chorePrompt, /【待发版<版本号>🔧】补充排队提醒/)
   assert.doesNotMatch(chorePrompt, /对比截图/)
-  assert.doesNotMatch(chorePrompt, /真实非空旧库影子副本|E2E 回归测试/)
+  assert.doesNotMatch(chorePrompt, /真实非空旧库影子副本|E2E 回归测试|极小低风险改动/)
 
   const businessPrompt = buildWorkerPrompt({ slot: 3, title: '修复核心逻辑', frontend: false, chore: false, branch: 'codex/core', path: 'C:/repo/core' }, '', queueInfo)
-  const required = [/\.tgz/, /真实非空旧库影子副本/, /SHA-256/, /实操场景/, /真实影子库观测结果/, /未覆盖边界/, /E2E 回归测试/]
+  const required = [/按风险分层验证/, /\.tgz/, /真实非空旧库影子副本/, /SHA-256/, /提示词措辞/, /极小低风险改动/, /低风险依据/, /实操场景/, /真实影子库观测结果/, /未覆盖边界/, /E2E 回归测试/]
   for (const pattern of required) assert.match(businessPrompt, pattern)
   assert.doesNotMatch(businessPrompt, /对比截图/)
 

@@ -717,7 +717,9 @@ export function buildWorkerPrompt(entry, bugDetail = '', queueInfo = null) {
   const detail = String(bugDetail || entry.title || '').trim()
   const isFrontend = Boolean(entry.frontend)
   const isChore = Boolean(entry.chore)
-  const e2eRequirement = isChore && !isFrontend ? '' : `（必须用本分支打出的 .tgz 候选包（非正式发布），在隔离 DSH 中加载真实非空旧库影子副本跑通完整真实用户路径实操，严禁碰原库，退出前清光隔离进程并校验原库 SHA-256 零变动；${isFrontend ? '隔离实测通过后装入桌面版 DeepSeek Harness 实机核验并交付修改前后合并红框对比截图；' : ''}验收汇报必须写清实操场景步骤、真实影子库观测结果与未覆盖边界，并把真实坑按根因沉淀为 E2E 回归测试）`
+  const e2eRequirement = isChore && !isFrontend
+    ? ''
+    : `（按风险分层验证：凡涉及数据库/老数据兼容、核心记忆/检索/调度/宿主交互、提示词变量转义边界${isFrontend ? '或前端样式与状态交互' : ''}的实质改动，必须用本分支打出的 .tgz 候选包（非正式发布），在隔离 DSH 中加载真实非空旧库影子副本跑通完整真实用户路径实操，严禁碰原库，退出前清光隔离进程并校验原库 SHA-256 零变动；${isFrontend ? '隔离实测通过后装入桌面版 DeepSeek Harness 实机核验并交付修改前后合并红框对比截图；' : ''}若仅为微调提示词措辞、改文案错字等明确不触及数据库/协议/渲染结构的极小低风险改动，可跳过重型真库流程并跑对应单测，但必须在汇报中写明低风险依据与未覆盖边界；实质改动验收汇报须写清实操场景步骤、真实影子库观测结果与未覆盖边界，并把真实坑按根因沉淀为 E2E 回归测试）`
   const roleBadges = [isFrontend ? '前端任务 🎨' : '', isChore ? '非业务代码任务 🔧' : ''].filter(Boolean)
   const roleSuffix = roleBadges.length ? `（${roleBadges.join(' · ')}）` : ''
   const pendingReleaseTitle = formatThreadTitle(entry.slot, entry.title, {
