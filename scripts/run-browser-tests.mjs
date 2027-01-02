@@ -16,12 +16,17 @@ function resolveMainRepoRoot() {
 }
 
 function resolveReactRoot() {
-  if (process.env.STRATAGATE_TEST_REACT_ROOT) return process.env.STRATAGATE_TEST_REACT_ROOT
+  const valid = (candidate) => candidate && existsSync(join(candidate, 'react', 'index.js')) && existsSync(join(candidate, 'react-dom', 'client.js'))
+  const configured = process.env.STRATAGATE_TEST_REACT_ROOT
+  if (configured) {
+    if (valid(configured)) return configured
+    throw new Error(`STRATAGATE_TEST_REACT_ROOT 缺少 react/index.js 或 react-dom/client.js: ${configured}；请安装 React 和 React DOM 或指定有效依赖目录。`)
+  }
   const localReact = join(root, 'release-candidates', 'first-login-browser-fixture', 'node_modules')
-  if (existsSync(localReact)) return localReact
+  if (valid(localReact)) return localReact
   const mainRepoRoot = resolveMainRepoRoot()
   const sharedReact = join(mainRepoRoot, 'release-candidates', 'first-login-browser-fixture', 'node_modules')
-  if (existsSync(sharedReact)) {
+  if (valid(sharedReact)) {
     try {
       mkdirSync(dirname(localReact), { recursive: true })
       symlinkSync(sharedReact, localReact, process.platform === 'win32' ? 'junction' : 'dir')
@@ -30,7 +35,9 @@ function resolveReactRoot() {
     }
     return sharedReact
   }
-  return localReact
+  const mainDependencies = join(mainRepoRoot, 'node_modules')
+  if (valid(mainDependencies)) return mainDependencies
+  throw new Error('未找到 React 和 React DOM（react/index.js、react-dom/client.js）；请安装这两个依赖，或通过 STRATAGATE_TEST_REACT_ROOT 指定有效的 node_modules 目录。')
 }
 
 // Core browser suites that reflect the current 0.3.53+ redesigned UI and run

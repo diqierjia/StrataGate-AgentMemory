@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.57
+
+- 固化合并前按风险分层的真库端到端实操规范并强化浏览器 E2E 体检脚手架卫生校验（PR #305）：
+  - **三档风险分层验证规范**：更新 `AGENTS.md` 与 `scripts/worktree-slots.mjs`（`buildWorkerPrompt`）及对应单测，明确实质性业务与前端改动须基于本分支 `.tgz` 候选包在隔离 DSH 中加载真实非空旧库影子副本跑通真实用户路径（核对原库 SHA-256 零变动、汇报实操/观测/未覆盖边界并按根因沉淀 E2E 回归），同时允许纯提示词措辞/文案等极小低风险改动免跑重型真库流程并说明低风险依据，纯非业务改动（`🔧`）免除业务 E2E；
+  - **浏览器 E2E 脚手架卫生加固**：在 `scripts/run-browser-tests.mjs` 中校验 React 与 React DOM 实际入口文件并补充主库依赖回退及清晰报错；在 `scripts/test-surface-real-dsh-browser.mjs` 中将真实原库 SHA-256 核验移入 `finally` 兜底，并在等待会话跳转按钮前补充工作区切换与诊断断言。
+
 ## 0.4.56
 
 - 隔离 Knowledge Graph / Elements 关闭态存储与调度读写，在完整保留所有图谱功能、开关、UI 与历史数据的前提下实现关闭态零图谱 SQL 打扰（PR #300）：
