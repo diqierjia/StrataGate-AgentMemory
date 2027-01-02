@@ -485,16 +485,29 @@ async function main() {
       await shortTab.click()
       await page.waitForTimeout(1200)
       if (compactedTarget) {
-        const select = page.locator('select').filter({ has: page.locator(`option[value="${compactedTarget.block.thread_id}"]`) }).first()
-        if (await select.count()) {
-          await select.selectOption(compactedTarget.block.thread_id)
-          await page.waitForTimeout(1000)
-          const bodyText = await page.locator('body').innerText()
-          assert(bodyText.includes('已压缩'), 'Expected UI to render 已压缩 for host-compacted block')
+        const workspace = page.locator('select.sg-project-select')
+        const conversations = page.locator('select[aria-label="当前对话"]')
+        const targetThread = compactedTarget.block.thread_id
+        const targetNamespace = compactedTarget.block.namespace
+        const hasTarget = async () => conversations.locator('option').evaluateAll((options, id) => options.some((option) => option.value === id), targetThread)
+        if (!(await hasTarget())) {
+          const workspaceOptions = await workspace.locator('option').evaluateAll((options) => options.map((option) => option.value))
+          if (workspaceOptions.includes(targetNamespace)) {
+            await workspace.selectOption(targetNamespace)
+            await page.waitForFunction(({ id }) => Array.from(document.querySelectorAll('select[aria-label="当前对话"] option')).some((option) => option.value === id), { id: targetThread }, { timeout: 10_000 }).catch(() => {})
+          }
         }
+        const diagnostics = `workspace=${await workspace.inputValue().catch(() => '<missing>')}, conversationOptions=${await conversations.locator('option').count()}, jumpExists=${await page.locator('button.sg-conversation-jump').count() > 0}, targetWorkspace=${targetNamespace}, targetThread=${targetThread}`
+        assert(await hasTarget(), `Target conversation missing from current workspace: ${diagnostics}`)
+        await conversations.selectOption(targetThread)
+        await page.waitForTimeout(1000)
+        const bodyText = await page.locator('body').innerText()
+        assert(bodyText.includes('已压缩'), `Expected UI to render 已压缩 for host-compacted block; ${diagnostics}`)
       }
       // Verify one-click jump button navigates back to the selected conversation
       const jumpBtn = page.locator('button.sg-conversation-jump').first()
+      const diagnostics = `workspace=${await page.locator('select.sg-project-select').inputValue().catch(() => '<missing>')}, conversationOptions=${await page.locator('select[aria-label="当前对话"] option').count()}, jumpExists=${await jumpBtn.count() > 0}`
+      assert(await jumpBtn.count(), `Conversation jump unavailable: ${diagnostics}`)
       await jumpBtn.waitFor({ state: 'visible', timeout: 10_000 })
       await jumpBtn.click()
       await page.waitForTimeout(1500)
@@ -503,16 +516,18 @@ async function main() {
       console.log('[test:e2e-surface-real] PASS headless browser UI + 前往对话 navigation verification')
     }
   } finally {
-    if (browser) await browser.close().catch(() => {})
-    if (dsh?.child?.pid) killTree(dsh.child.pid)
-    await new Promise((r) => setTimeout(r, 600))
-    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 })
-  }
-
-  if (hasRealDb) {
-    const afterHashes = { db: fileSha256(realDb), wal: fileSha256(`${realDb}-wal`), shm: fileSha256(`${realDb}-shm`) }
-    assert.deepEqual(afterHashes, beforeHashes, 'CRITICAL: Real memory.db hash changed during isolated test!')
-    console.log('[test:e2e-surface-real] PASS real memory.db SHA-256 unchanged.')
+    try {
+      if (browser) await browser.close().catch(() => {})
+      if (dsh?.child?.pid) killTree(dsh.child.pid)
+      await new Promise((r) => setTimeout(r, 600))
+      rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 })
+    } finally {
+      if (hasRealDb) {
+        const afterHashes = { db: fileSha256(realDb), wal: fileSha256(`${realDb}-wal`), shm: fileSha256(`${realDb}-shm`) }
+        assert.deepEqual(afterHashes, beforeHashes, 'CRITICAL: Real memory.db hash changed during isolated test!')
+        console.log('[test:e2e-surface-real] PASS real memory.db SHA-256 unchanged.')
+      }
+    }
   }
 }
 

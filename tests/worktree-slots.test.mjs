@@ -163,6 +163,12 @@ test('buildWorkerPrompt includes queue guidance and respects --chore vs --fronte
   assert.match(chorePrompt, /0\.3\.64/)
   assert.match(chorePrompt, /【待发版<版本号>🔧】补充排队提醒/)
   assert.doesNotMatch(chorePrompt, /对比截图/)
+  assert.doesNotMatch(chorePrompt, /真实非空旧库影子副本|E2E 回归测试/)
+
+  const businessPrompt = buildWorkerPrompt({ slot: 3, title: '修复核心逻辑', frontend: false, chore: false, branch: 'codex/core', path: 'C:/repo/core' }, '', queueInfo)
+  const required = [/\.tgz/, /真实非空旧库影子副本/, /SHA-256/, /实操场景/, /真实影子库观测结果/, /未覆盖边界/, /E2E 回归测试/]
+  for (const pattern of required) assert.match(businessPrompt, pattern)
+  assert.doesNotMatch(businessPrompt, /对比截图/)
 
   const frontendPrompt = buildWorkerPrompt(
     {
@@ -177,8 +183,11 @@ test('buildWorkerPrompt includes queue guidance and respects --chore vs --fronte
     queueInfo,
   )
   assert.match(frontendPrompt, /前端任务 🎨/)
+  for (const pattern of required) assert.match(frontendPrompt, pattern)
   assert.match(frontendPrompt, /对比截图/)
   assert.match(frontendPrompt, /【待发版<版本号>🎨】调整按钮样式/)
+  const frontendChorePrompt = buildWorkerPrompt({ slot: 4, title: '界面脚手架', frontend: true, chore: true, branch: 'codex/ui-chore', path: 'C:/repo/ui-chore' }, '', queueInfo)
+  for (const pattern of [...required, /对比截图/]) assert.match(frontendChorePrompt, pattern)
 })
 
 test('CLI create, claim, bind, queue, status, and release persist chore and exit 0 on warnings', () => {

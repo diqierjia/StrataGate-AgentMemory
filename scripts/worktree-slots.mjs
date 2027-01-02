@@ -717,6 +717,7 @@ export function buildWorkerPrompt(entry, bugDetail = '', queueInfo = null) {
   const detail = String(bugDetail || entry.title || '').trim()
   const isFrontend = Boolean(entry.frontend)
   const isChore = Boolean(entry.chore)
+  const e2eRequirement = isChore && !isFrontend ? '' : `（必须用本分支打出的 .tgz 候选包（非正式发布），在隔离 DSH 中加载真实非空旧库影子副本跑通完整真实用户路径实操，严禁碰原库，退出前清光隔离进程并校验原库 SHA-256 零变动；${isFrontend ? '隔离实测通过后装入桌面版 DeepSeek Harness 实机核验并交付修改前后合并红框对比截图；' : ''}验收汇报必须写清实操场景步骤、真实影子库观测结果与未覆盖边界，并把真实坑按根因沉淀为 E2E 回归测试）`
   const roleBadges = [isFrontend ? '前端任务 🎨' : '', isChore ? '非业务代码任务 🔧' : ''].filter(Boolean)
   const roleSuffix = roleBadges.length ? `（${roleBadges.join(' · ')}）` : ''
   const pendingReleaseTitle = formatThreadTitle(entry.slot, entry.title, {
@@ -757,7 +758,7 @@ export function buildWorkerPrompt(entry, bugDetail = '', queueInfo = null) {
     `1. 全程在 \`${entry.path}\` 下定位并修复该问题，不要混入其他工位或主目录的改动。`,
     `2. 每次向用户汇报开头第一行必须输出工位状态（可运行 \`node scripts/worktree-slots.mjs status --path "${entry.path}"\` 获取）：\`当前并行工位：共 N 个 ｜ 我是【${entry.slot} 号工位】\`。`,
     `3. 阶段进展变化时，用 \`node scripts/worktree-slots.mjs claim --path "${entry.path}" --slot ${entry.slot} --state "<当前状态>"\` 更新工位状态（如“排查中”、“本地测试通过·待验收”）。`,
-    `4. 修复完成后跑通对应单测/检查${isChore && !isFrontend ? '' : '（凡涉及前端或界面展示的改动，必须先打出 `.tgz` 候选包而非正式发布，装入桌面版 DeepSeek Harness，用 computer use 基于有旧数据的非空真实库端到端实测并看图确认；交付用户验收时必须直接展示修改前与修改后的对比截图）'}。本仓库遵循**一个 PR 一个独立版本**（不设免发版特例）与**并行开发、顺序合并**（前面独立同时开发，最后严禁多工位并发合入 \`main\`）：等待用户 \`pass\` 并确认轮到自己顺序合并后，先基于最新 \`origin/main\` 变基并递增 \`package.json\`、\`package-lock.json\`、\`CHANGELOG.md\` 为**全新的独立版本号**（当前建议 \`${nextVerExample}\`，严禁与前序待发版单或其他工位共用同一版本号）再合入 \`main\`，随后优先在主目录或其它安全目录执行 \`node scripts/worktree-slots.mjs release ${entry.slot} --remove\` 一步安全拆除 \`node_modules\` junction 并删除工作树（或先运行 \`node scripts/worktree-slots.mjs release ${entry.slot}\` 自动拆联接后再 \`git worktree remove\`；严禁对仍含 \`node_modules\` junction 的工作树直接运行 \`git worktree remove --force\`，以免钻穿联接清空主目录 \`node_modules\`），并调用 \`set_thread_title\` 去掉工位号改为 \`${pendingReleaseTitle}\`（\`<版本号>\` 取本单独占的新版本号末位，如 \`${nextPatchHint}\`；正式发版后改为 \`已发版\`；${titleTagNote}）。`,
+    `4. 修复完成后跑通对应单测/检查${e2eRequirement}。本仓库遵循**一个 PR 一个独立版本**（不设免发版特例）与**并行开发、顺序合并**（前面独立同时开发，最后严禁多工位并发合入 \`main\`）：等待用户 \`pass\` 并确认轮到自己顺序合并后，先基于最新 \`origin/main\` 变基并递增 \`package.json\`、\`package-lock.json\`、\`CHANGELOG.md\` 为**全新的独立版本号**（当前建议 \`${nextVerExample}\`，严禁与前序待发版单或其他工位共用同一版本号）再合入 \`main\`，随后优先在主目录或其它安全目录执行 \`node scripts/worktree-slots.mjs release ${entry.slot} --remove\` 一步安全拆除 \`node_modules\` junction 并删除工作树（或先运行 \`node scripts/worktree-slots.mjs release ${entry.slot}\` 自动拆联接后再 \`git worktree remove\`；严禁对仍含 \`node_modules\` junction 的工作树直接运行 \`git worktree remove --force\`，以免钻穿联接清空主目录 \`node_modules\`），并调用 \`set_thread_title\` 去掉工位号改为 \`${pendingReleaseTitle}\`（\`<版本号>\` 取本单独占的新版本号末位，如 \`${nextPatchHint}\`；正式发版后改为 \`已发版\`；${titleTagNote}）。`,
   ].filter(Boolean).join('\n')
 }
 
