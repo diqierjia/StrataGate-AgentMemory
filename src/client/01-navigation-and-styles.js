@@ -1110,7 +1110,7 @@ window.__ModuleLoader__.load({
       /* Empty rows stay quiet: muted "未填写" plus the existing chevron. */
       .sg-memory .sg-profile-group .sg-profile-value.empty{opacity:1;color:var(--sg-muted);font-size:12.5px}
       .sg-memory .sg-profile-group .sg-profile-content{display:block}
-      .sg-memory .sg-profile-group .sg-profile-action{display:none}
+      .sg-memory .sg-profile-group .sg-profile-summary>.sg-profile-action{display:none}
       .sg-memory .sg-profile-group .sg-profile-chev{color:var(--sg-muted);font-size:16px;line-height:1}
       .sg-memory .sg-profile-group .sg-profile-used{justify-self:end}
       .sg-memory .sg-profile-group .sg-profile-editor{padding:6px 0 0}
@@ -1120,8 +1120,14 @@ window.__ModuleLoader__.load({
       .sg-memory .sg-profile-group .sg-profile-editor-foot{margin-top:8px;font-size:11.5px;color:var(--sg-muted)}
       .sg-memory .sg-profile-group .sg-profile-actions .sg-save-button{background:var(--sg-text);color:var(--sg-page);border-radius:6px}
       .sg-memory .sg-profile-group .sg-profile-actions .sg-quiet-button{color:var(--sg-muted)}
+      .sg-memory .sg-profile-group .sg-profile-conflict{display:flex;flex-wrap:wrap;align-items:center;gap:5px 8px;margin:8px 0 0;font-size:12px;line-height:1.5}
+      .sg-memory .sg-profile-group .sg-profile-editor .sg-profile-save-feedback{display:grid;justify-items:start;gap:5px;margin:8px 0 0;font-size:12px;line-height:1.5}
+      .sg-memory .sg-profile-group .sg-profile-row>.sg-profile-save-feedback{display:flex;flex-wrap:wrap;align-items:center;gap:5px 8px;margin:0;padding:0 12px 10px 14px;font-size:12px;line-height:1.5}
       .sg-memory .sg-profile-group .sg-profile-conflict,.sg-memory .sg-profile-group .sg-profile-save-feedback-failed,.sg-memory .sg-profile-group .sg-profile-save-feedback-invalid{color:var(--dsw-alias-state-error-primary,#c42b1c)}
       .sg-memory .sg-profile-group .sg-profile-save-feedback-unknown{color:var(--sg-muted)}
+      .sg-memory .sg-profile-group :is(.sg-profile-conflict,.sg-profile-save-feedback) .sg-profile-action{display:inline-flex;align-items:center;justify-content:center;max-width:100%;min-height:26px;padding:4px 10px;border:1px solid color-mix(in srgb,var(--sg-accent) 30%,var(--sg-border));border-radius:6px;background:color-mix(in srgb,var(--sg-accent) 8%,var(--sg-page));color:var(--sg-accent);font-size:12px;font-weight:550;line-height:1.35;white-space:normal;text-align:left;cursor:pointer}
+      .sg-memory .sg-profile-group :is(.sg-profile-conflict,.sg-profile-save-feedback) .sg-profile-action:hover:not(:disabled){border-color:var(--sg-accent);background:var(--sg-accent-soft)}
+      .sg-memory .sg-profile-group :is(.sg-profile-conflict,.sg-profile-save-feedback) .sg-profile-action:disabled{opacity:.45;cursor:default}
       .sg-profile-head .sg-intro{margin-bottom:0}
       @media (max-width:680px){.sg-pf{grid-template-columns:minmax(0,1fr);row-gap:16px}.sg-pf-col{gap:16px}}
       @container sg-memory (max-width:620px){.sg-pf{grid-template-columns:minmax(0,1fr);row-gap:16px}.sg-pf-col{gap:16px}}
