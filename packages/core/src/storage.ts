@@ -199,7 +199,17 @@ export interface LoadedBlockPayloads {
   l4Readable: string;
 }
 
+export interface LoadedGraphState {
+  graphNodes: GraphNode[];
+  graphEdges: GraphEdge[];
+  graphProjectionJobs: GraphProjectionJob[];
+  elements: ElementCard[];
+  elementProjectionJobs: ElementProjectionJob[];
+}
+
 export interface LoadedStrataGateState {
+  /** True when Graph/Elements rows were omitted by loadLazy while graphEnabled is false. */
+  deferredGraph?: boolean;
   snapshot: StrataGateSnapshot;
   revision: number;
   /** True when the adapter returned a freshly constructed, unshared snapshot graph. */
@@ -272,11 +282,12 @@ export type RecordMutation =
 export interface RecordMutationResult { revision: number; changed: boolean; suppressedGraphJobs?: boolean }
 
 export interface StorageAdapter {
+  loadGraphState?(namespace: string): LoadedGraphState;
   listDreamingReports?(namespace: string): import('./dreaming.js').DreamingReport[];
   /** Read-only adapters never initialize or recover writer-owned state. */
   readonly readonly?: boolean;
-  /** Load durable state. When options.lazy is true, adapters may omit heavy sealed-ready block payloads and report deferred IDs for on-demand hydration. */
-  load(namespace: string, options?: { lazy?: boolean }): Promise<LoadedStrataGateState | null>;
+  /** Load durable state. When options.lazy is true, adapters may omit heavy sealed-ready block payloads (and disabled Graph/Elements state when deferGraph is true) and report deferred flags/IDs for on-demand hydration. */
+  load(namespace: string, options?: { lazy?: boolean; deferGraph?: boolean }): Promise<LoadedStrataGateState | null>;
   /** Synchronously hydrate l3Condensed and l4Readable for specific block IDs. */
   loadBlockPayloads?(namespace: string, blockIds: readonly string[]): Map<string, LoadedBlockPayloads>;
   /** Synchronously hydrate toolCalls for specific message IDs. */
@@ -287,7 +298,7 @@ export interface StorageAdapter {
   eventQuoteBackfillPending?(namespace: string): boolean;
   markEventQuoteBackfillComplete?(namespace: string): void;
   /** Read running claim metadata at one durable revision, without memory history. */
-  loadDerivationLeases?(namespace: string): Promise<LoadedDerivationLeases | null>;
+  loadDerivationLeases?(namespace: string, options?: { omitGraph?: boolean }): Promise<LoadedDerivationLeases | null>;
   save(
     namespace: string,
     snapshot: StrataGateSnapshot,

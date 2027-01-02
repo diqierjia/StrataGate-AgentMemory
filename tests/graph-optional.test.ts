@@ -1,6 +1,8 @@
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fork } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { StrataGate } from '@diqier/stratagate'
 import type { DshModelBridge } from '../src/llm.js'
@@ -34,6 +36,28 @@ async function poll(value: StrataGateRuntime) { await (value as unknown as { run
 async function enable(value: StrataGateRuntime) { const preview = await value.adminGraphControl('preview') as { token: string; pending: number }; await value.adminGraphControl('enable', preview.token); return preview }
 
 describe('installation Graph toggle', () => {
+  it('wakes an already indexed worker in another OS process after Graph is enabled', async () => {
+    const database = await path(); await seed(database, 1)
+    const child = fork(fileURLToPath(new URL('./graph-process-worker.cjs', import.meta.url)), [database, new URL('../src/runtime.ts', import.meta.url).href], { silent: true })
+    let stderr = ''
+    child.stderr?.on('data', data => { stderr += data })
+    const receive = () => new Promise<any>((resolve, reject) => {
+      child.once('message', resolve); child.once('error', reject)
+      child.once('exit', code => reject(new Error(`worker exited ${code}: ${stderr}`)))
+    })
+    try {
+      expect(await receive()).toMatchObject({ ready: true })
+      const pollChild = async () => { const result = receive(); child.send({ command: 'poll' }); return result }
+      expect(await pollChild()).toMatchObject({ graphQueries: 0, calls: 0 })
+      const b = runtime(database)
+      await enable(b)
+      expect(await pollChild()).toMatchObject({ calls: 1 })
+      expect((await b.adminSnapshot('project'))!.graphProjectionJobs.some(job => job.status === 'completed')).toBe(true)
+    } finally {
+      if (child.exitCode === null) await new Promise<void>(resolve => { child.once('exit', () => resolve()); child.send({ command: 'close' }) })
+    }
+  }, 20_000)
+
   it('starts approved history in an already-open session without requiring restart or repeating extraction', async () => {
     const database = await path(); const model = vi.fn(async () => empty); const value = runtime(database, model)
     const session = { id: 'live', header: { id: 'live', version: 0, createdAt: 0 }, snapshotEvents: () => [], eventAt: () => undefined } as never

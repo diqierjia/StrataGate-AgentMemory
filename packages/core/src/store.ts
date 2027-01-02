@@ -470,6 +470,8 @@ export class StrataGate {
   private readonly eventSearchCache = new EventSearchCache();
   private readonly agentEvents: EventCard[] = [];
   private readonly elements: ElementCard[] = [];
+  private deferredGraph = false;
+  private activeMutationBefore: StrataGateSnapshot | undefined;
   private readonly graphNodes: GraphNode[] = [];
   private readonly graphEdges: GraphEdge[] = [];
   private readonly extractionJobs = new Map<string, ExtractionJob>();
@@ -588,8 +590,9 @@ export class StrataGate {
   static async openWithStorage(options: PersistentStrataGateOptions): Promise<StrataGate> {
     const namespace = options.namespace.trim();
     if (!namespace) throw new TypeError('Storage namespace must not be empty');
-    let loaded = await options.storage.load(namespace, { lazy: true });
-    if (loaded && ((loaded.deferredBlockPayloadIds?.length && !options.storage.loadBlockPayloads)
+    let loaded = await options.storage.load(namespace, options.disableElementProjection === true ? { lazy: true, deferGraph: true } : { lazy: true });
+    if (loaded && ((loaded.deferredGraph && !options.storage.loadGraphState)
+      || (loaded.deferredBlockPayloadIds?.length && !options.storage.loadBlockPayloads)
       || (loaded.deferredToolCallMessageIds?.length && !options.storage.loadMessageToolCalls)
       || (loaded.deferredContentMessageIds?.length && !options.storage.loadMessageContents))) {
       loaded = await options.storage.load(namespace);
@@ -667,6 +670,10 @@ export class StrataGate {
           }
           deferredContentIds = [];
         }
+        if (loaded.deferredGraph && options.storage.loadGraphState) {
+          Object.assign(loadedSnapshot, options.storage.loadGraphState(namespace));
+          loaded.deferredGraph = false;
+        }
         loadedRevision = await options.storage.save(namespace, loadedSnapshot, loadedRevision);
       }
     }
@@ -697,7 +704,7 @@ export class StrataGate {
     memory.storage = options.storage;
     memory.namespace = namespace;
     if (loaded && loadedSnapshot) {
-      memory.restoreSnapshot(loadedSnapshot, true, true);
+      memory.restoreSnapshot(loadedSnapshot, true, true, Boolean(loaded.deferredGraph));
       memory.setDeferredPayloads(deferredBlockIds, deferredToolCallIds, deferredContentIds);
       memory.graphEnabledValue = loadedSnapshot.graphEnabled === true;
       memory.revision = loadedRevision;
@@ -718,7 +725,7 @@ export class StrataGate {
     }
     if (loaded && loadedSnapshot) {
       /* Legacy element projection has no concurrent DSH worker. */
-      const interruptedProjections = [...memory.elementProjectionJobs.values()]
+      const interruptedProjections = memory.disableElementProjection ? [] : [...memory.elementProjectionJobs.values()]
         .filter((job) => job.status === 'running');
       if (interruptedProjections.length > 0) {
         await memory.commitMutation(() => {
@@ -730,9 +737,9 @@ export class StrataGate {
           }
         });
       }
-      const covered = new Set(memory.listGraphProjectionJobs()
-        .filter((job) => job.projectorVersion === KNOWLEDGE_GRAPH_PROJECTOR_VERSION).flatMap((job) => job.sourceEventIds));
       const graphPolicy = memory.currentGraphPolicy();
+      const covered = new Set((graphPolicy.enabled ? memory.listGraphProjectionJobs() : [])
+        .filter((job) => job.projectorVersion === KNOWLEDGE_GRAPH_PROJECTOR_VERSION).flatMap((job) => job.sourceEventIds));
       const eventById = new Map(memory.listAllEvents().map(event => [event.id, event]));
       const approved = new Set(graphPolicy.backfillEventIds ?? []);
       if (memory.graphCanProcess() && memory.graphProjector && (memory.listGraphProjectionJobs().some((job) => graphProjectionNeedsRecovery(job, memory.listAllEvents())
@@ -845,7 +852,7 @@ export class StrataGate {
     try {
       let forceSameRevision = false;
       if (this.storage.loadDerivationLeases) {
-        const durable = await this.storage.loadDerivationLeases(this.namespace);
+        const durable = await this.storage.loadDerivationLeases(this.namespace, { omitGraph: this.deferredGraph });
         if (!durable) return false;
         if (durable.revision === this.revision) {
           const running = [];
@@ -873,14 +880,15 @@ export class StrataGate {
           forceSameRevision = true;
         }
       }
-      let loaded = await this.storage.load(this.namespace, { lazy: true });
-      if (loaded && ((loaded.deferredBlockPayloadIds?.length && !this.storage.loadBlockPayloads)
+      let loaded = await this.storage.load(this.namespace, this.disableElementProjection ? { lazy: true, deferGraph: true } : { lazy: true });
+      if (loaded && ((loaded.deferredGraph && !this.storage.loadGraphState)
+        || (loaded.deferredBlockPayloadIds?.length && !this.storage.loadBlockPayloads)
         || (loaded.deferredToolCallMessageIds?.length && !this.storage.loadMessageToolCalls)
         || (loaded.deferredContentMessageIds?.length && !this.storage.loadMessageContents))) {
         loaded = await this.storage.load(this.namespace);
       }
       if (!loaded || (loaded.revision === this.revision && !forceSameRevision)) return false;
-      this.restoreSnapshot(loaded.snapshot, true, loaded.owned === true);
+      this.restoreSnapshot(loaded.snapshot, true, loaded.owned === true, Boolean(loaded.deferredGraph));
       this.setDeferredPayloads(loaded.deferredBlockPayloadIds ?? [], loaded.deferredToolCallMessageIds ?? [], loaded.deferredContentMessageIds ?? []);
       this.revision = loaded.revision;
       return true;
@@ -1036,14 +1044,17 @@ export class StrataGate {
   }
 
   listElements(): readonly ElementCard[] {
+    this.ensureGraphLoaded();
     return this.elements;
   }
 
   listGraphNodes(): readonly GraphNode[] {
+    this.ensureGraphLoaded();
     return this.graphNodes;
   }
 
   listGraphEdges(): readonly GraphEdge[] {
+    this.ensureGraphLoaded();
     return this.graphEdges;
   }
 
@@ -1065,6 +1076,7 @@ export class StrataGate {
   }
 
   async deferFailedJob(ref: FailedJobRef, reason: string, version: string, claim: { id: string; owner: string; epoch: number }): Promise<boolean> {
+    if (ref.kind === 'graph-projection') this.ensureGraphLoaded();
     return this.commitMutation(() => {
       const state = this.topicDirectory.snapshot();
       const run = state.dreaming;
@@ -1087,6 +1099,7 @@ export class StrataGate {
 
   /** Mark failure notices as resolved while retaining their error and source data. */
   async dismissFailedJobs(refs?: readonly FailedJobRef[]): Promise<number> {
+    if (!refs || refs.some(ref => ref.kind === 'graph-projection')) this.ensureGraphLoaded();
     return this.commitMutation(() => {
       const wanted = refs ? new Set(refs.map(ref => `${ref.kind}\0${ref.id}`)) : null;
       const matches = (kind: FailedJobRef['kind'], id: string) => !wanted || wanted.has(`${kind}\0${id}`);
@@ -1110,6 +1123,7 @@ export class StrataGate {
   }
 
   async settleStaleFailedJobs(): Promise<number> {
+    this.ensureGraphLoaded();
     const stale = staleFailedJobs({
       ...this.snapshotView(false),
       memoryTopicState: this.topicDirectory.snapshot(this.listAllEvents()),
@@ -1197,6 +1211,7 @@ export class StrataGate {
 
   /** Retry exactly one failed Graph projection batch. */
   async retryGraphProjection(id: string, singleAttempt = false): Promise<{ nodeIds: string[]; edgeIds: string[] }> {
+    this.ensureGraphLoaded();
     if (!this.graphCanProcess()) throw new Error('Knowledge Graph processing is disabled or paused');
     const jobId = id.trim();
     if (!jobId) throw new TypeError('Graph projection id must not be empty');
@@ -1252,10 +1267,12 @@ export class StrataGate {
   }
 
   listElementProjectionJobs(): readonly ElementProjectionJob[] {
+    this.ensureGraphLoaded();
     return [...this.elementProjectionJobs.values()];
   }
 
   listGraphProjectionJobs(): readonly GraphProjectionJob[] {
+    this.ensureGraphLoaded();
     return [...this.graphProjectionJobs.values()];
   }
 
@@ -1848,6 +1865,7 @@ export class StrataGate {
   }
 
   private invalidateDreamingProjections(affected: Set<string>): void {
+    this.ensureGraphLoaded();
     const keep = (ids: readonly string[]) => ids.filter(id => !affected.has(id));
     const graphRetry: string[] = [], elementRetry: string[] = [];
     for (const [id, job] of this.graphProjectionJobs) if (job.sourceEventIds.some(source => affected.has(source))) {
@@ -1861,6 +1879,8 @@ export class StrataGate {
       else { this.elementProjectionJobs.delete(id); for (const item of remaining) elementRetry.push(item); }
     }
     for (const element of this.elements) {
+      if (!element.sourceEventIds.some(id => affected.has(id))
+        && !element.facts.some(fact => fact.sourceEventIds.some(id => affected.has(id)))) continue;
       element.sourceEventIds = keep(element.sourceEventIds);
       element.facts = element.facts.flatMap(fact => {
         const sourceEventIds = keep(fact.sourceEventIds);
@@ -2177,9 +2197,24 @@ export class StrataGate {
 
   private hydrationBaselines(extra: readonly StrataGateSnapshot[] = []): StrataGateSnapshot[] {
     const snapshots = new Set(extra);
+    if (this.activeMutationBefore) snapshots.add(this.activeMutationBefore);
     if (this.committedMetadata) snapshots.add(this.committedMetadata);
     if (this.savingMetadata) snapshots.add(this.savingMetadata);
     return [...snapshots];
+  }
+
+  private ensureGraphLoaded(extraSnapshots?: readonly StrataGateSnapshot[]): void {
+    if (!this.deferredGraph || !this.storage?.loadGraphState || !this.namespace) return;
+    const loaded = this.storage.loadGraphState(this.namespace);
+    replaceArray(this.graphNodes, loaded.graphNodes);
+    replaceArray(this.graphEdges, loaded.graphEdges);
+    replaceArray(this.elements, loaded.elements);
+    this.graphProjectionJobs.clear();
+    for (const job of loaded.graphProjectionJobs) this.graphProjectionJobs.set(job.id, job);
+    this.elementProjectionJobs.clear();
+    for (const job of loaded.elementProjectionJobs) this.elementProjectionJobs.set(job.id, job);
+    for (const snapshot of this.hydrationBaselines(extraSnapshots)) Object.assign(snapshot, structuredClone(loaded));
+    this.deferredGraph = false;
   }
 
   private hydrateBlockPayloads(blockIds: readonly string[], extraSnapshots?: readonly StrataGateSnapshot[], allowEvict = true): void {
@@ -2336,6 +2371,7 @@ export class StrataGate {
   }
 
   exportSnapshot(): StrataGateSnapshot {
+    this.ensureGraphLoaded();
     try {
       this.hydrateAllDeferredPayloads();
       return cloneSnapshot({ ...this.snapshotView(), memoryTopicState: this.topicDirectory.snapshot(this.listAllEvents()) });
@@ -3125,6 +3161,7 @@ export class StrataGate {
   }
 
   async undoExternalMemoryImport(sourceBlockId: string): Promise<ExternalMemoryUndoResult> {
+    this.ensureGraphLoaded();
     const id = sourceBlockId.trim();
     if (!id) throw new TypeError('External memory source block ID must not be empty');
     return this.commitMutation(() => {
@@ -3394,6 +3431,7 @@ export class StrataGate {
   }
 
   async claimNextElementProjection(): Promise<ElementProjectionContext | null> {
+    this.ensureGraphLoaded();
     return this.commitMutation(() => {
       const job = [...this.elementProjectionJobs.values()]
         .filter((candidate) => candidate.attempts < DERIVATION_MAX_ATTEMPTS
@@ -3421,6 +3459,7 @@ export class StrataGate {
   }
 
   async completeElementProjection(jobId: string, result: ElementProjectionResult): Promise<ElementCard[]> {
+    this.ensureGraphLoaded();
     return this.commitMutation(() => {
       const job = this.requireElementProjectionJob(jobId);
       if (job.status === 'completed') {
@@ -3452,6 +3491,7 @@ export class StrataGate {
   }
 
   async failElementProjection(jobId: string, error: unknown): Promise<void> {
+    this.ensureGraphLoaded();
     await this.commitMutation(() => {
       const job = this.requireElementProjectionJob(jobId);
       if (job.status === 'completed') return;
@@ -3464,6 +3504,7 @@ export class StrataGate {
 
   /** Explicitly restore a failed Element projection after its cause is fixed. */
   async retryElementProjection(jobId: string): Promise<void> {
+    this.ensureGraphLoaded();
     await this.commitMutation(() => {
       const job = this.requireElementProjectionJob(jobId);
       if (job.status !== 'failed') throw new Error(`Element projection ${job.id} is ${job.status}, not failed`);
@@ -3574,6 +3615,7 @@ export class StrataGate {
   }
 
   async completeGraphProjection(jobId: string, result: GraphProjectionResult, claimToken?: string): Promise<{ nodeIds: string[]; edgeIds: string[] }> {
+    this.ensureGraphLoaded();
     const epoch = this.requireGraphProjectionJob(jobId).claimEpoch ?? this.currentGraphPolicy().epoch;
     return this.commitMutation(() => {
       this.assertGraphEpoch(epoch);
@@ -3606,6 +3648,7 @@ export class StrataGate {
   }
 
   async failGraphProjection(jobId: string, error: unknown, claimToken?: string): Promise<void> {
+    this.ensureGraphLoaded();
     if (!this.graphCanProcess()) return;
     const epoch = this.requireGraphProjectionJob(jobId).claimEpoch ?? this.currentGraphPolicy().epoch;
     if (epoch !== this.currentGraphPolicy().epoch) return;
@@ -3622,6 +3665,7 @@ export class StrataGate {
   }
 
   async searchElements(query: string, options: ElementSearchOptions = {}): Promise<ElementSearchResult[]> {
+    this.ensureGraphLoaded();
     const normalizedName = normalizeSearchText(options.name ?? '');
     const candidates = this.elements.flatMap((element) => element.facts.map((fact) => ({
       id: fact.id,
@@ -3685,6 +3729,7 @@ export class StrataGate {
   }
 
   expandElement(id: string, at?: string): ElementCard {
+    this.ensureGraphLoaded();
     const element = this.elements.find((candidate) => candidate.id === id);
     if (!element) throw new Error(`Unknown element: ${id}`);
     return elementViewAt(element, at);
@@ -3961,6 +4006,7 @@ export class StrataGate {
       : refs as MemoryUseRefs;
     const requestedEventIds = [...new Set(normalizedRefs.eventIds ?? [])];
     const requestedElementIds = [...new Set(normalizedRefs.elementIds ?? [])];
+    if (requestedElementIds.length > 0) this.ensureGraphLoaded();
     const audit = options.audit === undefined ? undefined : structuredClone(options.audit);
     const recordUseInMemory = (): void => {
       const now = toUtc8Iso(this.now());
@@ -4160,6 +4206,7 @@ export class StrataGate {
   }
 
   private duplicateReviewSlice(): DuplicateReviewSlice {
+    this.ensureGraphLoaded();
     return {
       events: structuredClone(this.events), agentEvents: structuredClone(this.agentEvents),
       elementProjectionJobs: structuredClone([...this.elementProjectionJobs.values()]),
@@ -4221,6 +4268,7 @@ export class StrataGate {
 
   /** Restore only this operation's changed records. Unrelated writes and original evidence survive. */
   async undoDuplicateReview(undo: DuplicateReviewUndo): Promise<boolean> {
+    this.ensureGraphLoaded();
     return this.commitMutation(() => {
       const current = this.duplicateReviewSlice();
       const find = ({ collection, id }: DuplicateReviewUndo['changes'][number]) => current[collection]?.find(value => value.id === id);
@@ -4278,6 +4326,7 @@ export class StrataGate {
 
   /** Mutation queue must already be held; extraction saves its new card and old-card archive together. */
   private archiveDuplicateEventInMemory(pair: EventDuplicatePair, keepId: string, queueProjections = true, consolidate = false, draft?: EventMergeDraft, manual = false): boolean {
+    this.ensureGraphLoaded();
     if (keepId !== pair.leftId && keepId !== pair.rightId) throw new TypeError('Keeper must belong to the reviewed pair');
     const left = this.requireEvent(pair.leftId); const right = this.requireEvent(pair.rightId);
     const kept = keepId === left.id ? left : right; const duplicate = kept === left ? right : left;
@@ -4992,6 +5041,7 @@ export class StrataGate {
   /** Use the same Event-authoritative visibility boundary as Graph search. */
   hasSearchableGraphNodes(): boolean {
     if (!this.graphEnabled) return false;
+    this.ensureGraphLoaded();
     const events = this.listAllEvents();
     const index = buildGraphViewIndex(this.graphEdges, events);
     return this.graphNodes.some((node) => effectiveGraphNodeView(node, this.graphEdges, events, index) !== null);
@@ -4999,6 +5049,7 @@ export class StrataGate {
 
   async searchGraphNodes(query: string, limit = 8): Promise<GraphNodeSearchResult[]> {
     if (!this.graphEnabled) return [];
+    this.ensureGraphLoaded();
     const queryTokens = [...new Set(searchTokens(query))];
     if (!queryTokens.length || !this.graphNodes.length) return [];
     const events = this.listAllEvents();
@@ -5015,6 +5066,7 @@ export class StrataGate {
 
   private queueGraphProjection(sourceEventIds: readonly string[], priority: number): void {
     if (!this.graphProjector || !this.graphCanProcess()) return;
+    this.ensureGraphLoaded();
     const completed = new Set([...this.graphProjectionJobs.values()]
       .filter((job) => job.projectorVersion === KNOWLEDGE_GRAPH_PROJECTOR_VERSION && job.status === 'completed')
       .flatMap((job) => job.sourceEventIds));
@@ -5040,6 +5092,7 @@ export class StrataGate {
 
   private async prepareGraphWork(): Promise<void> {
     if (!this.graphCanProcess() || !this.graphProjector) return;
+    this.ensureGraphLoaded();
     const policy = this.currentGraphPolicy();
     const eventById = new Map(this.listAllEvents().map(event => [event.id, event]));
     const approved = new Set(policy.backfillEventIds ?? []);
@@ -6025,6 +6078,8 @@ export class StrataGate {
     }
 
     const before = captureMutationState(this.snapshotView(), this.canReuseCommittedTopicState());
+    const beforeDeferredGraph = this.deferredGraph;
+    const previousMutationBefore = this.activeMutationBefore;
     const beforeRevision = this.revision;
     const beforeRawUpserts = new Map(this.pendingRawUpserts);
     const beforeRawDeletes = new Set(this.pendingRawDeletes);
@@ -6032,6 +6087,7 @@ export class StrataGate {
     const beforeDeferredTools = [...this.deferredToolCallMessageIds];
     const beforeDeferredContents = [...this.deferredContentMessageIds];
     try {
+      this.activeMutationBefore = before;
       const result = await mutation();
       this.pruneDeletedDeferredPayloads();
       const cached = this.cachedTopicWakeTimes;
@@ -6045,7 +6101,13 @@ export class StrataGate {
       return result;
     } catch (error) {
       this.blockTurnSizeValue = before.blockTurnSize;
-      this.restoreSnapshot(before, false, true);
+      if (beforeDeferredGraph && !this.deferredGraph) {
+        for (const baseline of this.hydrationBaselines([before])) {
+          baseline.graphNodes = []; baseline.graphEdges = []; baseline.graphProjectionJobs = [];
+          baseline.elements = []; baseline.elementProjectionJobs = [];
+        }
+      }
+      this.restoreSnapshot(before, false, true, beforeDeferredGraph);
       this.setDeferredPayloads(beforeDeferredBlocks, beforeDeferredTools, beforeDeferredContents);
       this.revision = beforeRevision;
       this.pendingRawUpserts.clear();
@@ -6053,6 +6115,8 @@ export class StrataGate {
       this.pendingRawDeletes.clear();
       for (const id of beforeRawDeletes) this.pendingRawDeletes.add(id);
       throw error;
+    } finally {
+      this.activeMutationBefore = previousMutationBefore;
     }
   }
 
@@ -6069,6 +6133,9 @@ export class StrataGate {
 
   private async persist(before?: StrataGateSnapshot, graphEpoch?: number): Promise<void> {
     if (!this.storage || !this.namespace) return;
+    if (this.deferredGraph && (!before || !this.storage.saveChanges || !this.storage.supportsDeferredChanges)) {
+      this.ensureGraphLoaded(before ? [before] : undefined);
+    }
     const delta = {
       upsert: [...this.pendingRawUpserts.values()],
       deleteIds: [...this.pendingRawDeletes],
@@ -6133,12 +6200,13 @@ export class StrataGate {
     this.committedTopicRevision = this.topicDirectory.revision;
   }
 
-  private restoreSnapshot(snapshot: StrataGateSnapshot, committed = false, owned = false): void {
+  private restoreSnapshot(snapshot: StrataGateSnapshot, committed = false, owned = false, deferredGraph = false): void {
     this.eventSearchCache.clear();
     const copy = owned ? snapshot : normalizeSnapshot(snapshot);
     if (copy.blockTurnSize !== this.blockTurnSize) {
       throw new Error(`Snapshot blockTurnSize ${copy.blockTurnSize} does not match ${this.blockTurnSize}`);
     }
+    this.deferredGraph = deferredGraph;
     this.deferredBlockPayloadIds.clear();
     this.deferredToolCallMessageIds.clear();
     this.deferredContentMessageIds.clear();
@@ -6213,6 +6281,7 @@ export class StrataGate {
 
   /** Count only events that are not already covered by a current-version job. */
   graphBackfillStatus(): { enabled: boolean; pending: number; running: number; failed: number; total: number } {
+    this.ensureGraphLoaded();
     const events = this.listAllEvents().filter(event => event.status !== 'forgotten' && event.status !== 'archived');
     const covered = new Set([...this.graphProjectionJobs.values()]
       .filter(job => job.projectorVersion === KNOWLEDGE_GRAPH_PROJECTOR_VERSION && job.status === 'completed')
@@ -6224,6 +6293,7 @@ export class StrataGate {
   }
 
   async setGraphEnabled(enabled: boolean, approvedEventIds?: readonly string[]): Promise<{ enabled: boolean; pending: number }> {
+    if (enabled || this.graphEnabledValue) this.ensureGraphLoaded();
     return this.commitMutation(() => {
       if (enabled === this.graphEnabledValue) return this.graphBackfillStatus();
       this.graphEnabledValue = enabled;
@@ -6242,6 +6312,7 @@ export class StrataGate {
   }
 
   graphBackfillEventIds(): string[] {
+    this.ensureGraphLoaded();
     const covered = new Set([...this.graphProjectionJobs.values()].filter(job => job.status === 'completed').flatMap(job => job.sourceEventIds));
     return this.listAllEvents().filter(event => event.status !== 'forgotten' && event.status !== 'archived' && !covered.has(event.id)).map(event => event.id);
   }
@@ -6310,6 +6381,7 @@ export class StrataGate {
     for (const job of this.summaryJobs.values()) {
       if (!blockIds.has(job.blockId) && job.status !== 'failed') throw new Error(`Unknown summary job block in snapshot: ${job.blockId}`);
     }
+    if (!this.deferredGraph) {
     const elementIds = new Set<string>();
     for (const element of this.elements) {
       if (elementIds.has(element.id)) throw new Error(`Duplicate element ID in snapshot: ${element.id}`);
@@ -6374,6 +6446,7 @@ export class StrataGate {
       for (const edgeId of job.edgeIds) if (!graphEdgeIds.has(edgeId)) {
         throw new Error(`Graph projection ${job.id} references unknown edge ${edgeId}`);
       }
+    }
     }
   }
 }

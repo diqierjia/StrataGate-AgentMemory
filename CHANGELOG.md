@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.56
+
+- 隔离 Knowledge Graph / Elements 关闭态存储与调度读写，在完整保留所有图谱功能、开关、UI 与历史数据的前提下实现关闭态零图谱 SQL 打扰（PR #300）：
+  - **按需延迟加载（`deferredGraph`）与透明回填**：扩展 `StorageAdapter.load(ns, { lazy, deferGraph })` 与 `loadGraphState(ns)`（兼容 v15 统一 `memory_item_sources` 与旧 `event_sources`）；DSH 宿主（`disableElementProjection: true`）在 `graph_enabled = 0` 时跳过全部 6 张图谱/Elements 表查询与大 JSON 解析；访问、修改、导出或事件删除/合并/撤销路径通过 `ensureGraphLoaded()` 透明按需加载，并同步维护活跃变更基线与事务回滚语义；
+  - **历史图谱防覆写与零查询调度**：关闭态增量保存与 `commitRecords(memory-use)` 跳过空集合更新，回退全量保存自动先 hydrate 防止覆写历史图谱；`rebuildBackgroundWorkIndex` 在图谱关闭或暂停态跳过 `graph_state.jobs_json`，`mergeDerivationLeases` 无图谱任务时跳过图谱租约读取，`hasSearchableGraphNodes` / `searchGraphNodes` 在关闭态先短路避免误触发加载，并新增跨进程切开关唤醒回归测试。
+
 ## 0.4.55
 
 - 收拢普通会话记忆工具为 4 个核心入口、精准去重系统协议，并将 Persistent Profile 整理交由 Dreaming 按容量限额顺带触发（PR #294）：
