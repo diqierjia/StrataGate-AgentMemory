@@ -896,7 +896,6 @@ export class StrataGateRuntime {
     if (!this.dreamingRuns.size) {
     }
     await this.checkAutomaticDreaming().catch((error: unknown) => this.onIngestError(error))
-    void this.runProfileMaintenance().catch((error: unknown) => this.onIngestError(error))
     let namespaces: string[]
     try {
       if (this.config.database === ':memory:') {
@@ -934,22 +933,35 @@ export class StrataGateRuntime {
       metadata = new DshMetadataStore(this.config.database)
       const now = Date.now()
       const time = this.profileStorage.nextBackgroundWorkAt(false, metadata.topicBootstrapNotBefore(now))
-      // The 3s cap discovers other processes and independently checks Profile maintenance.
+      // The 3s cap discovers other processes.
       // Due-but-busy namespaces wait for their session worker or the next lightweight poll.
       return time !== null && time > now ? Math.min(BACKGROUND_WORKER_INTERVAL_MS, time - now) : BACKGROUND_WORKER_INTERVAL_MS
     } catch (error) { this.onIngestError(error); return BACKGROUND_WORKER_INTERVAL_MS }
     finally { metadata?.close() }
   }
 
-  async runProfileMaintenance(now = Date.now()): Promise<boolean> {
+  profileMaintenanceSignal(now = Date.now()) {
+    return this.profileStore().profileMaintenanceSignal(now)
+  }
+
+  async runProfileMaintenance(now = Date.now(), options?: { signal?: AbortSignal; assertActive?: () => void }): Promise<boolean> {
+    const assertActive = () => {
+      if (this.closed) throw new Error('Host closed')
+      options?.signal?.throwIfAborted()
+      options?.assertActive?.()
+    }
+    assertActive()
     if (this.profileMaintenanceRun) return this.profileMaintenanceRun
     if (this.closed || !this.models.isReady() || !this.profileStore().profileMaintenanceDue(now)) return false
     const run = (async () => {
       const current = this.profileStore().getPersistentProfile()
       try {
-        const proposed = await this.models.runDetached('stratagate-profile-maintenance', () => this.models.maintainProfile(current, this.profileTotalMaxLength))
+        assertActive()
+        const proposed = await this.models.runDetached('stratagate-profile-maintenance', () => this.models.maintainProfile(current, this.profileTotalMaxLength, { assertActive }), options?.signal)
+        assertActive()
         return this.profileStore().applyProfileMaintenance(current, proposed, new Date(now).toISOString())
       } catch (error) {
+        assertActive()
         this.profileStore().recordProfileMaintenanceFailure(current, now)
         throw error
       }
@@ -4174,7 +4186,9 @@ export class StrataGateRuntime {
 
   dreamingDailyUsage(additionalEstimatedTokens = 0, now = Date.now()) {
     const settings = this.dreamingSettings()
-    const usage = this.diagnostics.todayStageUsage('dreamingStep', { now })
+    const dreaming = this.diagnostics.todayStageUsage('dreamingStep', { now })
+    const profile = this.diagnostics.todayStageUsage('profileMaintenance', { now })
+    const usage = { ...dreaming, cacheReadTokens: dreaming.cacheReadTokens + profile.cacheReadTokens, rawReportedTokens: dreaming.rawReportedTokens + profile.rawReportedTokens, reportedTokens: dreaming.reportedTokens + profile.reportedTokens, estimatedTokens: dreaming.estimatedTokens + profile.estimatedTokens, effectiveTokens: dreaming.effectiveTokens + profile.effectiveTokens, calls: dreaming.calls + profile.calls }
     const budgetExceeded = settings.dailyTokenBudget > 0
       && (usage.effectiveTokens + Math.max(0, additionalEstimatedTokens)) >= settings.dailyTokenBudget
     return {
@@ -4971,6 +4985,24 @@ export class StrataGateRuntime {
             this.closed && initial.scope === 'memory',
           )
           return
+        }
+        if (typeof this.profileStore === 'function' && this.profileStore().profileMaintenanceDue()) {
+          try {
+            const budget = this.dreamingDailyUsage()
+            if (!budget.budget || budget.effectiveTokens < budget.budget) {
+              await this.runProfileMaintenance(Date.now(), { signal: controller.signal, assertActive: () => {
+                const reason = this.dreamingAutoStopReason(ready, namespace)
+                if (reason) throw new Error(reason)
+              } })
+            }
+          } catch (error) {
+            if (!controller.signal.aborted && !this.closed && !this.dreamingAutoStopReason(ready, namespace)) this.onIngestError(error)
+          }
+          const profileStop = this.dreamingAutoStopReason(ready, namespace)
+          if (controller.signal.aborted || this.closed || profileStop) {
+            await suspendIfActive(this.closed ? '宿主已关闭，进度已保存' : (profileStop ?? abortReasonText() ?? '任务已暂停，进度已保存'), this.closed && initial.scope === 'memory')
+            return
+          }
         }
         if (this.dreamingHost) {
           await this.dreamingHost.run(namespace, ready, controller.signal)

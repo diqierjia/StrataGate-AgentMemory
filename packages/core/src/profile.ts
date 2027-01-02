@@ -60,16 +60,16 @@ export function validateProfile(profile: PersistentProfile, totalMaxLength = PRO
 }
 
 export function profileMaintenanceDue(profile: PersistentProfile, timeBasisAt: string | null, now = Date.now(), totalMaxLength = PROFILE_TOTAL_MAX_LENGTH): boolean {
+  return profileCapacityMaintenanceStatus(profile, totalMaxLength).due;
+}
+
+export function profileCapacityMaintenanceStatus(profile: PersistentProfile, totalMaxLength = PROFILE_TOTAL_MAX_LENGTH) {
   const lengths = (Object.keys(PROFILE_FIELDS) as ProfileField[]).map((field) => ({ field, length: profileLength(profile[field]) }));
   const total = lengths.reduce((sum, item) => sum + item.length, 0);
   const maintainableLengths = lengths.filter(({ field }) => PROFILE_MAINTAINABLE_FIELDS.includes(field));
-  if (!maintainableLengths.some(({ length }) => length > 0)) return false;
-  // Keep the historical 80% trigger when the default limit is in use; a
-  // custom limit moves the trigger with it instead of firing early forever.
   const totalThreshold = Math.min(PROFILE_MAINTENANCE_TOTAL_THRESHOLD, Math.floor(totalMaxLength * 0.8));
-  return (timeBasisAt !== null && now - Date.parse(timeBasisAt) >= PROFILE_MAINTENANCE_INTERVAL_MS)
-    || total >= totalThreshold
-    || maintainableLengths.some(({ field, length }) => length >= PROFILE_FIELDS[field].maxLength * 0.8);
+  const overloadedFields = maintainableLengths.filter(({ field, length }) => length >= Math.floor(PROFILE_FIELDS[field].maxLength * 0.8)).map(({ field }) => field);
+  return { due: maintainableLengths.some(({ length }) => length > 0) && (total >= totalThreshold || overloadedFields.length > 0), totalLength: total, totalMaxLength, totalThreshold, overloadedFields };
 }
 
 export function renderPersistentProfile(profile: PersistentProfile): string | null {

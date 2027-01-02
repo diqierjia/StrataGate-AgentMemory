@@ -1093,10 +1093,10 @@ Only target.messages may supply new facts, exact quotes, and sourceMessageIds (c
     return { candidates: parsed.candidates, reason: text(raw.reason, parsed.reason) }
   }
 
-  async maintainProfile(profile: PersistentProfile, totalMaxLength = PROFILE_TOTAL_MAX_LENGTH): Promise<PersistentProfile> {
+  async maintainProfile(profile: PersistentProfile, totalMaxLength = PROFILE_TOTAL_MAX_LENGTH, options?: { assertActive?: () => void }): Promise<PersistentProfile> {
     const raw = object(await this.callStructured('profileMaintenance',
       `You maintain only the supplied StrataGate Persistent Profile. Call ${STRUCTURED_TOOLS.profileMaintenance.name} exactly once with all ${Object.keys(PROFILE_FIELDS).length} string fields. You may deduplicate, merge repeated meaning, shorten redundant wording, and improve organization. Preserve every unique fact, uncertainty, constraint, and instruction. Never infer or add facts, broaden meaning, or read Event, Graph, or conversation history. If two statements might conflict or cannot safely merge, retain both. Keep ${PROFILE_PROTECTED_SHORT_FIELDS.join(", ")} unchanged except necessary whitespace cleanup. defaultLocation is the reference when a task specifies no location and no currentCity is set; homeCity is the stable city of residence. They are independent, neither means temporary/current location, and travel must not overwrite either. currentCity is the current location, possibly temporary travel or business travel; it persists across sessions until the user updates or clears it. Never expire currentCity automatically, clear it because a trip seems temporary, or copy it into either stable field. preferredLanguage and reasoningLanguage are independent: never infer, copy, or merge either language field into the other. reasoningLanguage is only for user-visible reasoning/thinking text when supported, not hidden chain-of-thought. Character limits (Unicode code points): ${JSON.stringify(Object.fromEntries(Object.entries(PROFILE_FIELDS).map(([field, spec]) => [field, spec.maxLength])))}. Total maximum: ${totalMaxLength}. If safe compression is impossible, return the original value.`,
-      { profile, fieldDefinitions: PROFILE_FIELDS },
+      { profile, fieldDefinitions: PROFILE_FIELDS }, undefined, undefined, options?.assertActive,
     ))
     const proposed = { ...profile }
     const protectedSet = new Set<string>(PROFILE_PROTECTED_SHORT_FIELDS)

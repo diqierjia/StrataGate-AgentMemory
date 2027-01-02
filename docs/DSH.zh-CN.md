@@ -116,9 +116,9 @@ DSH_HOME/stratagate/memory.db
 
 ### Agent 主动记忆
 
-选用写入工具时看信息的适用范围：`memory_profile_update` 修改每次对话都自动提供的全局常驻画像字段；`memory_event(action=create)` 保存只需在相关情境中想起的 Event，例如项目专属偏好和已做出的决定；例如“以后说人话”写入 `responsePreferences`；“本轮说人话”无需持久化。“记住”一词本身不决定用哪个工具，同一信息默认只写入一处。主动提出修改画像仍须遵守该工具的“同意”规则。
+选用写入工具时看信息的适用范围：`memory_write(action=profile)` 修改每次对话都自动提供的全局常驻画像字段；`memory_write(action=create)` 保存只需在相关情境中想起的 Event，例如项目专属偏好和已做出的决定；例如“以后说人话”写入 `responsePreferences`；“本轮说人话”无需持久化。“记住”一词本身不决定用哪个工具，同一信息默认只写入一处。主动提出修改画像仍须遵守该工具的“同意”规则。
 
-`memory_event(action=create)` 让 agent 主动记录值得记忆的事实，包括特定情境下的用户偏好、事实纠正、决定和持久的项目事实。可选的 `title` 用 1–200 个字符写清主体和主要变化，完整事实写在 `content`。省略标题时，StrataGate 取正文首句，首句过长时在词或分句边界收尾并补上 `…`。给同一条有效的主动记忆换个标题再写，会强化已有卡片。
+`memory_write(action=create)` 让 agent 主动记录值得记忆的事实，包括特定情境下的用户偏好、事实纠正、决定和持久的项目事实。可选的 `title` 用 1–200 个字符写清主体和主要变化，完整事实写在 `content`。省略标题时，StrataGate 取正文首句，首句过长时在词或分句边界收尾并补上 `…`。给同一条有效的主动记忆换个标题再写，会强化已有卡片。
 
 记录会进入与对话派生记忆相同的长期 Event 管线，但有两点不同：
 
@@ -145,16 +145,14 @@ Block 的 L3/L4 与摘要、Event 抽取输入只保留日记工具的一行操�
 
 插件注册以下工具：
 
-记忆目录默认提供约 400 词元的导航。`memory_topics` 可分类分页或查询主题，传入 `id` 可展开有来源的概览。两种操作不生成证据批次，也不强化记忆。概览中的事实需用 `memory_search(kind=events)` 的 `topic_id` 参数查证，再走证据评估和采用流程。后台从已有事件小批量整理，失败或尚未整理时仍保留事件入口。详见[记忆目录与主题整合](MEMORY_TOPICS.zh-CN.md)。
+记忆目录默认提供约 400 词元的导航。`memory_read(action=topics/topic)` 可分类分页或查询主题，传入 `id` 可展开有来源的概览。两种操作不生成证据批次，也不强化记忆。概览中的事实需用 `memory_search(kind=events)` 的 `topic_id` 参数查证，再走证据评估和采用流程。后台从已有事件小批量整理，失败或尚未整理时仍保留事件入口。详见[记忆目录与主题整合](MEMORY_TOPICS.zh-CN.md)。
 
 ```text
 memory_search          kind=events | experiences | raw
-memory_read            action=blocks | block | event
-memory_topics          [id]
+memory_read            action=topics | topic | event | blocks | block
 memory_evidence        action=assess | close
-memory_event           action=create | update | forget
+memory_write           action=create | update | forget | profile
 memory_daily           action=read | write
-memory_profile_update
 feedback_prepare
 stratagate_diagnostics
 ```
@@ -229,7 +227,7 @@ ID、`blockId`、角色、轮次和有界摘录。`narrative`、`quotes`、来�
 
 界面不允许直接编辑、删除或批准 Event、图谱事实和来源消息。用户可以手动展开 Block、导入其他 AI 的记忆，以及在“高级设置”的“StrataGate 安装级设置”中修改每个 Block 包含的完整对话轮数、Block 衰减系数 λ 和主动记忆检索占比。这三项适用于当前 StrataGate 安装中的所有工作区，也作为新工作区的默认设置；保存到当前记忆数据库，不会自动跨设备或跨安装同步。修改轮数时，界面会解释两者关系并给出保持单位对话衰减速度的建议 λ，是否采用由用户决定。保存后设置立即应用到所有已有工作区，并在重启后保持；已封存 Block 不会重新切分。结构化推理档位属于当前 DSH profile 的宿主配置，由宿主立即保存并作用于后续记忆处理调用。Schema、工作区名称、内部空间 ID、处理轮次以及运行诊断随当前工作区选择器切换，仅描述当前工作区。
 
-顶部“常驻画像”页面默认显示十一项字段；旧常驻城市有值时额外保留一项编辑入口。页面按身份与语言、交互偏好、常用地址、关于用户、其他分组，默认紧凑显示；编辑时只展开一个字段。“默认回答语言”仅用于最终回复，“思考过程语言”仅用于宿主界面向用户展示的 reasoning/thinking 文本（若支持），两项互不推导；后者为空时不额外要求思考语言，也不控制隐藏的内部推理。页面可见时约每 5 秒读取最新画像，隐藏或离开时停止，并保留正在编辑的草稿。同一字段被其他来源修改时会提示冲突，保存不会覆盖新值。Settings 与 `memory_profile_update` 修改同一份安装级画像，跨会话、跨命名空间生效；保存后下一次模型调用立即看到新值，空字段不注入。存储结构有十二项字段，按 Unicode 码点计数，上限依次为 100、100、100、100、200、100、100、1000、1000、1500、1000、1200 字符，总预算 6000 字符；总容量 4800 字符触发后台整理。SQLite 会记录 Settings、工具及后台整理的每次变更、旧值和来源。后台整理在首次写入非空画像或上次成功整理满 24 小时后，或达到容量阈值时执行；只读取当前画像，只压缩表达，不新增事实，也不语义改写七个短字段。Event 提取和 Graph 投影都不会写入画像。
+顶部“常驻画像”页面默认显示十一项字段；旧常驻城市有值时额外保留一项编辑入口。页面按身份与语言、交互偏好、常用地址、关于用户、其他分组，默认紧凑显示；编辑时只展开一个字段。“默认回答语言”仅用于最终回复，“思考过程语言”仅用于宿主界面向用户展示的 reasoning/thinking 文本（若支持），两项互不推导；后者为空时不额外要求思考语言，也不控制隐藏的内部推理。页面可见时约每 5 秒读取最新画像，隐藏或离开时停止，并保留正在编辑的草稿。同一字段被其他来源修改时会提示冲突，保存不会覆盖新值。Settings 与 `memory_write(action=profile)` 修改同一份安装级画像，跨会话、跨命名空间生效；保存后下一次模型调用立即看到新值，空字段不注入。存储结构有十二项字段，按 Unicode 码点计数，上限依次为 100、100、100、100、200、100、100、1000、1000、1500、1000、1200 字符，总预算 6000 字符；总容量 4800 字符触发后台整理。SQLite 会记录 Settings、工具及后台整理的每次变更、旧值和来源。达到容量阈值时随 Dreaming 整理；只读取当前画像，只压缩表达，不新增事实，也不语义改写七个短字段。Event 提取和 Graph 投影都不会写入画像。
 
 “常用地址”显示“常驻地址（未说明时默认地址）”（`defaultLocation`，200 字符）和“当前所在城市（临时）”（`currentCity`，100 字符），没有附加说明段落。当前城市可记录旅游、出差所在地；“临时”不限制保存时长，值会跨会话持续注入，直到用户修改或清空，不自动过期。本地任务先用明确指定的地点，否则优先当前城市，为空时再用常驻/默认地址。旧 `homeCity`（100 字符）保留原来的稳定常驻城市含义，有值时仍可编辑，不自动复制成当前城市。所有更新沿用明确修改请求或先提议再获确认的授权规则。旧数据库缺少字段时读取为空，沿用原字段存储、修订与审计机制，无需新的数据库迁移。
 
@@ -284,7 +282,7 @@ Topic Projection 优先将全部本批 Event 完整分配到章节和小节。�
 
 `blockDecayLambda` 按当前 Block 锚点与同一 DSH 会话中最新已封存 Block 的距离控制衰减。默认值为 `0.3`；数字越小衰减越慢，不建议大于 `0.4`。open tail 中尚未封存的轮次不会增加 Block age。
 
-`agentMemoryEnabled`（默认 `true`）控制 Agent 主动记忆（见上文）；关闭后移除 `memory_event` 的 `create` 操作。`agentMemoryRetrievalWeight`（默认 `1`，范围 `0`–`5`）设置 agent 通道在融合检索中的占比。记录与其他 StrataGate 数据一样保存在同一个 SQLite 数据库中。
+`agentMemoryEnabled`（默认 `true`）控制 Agent 主动记忆（见上文）；关闭后移除 `memory_write` 的 `create` 操作。`agentMemoryRetrievalWeight`（默认 `1`，范围 `0`–`5`）设置 agent 通道在融合检索中的占比。记录与其他 StrataGate 数据一样保存在同一个 SQLite 数据库中。
 
 如果省略 `provider` 和 `model`，记忆处理会优先使用会话最近一次请求的路由，并以 DSH 默认模型作为后备。这两个配置项必须同时设置。
 

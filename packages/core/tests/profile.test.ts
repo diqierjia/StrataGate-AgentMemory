@@ -157,7 +157,7 @@ describe('installation-wide Persistent Profile', () => {
     } finally { await rm(directory, { recursive: true, force: true }); }
   });
 
-  it('triggers maintenance by time or either capacity threshold and records only changed fields', async () => {
+  it('triggers maintenance by capacity and records only changed fields', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'stratagate-profile-maintenance-'));
     const filename = join(directory, 'memory.db');
     try {
@@ -171,7 +171,7 @@ describe('installation-wide Persistent Profile', () => {
       expect(() => storage.applyProfileMaintenance(current, { ...current, preferredLanguage: '中文' })).toThrow(/protected short field preferredLanguage/);
       expect(profileMaintenanceDue(current, null)).toBe(false);
       expect(storage.profileMaintenanceDue(Date.parse(startedAt) + 24 * 60 * 60 * 1000 - 1)).toBe(false);
-      expect(storage.profileMaintenanceDue(Date.parse(startedAt) + 24 * 60 * 60 * 1000)).toBe(true);
+      expect(storage.profileMaintenanceDue(Date.parse(startedAt) + 7 * 24 * 60 * 60 * 1000)).toBe(false);
       await storage.close();
       const reopened = new SqliteStorage({ filename });
       expect(reopened.getProfileMaintenanceStartedAt()).toBe(startedAt);
@@ -216,7 +216,7 @@ describe('installation-wide Persistent Profile', () => {
       const reopened = new SqliteStorage({ filename });
       const newStartedAt = reopened.getProfileMaintenanceStartedAt()!;
       expect(reopened.profileMaintenanceDue(Date.parse(newStartedAt) + 23 * hour)).toBe(false);
-      expect(reopened.profileMaintenanceDue(Date.parse(newStartedAt) + 24 * hour)).toBe(true);
+      expect(reopened.profileMaintenanceDue(Date.parse(newStartedAt) + 7 * 24 * hour)).toBe(false);
       await reopened.close();
     } finally {
       await rm(directory, { recursive: true, force: true });
@@ -231,12 +231,12 @@ describe('installation-wide Persistent Profile', () => {
     expect(profileMaintenanceDue({ ...profile, persistentNotes: 'new note' }, start, now)).toBe(false);
   });
 
-  it.each(PROFILE_MAINTAINABLE_FIELDS)('retains time and single-field capacity triggers for %s', (field) => {
+  it.each(PROFILE_MAINTAINABLE_FIELDS)('uses only single-field capacity trigger for %s', (field) => {
     const start = '2026-10-01T00:00:00.000Z';
     const now = Date.parse(start);
     const profile = { ...emptyProfile(), [field]: 'new content' };
     expect(profileMaintenanceDue(profile, start, now + 24 * 60 * 60 * 1000 - 1)).toBe(false);
-    expect(profileMaintenanceDue(profile, start, now + 24 * 60 * 60 * 1000)).toBe(true);
+    expect(profileMaintenanceDue(profile, start, now + 7 * 24 * 60 * 60 * 1000)).toBe(false);
     expect(profileMaintenanceDue({ ...profile, [field]: '😀'.repeat(PROFILE_FIELDS[field].maxLength * 0.8) }, start, now)).toBe(true);
   });
 
@@ -274,8 +274,8 @@ describe('installation-wide Persistent Profile', () => {
       const reopened = new SqliteStorage({ filename });
       expect(reopened.profileMaintenanceDue(succeededAt + 30 * 24 * hour)).toBe(false);
       // New maintainable content still obeys time/capacity and failed-attempt backoff.
-      reopened.updateProfileField('responsePreferences', 'new preference', 'settings');
-      expect(reopened.profileMaintenanceDue(succeededAt + 23 * hour)).toBe(false);
+      reopened.updateProfileField('responsePreferences', 'x'.repeat(801), 'settings');
+      expect(reopened.profileMaintenanceDue(succeededAt + 23 * hour)).toBe(true);
       expect(reopened.profileMaintenanceDue(succeededAt + 24 * hour)).toBe(true);
       reopened.recordProfileMaintenanceFailure(reopened.getPersistentProfile(), succeededAt + 24 * hour);
       expect(reopened.profileMaintenanceDue(succeededAt + 24 * hour + 1000)).toBe(false);

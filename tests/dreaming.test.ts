@@ -495,6 +495,18 @@ describe('Dreaming V2 across real DSH sessions and tools', () => {
     expect(stopped.discoveryVersions).toBeUndefined()
     expect(stopped.readVersions).toBeUndefined()
   })
+  it.each([false, true])('maintains Profile during manual Dreaming only when capacity is due: %s', async (due) => {
+    const f = await fixture(1)
+    const runtime = runtimeFor(f.database, async () => ({}))
+    const models = (runtime as any).models
+    models.isReady = () => true
+    models.maintainProfile = vi.fn(async (profile: any) => ({ ...profile, responsePreferences: 'short' }))
+    runtime.updatePersistentProfile('responsePreferences', due ? 'x'.repeat(800) : 'short', 'settings')
+    await nativeHost(runtime, f.directory, async function* () { yield* nativeCall('dreaming_finish', {}) })
+    await runtime.adminDreamingControl(f.namespace, 'start')
+    await vi.waitFor(async () => expect((await runtime.adminDreamingStatus(f.namespace) as any).run?.status).toBe('completed'))
+    expect(models.maintainProfile).toHaveBeenCalledTimes(due ? 1 : 0)
+  })
   it('records only new or updated blocks and open messages after the previous discovery', async () => {
     const f = await fixture(0)
     const first = f.block
@@ -2258,6 +2270,10 @@ describe('Dreaming Agent orchestration and admin API', () => {
     const source = recent.listBlocks()[0]!
     for (let i = 0; i < 5; i++) await recent.addEvent({ title: `新事件 ${i}`, summary: `新增 ${i}`, sourceBlockId: source.id, sourceMessageIds: [source.l5Raw[0]!.id] })
     const runtime = runtimeFor(old.database, async () => ({}))
+    const models = (runtime as any).models
+    models.isReady = () => true
+    models.maintainProfile = vi.fn(async (profile: any) => ({ ...profile, responsePreferences: 'short' }))
+    runtime.updatePersistentProfile('responsePreferences', 'x'.repeat(800), 'settings')
     const entered = vi.fn()
     await nativeHost(runtime, old.directory, async function* (options) {
       entered()
@@ -2272,6 +2288,7 @@ describe('Dreaming Agent orchestration and admin API', () => {
     internal.lastMainActivity = now - DREAMING_IDLE_TIME
     await internal.checkAutomaticDreaming(now)
     await vi.waitFor(() => expect(entered).toHaveBeenCalled())
+    expect(models.maintainProfile).toHaveBeenCalledTimes(1)
     expect((await runtime.adminDreamingStatus('zzz-new') as any).run.status).toBe('running')
     expect((await runtime.adminDreamingStatus('aaa-old') as any).run).toBeNull()
     await runtime.adminUpdateDreamingSettings('zzz-new', { workspaceAutoEnabled: false })
@@ -3121,8 +3138,11 @@ describe('Dreaming Agent orchestration and admin API', () => {
       expect(status.usage.budgetExceeded).toBe(false)
 
       // Simulate already-spent today's Dreaming tokens above budget -> run suspends before issuing model step.
-      runtime2.diagnostics.record({ namespace: f.namespace, stage: 'dreamingStep' }, { modelCalls: 1, totalTokens: 120_000, totalTokenCalls: 1 })
-      expect(runtime2.dreamingDailyUsage().budgetExceeded).toBe(true)
+      runtime2.updatePersistentProfile('responsePreferences', 'x'.repeat(800), 'user_explicit')
+      const profileMaintenance = vi.spyOn(runtime2, 'runProfileMaintenance')
+      runtime2.diagnostics.record({ namespace: f.namespace, stage: 'dreamingStep' }, { modelCalls: 1, totalTokens: 80_000, totalTokenCalls: 1 })
+      runtime2.diagnostics.record({ namespace: f.namespace, stage: 'profileMaintenance' }, { modelCalls: 1, totalTokens: 40_000, totalTokenCalls: 1 })
+      expect(runtime2.dreamingDailyUsage()).toMatchObject({ effectiveTokens: 120_000, budgetExceeded: true })
       await runtime2.adminDreamingControl(f.namespace, 'start')
       await vi.waitFor(async () => {
         const after = await runtime2.adminDreamingStatus(f.namespace) as { run?: { status?: string; reason?: string } }
@@ -3130,6 +3150,7 @@ describe('Dreaming Agent orchestration and admin API', () => {
         expect(after.run?.reason).toContain('今日 Dreaming 额度已用完')
       }, { timeout: 3000 })
       expect(step).not.toHaveBeenCalled()
+      expect(profileMaintenance).not.toHaveBeenCalled()
     } finally {
       await runtime2.close()
     }

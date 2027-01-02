@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.55
+
+- 收拢普通会话记忆工具为 4 个核心入口、精准去重系统协议，并将 Persistent Profile 整理交由 Dreaming 按容量限额顺带触发（PR #294）：
+  - **工具合并与防呆自愈**：将 `memory_topics` 合并至 `memory_read(action="topics"/"topic")`、将 `memory_event` 与 `memory_profile_update` 合并为 `memory_write(action="create"/"update"/"forget"/"profile")` 并统一在代码层强制校验 `profile` 的 `user_authorized=true`，独立保留高频 `memory_daily` 以及 `feedback_prepare`、`stratagate_diagnostics`；为多态工具的专属扁平参数补充极短归属说明，并让 `checkFields` 报错带上操作名与完整 `Allowed` 清单支持模型一轮自愈；
+  - **协议精准去重**：去除 `memoryProtocol` 中与工具 Schema 及画像头部完全重复的 L0–L5 逐级列表、空结果状态码逐条解释与 Profile 12 字段罗列，同时完整保留何时检索、自动召回外显式深查、主题导航核实、三层写入边界及每日笔记纪律等行为护栏；
+  - **Profile 整理归位 Dreaming**：移除后台轮询中独立的 24 小时 `runProfileMaintenance` 定时调用，改为仅在总字数或任一可维护长字段达到 80% 容量限额时点亮 `profileMaintenanceSignal()`，在 Dreaming 启动阶段按每日预算与取消信号顺带执行（完整保留原有 5 张画像表结构与 `memory-prompt-updates.ts` 缓存更新保护）。
+
 ## 0.4.54
 
 - 优化对话尾部的「会话记忆 → 参考记忆」排版间距，并为「参考记忆」新增克制的论文式折叠/展开交互（PR #304）：
