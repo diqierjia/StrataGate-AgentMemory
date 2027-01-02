@@ -77,7 +77,6 @@ import {
   TOPIC_DIRECTORY_VIEW_VERSION,
   eventTopicContext,
   openTopicDirectoryFile,
-  retryTopicProjection,
   revertTopicDirectoryMd,
   topicDirectory,
   topicDirectoryProjection,
@@ -302,28 +301,8 @@ async function overview(runtime: StrataGateRuntime, cachedEntries?: readonly Adm
         sourceEventIds: job.sourceEventIds,
       }
     }
-    const topicEventsList = [...snapshot.events, ...((runtime.adminAgentMemoryRetrievalWeight?.() ?? 1) > 0 ? snapshot.agentEvents : [])]
-      .filter((event) => event.status === 'active' || event.status === 'superseded')
-    const topicDirectoryStore = new MemoryTopicDirectory(); topicDirectoryStore.restore(snapshot.memoryTopicState)
-    const topicState = topicDirectoryStore.snapshot(topicEventsList)
-    const topicVersions = new Map(topicEventsList.map((event) => [event.id, memoryTopicEventFingerprint(event)]))
-    const activeTopicVersions = new Map(topicEventsList.filter(event => event.status === 'active').map((event) => [event.id, memoryTopicEventFingerprint(event)]))
+    const topicStatus = { status: 'idle', pending: 0, running: 0, failed: 0, processing: 0, retryable: 0, terminalFailed: 0, completed: 0, blocked: 0 }
     const stale = new Set(staleFailedJobs(snapshot, false).map(job => `${job.kind}\0${job.id}`))
-    const topicJobs = topicState.jobs.filter((job) => !(job.status === 'failed' && (job.dismissedAt || !memoryTopicUnfinishedJobEventIds(job, topicState, activeTopicVersions).length)) && !job.superseded
-      && (job.status === 'completed' || memoryTopicUnfinishedJobEventIds(job, topicState, topicVersions).length > 0))
-    const describeTopicJob = (job: (typeof topicJobs)[number]) => {
-      const diagnostics = safeTopicDiagnostics(job.diagnostics)
-      const lastError = job.lastError && !['timeout', 'source-changed', 'invalid-output', 'worker-failed'].includes(job.lastError)
-        && diagnostics?.category === 'worker-failed' ? redact(job.lastError).slice(0, 500)
-        : diagnostics ? `${diagnostics.category}: ${diagnostics.reason}` : job.lastError ?? 'worker-failed'
-      return { id: job.id, kind: 'topic-projection' as const,
-        state: derivationJobState(job, job.status === 'completed'), status: job.status,
-        attempts: job.attempts, nextRetryAt: job.nextRetryAt, updatedAt: job.updatedAt,
-        lastError, lastErrorFull: lastError, diagnostics, eventCount: job.status === 'completed' ? job.sourceEventIds.length
-          : memoryTopicUnfinishedJobEventIds(job, topicState, topicVersions).length,
-        blockIds: [], threadIds: [], blockDetails: [] }
-    }
-    const topicStatus = { processing: 0, retryable: 0, terminalFailed: 0, completed: summarizeDerivationJobs(topicJobs, (job) => job.status === 'completed').completed, blocked: 0 }
     const summaryJobs = snapshot.summaryJobs.filter(job => !(job.status === 'failed' && (job.dismissedAt || stale.has(`block-summary\0${job.blockId}`))))
     const extractionJobs = snapshot.extractionJobs.filter(job => !(job.status === 'failed' && (job.dismissedAt || stale.has(`event-extraction\0${job.blockId}`))))
     const summaryStatus = summarizeDerivationJobs(summaryJobs, (job) => job.status === 'succeeded' || job.status === 'skipped')
@@ -917,8 +896,9 @@ async function retryJob(runtime: StrataGateRuntime, url: URL): Promise<unknown> 
   const kind = url.searchParams.get('kind')?.trim() ?? ''
   const jobId = url.searchParams.get('jobId')?.trim() ?? ''
   if (!namespace) throw new AdminHttpError(400, 'namespace is required')
-  if (!['block-summary', 'event-extraction', 'graph-projection', 'topic-projection'].includes(kind)) {
-    throw new AdminHttpError(400, 'kind must be block-summary, event-extraction, graph-projection, or topic-projection')
+  if (kind === 'topic-projection') throw new AdminHttpError(410, '旧主题投影已退役，目录由 directory.md 与 Dreaming 维护。')
+  if (!['block-summary', 'event-extraction', 'graph-projection'].includes(kind)) {
+    throw new AdminHttpError(400, 'kind must be block-summary, event-extraction, or graph-projection')
   }
   if (!jobId) throw new AdminHttpError(400, 'jobId is required')
   if (jobId.startsWith('virtual:')) throw new AdminHttpError(409, 'Recovered legacy fragments cannot be retried')
@@ -927,8 +907,7 @@ async function retryJob(runtime: StrataGateRuntime, url: URL): Promise<unknown> 
     ? snapshot.summaryJobs.find(({ blockId }) => blockId === jobId)
     : kind === 'event-extraction'
       ? snapshot.extractionJobs.find(({ blockId }) => blockId === jobId)
-      : kind === 'topic-projection' ? snapshot.memoryTopicState?.jobs.find(({ id }) => id === jobId)
-        : snapshot.graphProjectionJobs.find(({ id }) => id === jobId)
+      : snapshot.graphProjectionJobs.find(({ id }) => id === jobId)
   if (!job) throw new AdminHttpError(404, `Unknown ${kind} job: ${jobId}`)
   if (job.status !== 'failed') throw new AdminHttpError(409, `${kind} job is ${job.status}, not failed`)
   try {
@@ -938,7 +917,6 @@ async function retryJob(runtime: StrataGateRuntime, url: URL): Promise<unknown> 
       jobId,
     )
   } catch (error) {
-    if (kind === 'topic-projection' && error instanceof Error && /Topic retry conflict|Unknown topic projection/.test(error.message)) throw new AdminHttpError(409, '来源或任务已更新，请重新读取目录')
     throw new AdminHttpError(422, error instanceof Error ? error.message : String(error))
   }
 }
@@ -1161,7 +1139,7 @@ const ADMIN_ROUTES = new Map<string, AdminRouteHandler>([
   ['/api/stratagate/jobs/dismiss', (runtime, req, _url, res) => handleJobDismiss(runtime, req, res)],
   ['/api/stratagate/topics/retry', async (runtime, req, url, res) => {
     if (req.method !== 'POST') throw new AdminHttpError(405, 'Topic retry requires POST')
-    sendJson(res, 200, await retryTopicProjection(runtime, url))
+    throw new AdminHttpError(410, '旧主题投影已退役，目录由 directory.md 与 Dreaming 维护。')
   }],
   ['/api/stratagate/topics/open-file', async (runtime, req, url, res) => {
     if (req.method !== 'POST') throw new AdminHttpError(405, 'Opening directory.md requires POST')

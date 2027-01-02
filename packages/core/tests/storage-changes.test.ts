@@ -6,6 +6,12 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { StrataGate, type StorageAdapter } from '../src/index.js';
 import { SqliteStorage } from '../src/sqlite.js';
 
+// The retired Topic projection is intentionally not part of durable snapshots.
+function withoutRetiredTopics<T extends { memoryTopicState?: unknown }>(snapshot: T): unknown {
+  const { memoryTopicState: _retired, ...rest } = snapshot;
+  return JSON.parse(JSON.stringify(rest));
+}
+
 const roots: string[] = [];
 afterEach(async () => { await Promise.all(roots.splice(0).map(path => rm(path, { recursive: true, force: true }))); });
 async function fixture(full = false) {
@@ -48,7 +54,7 @@ describe('SQLite Unit of Work', () => {
     try {
       for (let index = 0; index < 4; index++) await f.memory.appendTurn({ user: `row ${index}`, assistant: 'ok', threadId: 'a' });
       audit.exec(`CREATE TABLE writes (name TEXT);`);
-      for (const table of ['blocks', 'messages', 'events', 'graph_state', 'memory_topic_state']) {
+      for (const table of ['blocks', 'messages', 'events', 'graph_state', 'dreaming_state']) {
         audit.exec(`CREATE TRIGGER audit_${table} AFTER UPDATE ON ${table} BEGIN INSERT INTO writes VALUES ('${table}'); END;`);
       }
       await f.memory.setBlockSurfaceLevels([{ id: f.memory.listBlocks()[0]!.id, level: 1 }]);
@@ -73,7 +79,7 @@ describe('SQLite Unit of Work', () => {
       await expect(f.memory.appendTurn({ user: 'rejected', assistant: 'no', threadId: 'a' }, { deferProcessing: true })).rejects.toThrow('injected write failure');
       expect(f.memory.exportSnapshot()).toEqual(before);
       expect(f.memory.storageRevision).toBe(revision);
-      expect((await f.storage.load('test'))!.snapshot).toEqual(before);
+      expect(withoutRetiredTopics((await f.storage.load('test'))!.snapshot)).toEqual(withoutRetiredTopics(before));
       expect(f.storage.searchRawMessageIds('test', ['rejected'], 10)).toEqual([]);
       audit.exec('DROP TRIGGER reject_messages');
       await f.memory.appendTurn({ user: 'retry', assistant: 'yes', threadId: 'a' }, { deferProcessing: true });

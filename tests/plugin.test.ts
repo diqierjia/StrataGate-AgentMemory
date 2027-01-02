@@ -19,6 +19,7 @@ import { liveConfigValue } from '../src/config.js'
 import { AGENT_FEEDBACK_ENABLED, registerMemoryTools } from '../src/tools.js'
 import { emptyProfile, PROFILE_FIELDS } from '../packages/core/src/profile.js'
 import { StrataGateRuntime } from '../src/runtime.js'
+import { TopicDirectoryMdStore } from '../src/topic-directory-md.js'
 
 describe('DSH plugin composition', () => {
   it('commits auto recall only after successful, non-aborted prompt assembly', async () => {
@@ -221,12 +222,8 @@ describe('DSH plugin composition', () => {
         const block = memory.listBlocks()[0]!
         await memory.addEvent({ id: 'historical-event', title: '架构决策', summary: '采用分层记忆。',
           sourceBlockId: block.id, sourceMessageIds: [block.l5Raw[0]!.id] })
-        const projection = (await memory.claimNextTopicProjection())!
-        await memory.completeTopicProjection(projection.jobId, { topics: [{
-          title: 'StrataGate', description: '系统设计记录', sourceEventIds: ['historical-event'], overview: [],
-          sections: [{ title: '架构与配置决策', sourceEventIds: ['historical-event'] }],
-        }] })
       } finally { await memory.close() }
+      await new TopicDirectoryMdStore(database).write(namespace, { kind: 'write', content: '# StrataGate\n\n> 系统设计记录\n\n## 架构与配置决策\n- 采用分层记忆。\n' })
       await ctx.plugin(LlmRuntime)
       await ctx.plugin(SystemPrompt, {})
       await ctx.plugin(ToolRuntime, { mode: 'native' })
@@ -256,11 +253,6 @@ describe('DSH plugin composition', () => {
         const block = writer.listBlocks()[0]!
         await writer.addEvent({ id: 'external-event', title: '外部导入星桥部署', summary: '星桥部署改用 pnpm。',
           sourceBlockId: block.id, sourceMessageIds: [block.l5Raw[0]!.id] })
-        const projection = (await writer.claimNextTopicProjection())!
-        await writer.completeTopicProjection(projection.jobId, { topics: [{
-          title: '星桥部署', description: '外部导入的部署记录', sourceEventIds: ['external-event'], overview: [],
-          sections: [{ title: '部署与安装', sourceEventIds: ['external-event'] }],
-        }] })
       } finally { await writer.close() }
       // Start the external-refresh assertion window after the initial cold
       // prompt loads have been observed.

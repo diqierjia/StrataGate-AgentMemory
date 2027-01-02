@@ -6,6 +6,12 @@ import { describe, expect, it } from 'vitest';
 import { StrataGate, normalizeSnapshot, type BlockSummarizer } from '../src/index.js';
 import { SqliteStorage } from '../src/sqlite.js';
 
+// The retired Topic projection is intentionally not part of durable snapshots.
+function withoutRetiredTopics<T extends { memoryTopicState?: unknown }>(snapshot: T): unknown {
+  const { memoryTopicState: _retired, ...rest } = snapshot;
+  return JSON.parse(JSON.stringify(rest));
+}
+
 describe('sealed timeline persistence and cutover', () => {
   it('matches snapshot migration in readonly and writable SQLite, survives restart and pending recovery', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'stratagate-timeline-'));
@@ -54,7 +60,7 @@ describe('sealed timeline persistence and cutover', () => {
 
       const readonly = new SqliteStorage({ filename, readonly: true });
       resources.push(readonly);
-      expect((await readonly.load('test'))!.snapshot).toEqual(expected);
+      expect(withoutRetiredTopics((await readonly.load('test'))!.snapshot)).toEqual(withoutRetiredTopics(expected));
       await readonly.close();
       const unchanged = new Database(filename, { readonly: true });
       resources.push(unchanged);
@@ -65,7 +71,7 @@ describe('sealed timeline persistence and cutover', () => {
 
       const storage = new SqliteStorage({ filename });
       resources.push(storage);
-      expect((await storage.load('test'))!.snapshot).toEqual(expected);
+      expect(withoutRetiredTopics((await storage.load('test'))!.snapshot)).toEqual(withoutRetiredTopics(expected));
       await storage.close();
       memory = await StrataGate.open(options);
       resources.push(memory);
@@ -81,12 +87,12 @@ describe('sealed timeline persistence and cutover', () => {
       await memory.close();
       memory = await StrataGate.open(options);
       resources.push(memory);
-      expect(memory.exportSnapshot()).toEqual(snapshot);
+      expect(withoutRetiredTopics(memory.exportSnapshot())).toEqual(withoutRetiredTopics(snapshot));
       expect(memory.getBlockContext('a')).toEqual(after);
       await memory.close();
       const verified = new Database(filename, { readonly: true });
       resources.push(verified);
-      expect(verified.pragma('user_version', { simple: true })).toBe(15);
+      expect(verified.pragma('user_version', { simple: true })).toBe(16);
       expect(verified.pragma('integrity_check', { simple: true })).toBe('ok');
       expect(verified.pragma('foreign_key_check')).toEqual([]);
       verified.close();

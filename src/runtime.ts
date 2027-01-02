@@ -101,6 +101,7 @@ import { containsCredentials, diagnosticText, DiagnosticsRecorder, type Diagnost
 import { boundedTopic, renderDirectoryMdContext, topicPage, type TopicListOptions } from './topics.js'
 import {
   TopicDirectoryMdStore,
+  exportLegacyTopicsToDirectoryMd,
   TopicDirectoryMdConflictError,
   computeWarehouseEvents,
   filterDirectoryMdForVisibleEvents,
@@ -466,6 +467,61 @@ export interface DreamingScheduleInfo {
 export class StrataGateRuntime {
   dailyNotes: DailyNotes
   readonly topicDirectoryMd: TopicDirectoryMdStore
+  private legacyTopicsRetired = false
+  private legacyTopicsRetirement: Promise<void> | undefined
+
+  async retireLegacyTopicsIfNeeded(): Promise<void> {
+    if (this.legacyTopicsRetired || !this.topicDirectoryMd.isPersistent || !existsSync(this.config.database)) return
+    if (this.legacyTopicsRetirement) return this.legacyTopicsRetirement
+    const run = (async () => {
+      let storage: SqliteStorage | undefined
+      try {
+        // Avoid opening a writable connection on every fresh v16 database.
+        const probe = new DatabaseSync(this.config.database, { readOnly: true })
+        let hasLegacyTables: boolean
+        try {
+          hasLegacyTables = Boolean(probe.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name IN ('memory_topics', 'memory_topic_state', 'memory_topic_jobs', 'memory_topic_versions') LIMIT 1").get())
+        } finally { probe.close() }
+        if (!hasLegacyTables) { this.legacyTopicsRetired = true; return }
+        storage = new SqliteStorage({ filename: this.config.database })
+        for (const { namespace, topics } of storage.listLegacyTopicNamespaces()) {
+          if ((await this.topicDirectoryMd.read(namespace)).exists || await this.topicDirectoryMd.hasMigratedMarker(namespace)) continue
+          const loaded = await storage.load(namespace)
+          if (!loaded) {
+            this.logger?.warn(`Skipping orphan legacy topic namespace without a snapshot: ${namespace}`)
+            continue
+          }
+          const events = [...loaded.snapshot.events, ...loaded.snapshot.agentEvents]
+          const ids = new Set(events.map(event => event.id))
+          const exportable: MemoryTopic[] = topics.some(topic => topic.sourceEventIds.some(id => ids.has(id)))
+            ? topics.map(topic => ({ ...topic, coverage: { totalEvents: topic.sourceEventIds.length, summarizedEvents: 0, omittedEvents: 0 }, isFallback: false }))
+            : []
+          const expected = exportLegacyTopicsToDirectoryMd(exportable, events, true)
+          if (!expected) continue
+          await this.topicDirectoryMd.ensureMigrated(namespace, exportable, events, undefined, true)
+          const written = await this.topicDirectoryMd.read(namespace)
+          if (!written.exists || !written.content.trim()) throw new Error(`Legacy topic export verification failed: ${namespace}`)
+        }
+        storage.dropRetiredLegacyTopicTables()
+        this.legacyTopicsRetired = true
+      } catch (error) {
+        this.logger?.warn(`Legacy topic retirement failed; old tables retained: ${error instanceof Error ? error.message : String(error)}`)
+        this.onIngestError(error)
+      } finally {
+        await storage?.close()
+      }
+    })()
+    this.legacyTopicsRetirement = run
+    try { await run } finally { if (this.legacyTopicsRetirement === run) this.legacyTopicsRetirement = undefined }
+  }
+
+  private async ensureTopicDirectoryMigrated(...args: Parameters<TopicDirectoryMdStore['ensureMigrated']>): Promise<TopicDirectoryMdSnapshot> {
+    await this.retireLegacyTopicsIfNeeded()
+    if (this.topicDirectoryMd.isPersistent && existsSync(this.config.database) && !this.legacyTopicsRetired) {
+      throw new Error('旧目录迁移尚未完成，已保留旧表；请解决写入问题后重试。')
+    }
+    return this.topicDirectoryMd.ensureMigrated(...args)
+  }
   private readonly dailySnapshots = new Map<string, Promise<string>>()
   get sessionMemoryEnabled(): boolean { return this.config.sessionMemoryEnabled !== false }
   get dailyNotesEnabled(): boolean { return this.config.dailyNotesEnabled !== false }
@@ -662,7 +718,7 @@ export class StrataGateRuntime {
   private readonly dreamingRunTriggers = new Map<string, 'manual' | 'automatic'>()
   private readonly dreamingOwner = randomUUID()
   private dreamingHost: DreamingHost | undefined
-  private dreamingScope: DreamingRun['scope'] = 'directory'
+  private dreamingScope: DreamingRun['scope'] = 'memory'
   private lastDreamingIdleCheck = 0
   private dailyLetters?: DailyLetters
   private memoryDreamingSettings?: DreamingSettings
@@ -891,6 +947,8 @@ export class StrataGateRuntime {
 
   private async runBackgroundWorker(): Promise<void> {
     if (this.closed) return
+    await this.retireLegacyTopicsIfNeeded()
+    if (this.topicDirectoryMd.isPersistent && existsSync(this.config.database) && !this.legacyTopicsRetired) return
     void this.runEventDuplicateMaintenance().catch((error: unknown) => this.onIngestError(error))
     if (!this.models.isReady()) return
     if (!this.dreamingRuns.size) {
@@ -1224,8 +1282,6 @@ export class StrataGateRuntime {
         await this.refreshExternalImportMemory(namespace, currentMemory)
         initialRevision = currentMemory.storageRevision
         if (shouldYield()) return
-        // Legacy single-shot topicProjector is retired; long-term directory.md is maintained by Dreaming.
-        const canProjectTopics = false
         const graphPolicy = this.graphPolicyFor(namespace)
         const runnable = currentMemory.hasSealableTail() || [
           ...currentMemory.listSummaryJobs(),
@@ -1242,10 +1298,8 @@ export class StrataGateRuntime {
           || currentMemory.listBlocks().some((block) => block.processingStatus === 'pending'
             && currentMemory.listSummaryJobs().some((job) => job.blockId === block.id && (job.status === 'succeeded' || job.status === 'skipped'))
             && !currentMemory.listExtractionJobs().some((job) => job.blockId === block.id))
-          || (canProjectTopics && currentMemory.hasPendingTopicWork())
         if (!runnable) return
-        const hasPendingTopics = canProjectTopics && currentMemory.hasPendingTopicWork()
-        if (!this.models.isReady() || shouldYield() || (hasActiveSessionWork() && !hasPendingTopics)) return
+        if (!this.models.isReady() || shouldYield() || hasActiveSessionWork()) return
         readyBefore = new Set(currentMemory.listBlocks()
           .filter(isBlockLayeredReady)
           .map((block) => block.id))
@@ -1256,41 +1310,6 @@ export class StrataGateRuntime {
             const resumed = hasActiveSessionWork()
               ? { readyBlocks: [] as MemoryBlock[] }
               : await currentMemory.resumePendingWork({ shouldYield })
-            if (canProjectTopics && !shouldYield()) {
-              let job = currentMemory.hasPendingTopicWork('incremental') && !shouldYield()
-                ? await this.retryTopicWrite(
-                  namespace,
-                  currentMemory,
-                  () => shouldYield() ? Promise.resolve(null) : currentMemory.claimNextTopicProjection('incremental'),
-                  shouldYield,
-                )
-                : null
-              if (!job && !shouldYield() && currentMemory.hasPendingTopicWork('bootstrap')) {
-                const metadata = new DshMetadataStore(this.config.database)
-                let permitted: boolean
-                try { permitted = metadata.reserveTopicBootstrapCall() } finally { metadata.close() }
-                if (permitted && !shouldYield()) {
-                  job = await this.retryTopicWrite(
-                    namespace,
-                    currentMemory,
-                    () => shouldYield() ? Promise.resolve(null) : currentMemory.claimNextTopicProjection('bootstrap'),
-                    shouldYield,
-                  )
-                }
-              }
-              if (job) {
-                try {
-                  const result = await currentMemory.runTopicProjectionModel(job.jobId, () => this.models.topicProjector(job!))
-                  // Another connection may have changed or forgotten sources while
-                  // the model was running. Validate against the durable head.
-                  await this.retryTopicWrite(namespace, currentMemory, () => currentMemory.completeTopicProjection(job.jobId, result))
-                } catch (error) {
-                  if (error instanceof StorageConflictError) throw error
-                  await this.retryTopicWrite(namespace, currentMemory, () => currentMemory.failTopicProjection(job.jobId, error))
-                  this.onIngestError(error)
-                }
-              }
-            }
             return resumed
           }, undefined, namespace,
         )
@@ -1348,24 +1367,6 @@ export class StrataGateRuntime {
     } finally {
       if (this.backgroundNamespaceRuns.get(namespace) === run) this.backgroundNamespaceRuns.delete(namespace)
     }
-  }
-
-  private async retryTopicWrite<T>(
-    namespace: string,
-    memory: StrataGate,
-    operation: () => Promise<T>,
-    shouldYield?: () => boolean,
-  ): Promise<T> {
-    for (let attempt = 0; attempt < 3; attempt += 1) {
-      await this.refreshExternalImportMemory(namespace, memory)
-      try {
-        return await operation()
-      } catch (error) {
-        if (!(error instanceof StorageConflictError) || attempt === 2 || shouldYield?.() === true) throw error
-        await memory.reloadFromStorage()
-      }
-    }
-    throw new Error('Topic storage conflict retry limit reached')
   }
 
   private wakeBackgroundWorker(): void {
@@ -1660,6 +1661,7 @@ export class StrataGateRuntime {
 
   /** A navigation read never creates a retrieval batch or reinforces sources. */
   async listTopics(session: Session, options: TopicListOptions & { scope?: 'all' | 'current'; workspace?: string } = {}): Promise<unknown> {
+    await this.retireLegacyTopicsIfNeeded()
     await this.flush()
     await this.ensureSessionNamespace(session)
     const current = this.namespaceFor(session)
@@ -1741,6 +1743,7 @@ export class StrataGateRuntime {
   }
 
   async expandTopic(session: Session, id: string, workspace?: string): Promise<unknown> {
+    await this.retireLegacyTopicsIfNeeded()
     await this.flush()
     if (id.startsWith('md-ch:')) {
       const targetNamespaces = workspace !== undefined
@@ -1776,10 +1779,13 @@ export class StrataGateRuntime {
       if (matches.length) return matches[0]
       throw new Error(`Unknown or unavailable memory topic: ${id}`)
     }
-    const namespace = await this.locateWorkspace(session, id, workspace, memory => this.visibleTopics(memory).some(item => item.id === id))
+    const namespace = await this.locateWorkspace(session, id, workspace, memory => this.visibleTopics(memory).some(item => item.id === id)).catch((error: unknown) => {
+      if (error instanceof Error && /Unknown or unavailable/.test(error.message)) throw new Error(`章节不存在，请重新读取目录。Unknown or unavailable memory topic: ${id}`)
+      throw error
+    })
     return this.readWorkspace(session, namespace, async (memory) => {
       const topic = this.visibleTopics(memory).find((candidate) => candidate.id === id)
-      if (!topic) throw new Error(`Unknown or unavailable memory topic: ${id}`)
+      if (!topic) throw new Error(`章节不存在，请重新读取目录。Unknown or unavailable memory topic: ${id}`)
       const envelope = {
         namespace,
         workspace: this.workspaceLabel(namespace),
@@ -1799,7 +1805,7 @@ export class StrataGateRuntime {
     const visibleEvents = this.visibleEventsForDirectory(memory)
     const legacyTopics = this.visibleTopics(memory).filter((topic) => !topic.isFallback)
     const mdSnap = allowMigrateWrite
-      ? await this.topicDirectoryMd.ensureMigrated(namespace, legacyTopics, visibleEvents)
+      ? await this.ensureTopicDirectoryMigrated(namespace, legacyTopics, visibleEvents)
       : await this.topicDirectoryMd.readOrPreview(namespace, legacyTopics, visibleEvents)
     const filtered = filterDirectoryMdForVisibleEvents(mdSnap.content, visibleEvents)
     const warehouse = computeWarehouseEvents(visibleEvents, memory.getMemoryTopicState())
@@ -1807,6 +1813,7 @@ export class StrataGateRuntime {
   }
 
   async buildMemoryDirectory(session: Session): Promise<string> {
+    await this.retireLegacyTopicsIfNeeded()
     await this.flush()
     await this.ensureSessionNamespace(session)
     const namespace = this.namespaceFor(session)
@@ -3147,6 +3154,7 @@ export class StrataGateRuntime {
   async close(): Promise<void> {
     if (this.closed) return
     this.closed = true
+    if (this.legacyTopicsRetirement) await this.legacyTopicsRetirement
     for (const controller of this.dreamingControllers.values()) controller.abort(new Error('宿主已关闭，任务保留为暂停'))
     this.disposeAdaptersUpdated()
     this.disposeWorkChanged()
@@ -3236,7 +3244,7 @@ export class StrataGateRuntime {
       if (!snapshot) return { ...base, pipeline: { available: false } }
       const stages = {
         summarizer: snapshot.summaryJobs, extractor: snapshot.extractionJobs,
-        graphProjector: snapshot.graphProjectionJobs, topicProjector: (snapshot.memoryTopicState?.jobs ?? []).filter(job => !job.superseded),
+        graphProjector: snapshot.graphProjectionJobs, topicProjector: [],
         externalMemoryImport: snapshot.externalMemoryImportJobs,
       }
       const pipeline = Object.fromEntries(Object.entries(stages).map(([stage, jobs]) => [stage, {
@@ -4128,6 +4136,7 @@ export class StrataGateRuntime {
   }
 
   async adminReadTopicDirectoryMd(namespace: string, snapshot?: AdminReadModel | null): Promise<TopicDirectoryMdSnapshot> {
+    await this.retireLegacyTopicsIfNeeded()
     const readModel = snapshot ?? await this.adminSnapshot(namespace)
     if (!readModel) return this.topicDirectoryMd.read(namespace)
     const visibleEvents = [...readModel.events, ...(this.agentMemoryRetrievalWeight > 0 ? readModel.agentEvents : [])]
@@ -4159,7 +4168,7 @@ export class StrataGateRuntime {
       directory.restore(readModel.memoryTopicState)
       return directory.list(visibleEvents).filter((topic) => !topic.isFallback)
     })()
-    const snap = await this.topicDirectoryMd.ensureMigrated(namespace, legacyTopics, visibleEvents,
+    const snap = await this.ensureTopicDirectoryMigrated(namespace, legacyTopics, visibleEvents,
       () => this.retryExternalImportWrite(namespace, memory => memory.seedDreamingWatermarkFromProjectedVersions()))
     if (!snap.exists) {
       await this.topicDirectoryMd.write(namespace, {
@@ -4529,7 +4538,7 @@ export class StrataGateRuntime {
       if (run.scope === 'memory') {
         const visibleEvents = dreamingEvents(memory, run)
         const legacyTopics = this.visibleTopics(memory).filter((topic) => !topic.isFallback)
-        const mdSnap = await this.topicDirectoryMd.ensureMigrated(namespace, legacyTopics, visibleEvents, () => memory.seedDreamingWatermarkFromProjectedVersions())
+        const mdSnap = await this.ensureTopicDirectoryMigrated(namespace, legacyTopics, visibleEvents, () => memory.seedDreamingWatermarkFromProjectedVersions())
         const filtered = filterDirectoryMdForVisibleEvents(mdSnap.content, visibleEvents)
         const parsed = parseTopicDirectoryMd(filtered.markdown, visibleEvents)
         const today = dailyDate(new Date(), this.config.dailyNotesTimeZone ?? 'Asia/Shanghai')
@@ -4623,7 +4632,7 @@ export class StrataGateRuntime {
             try {
               const visibleEvents = this.visibleEventsForDirectory(opened.memory)
               const legacyTopics = this.visibleTopics(opened.memory).filter((topic) => !topic.isFallback)
-              await this.topicDirectoryMd.ensureMigrated(namespace, legacyTopics, visibleEvents, () => opened.memory.seedDreamingWatermarkFromProjectedVersions())
+              await this.ensureTopicDirectoryMigrated(namespace, legacyTopics, visibleEvents, () => opened.memory.seedDreamingWatermarkFromProjectedVersions())
             } finally { if (opened.owned) await opened.memory.close() }
           }
         }
@@ -4773,8 +4782,8 @@ export class StrataGateRuntime {
     const jobKind = String(args.jobKind ?? '') as FailedJobRef['kind']
     const jobId = typeof args.id === 'string' ? args.id.trim() : ''
     if (jobAction !== 'retry' && jobAction !== 'dismiss' && jobAction !== 'defer') throw new Error('target="job" 的 kind 必须是 retry、dismiss 或 defer。')
-    if (!['block-summary', 'event-extraction', 'graph-projection', 'topic-projection'].includes(jobKind)) {
-      throw new Error('target="job" 需要指定有效的 jobKind（block-summary / event-extraction / graph-projection / topic-projection）。')
+    if (!['block-summary', 'event-extraction', 'graph-projection'].includes(jobKind)) {
+      throw new Error('target="job" 需要指定有效的 jobKind（block-summary / event-extraction / graph-projection）。')
     }
     if (!jobId) throw new Error('target="job" 需要指定 id。')
     const current = run.failedJobRecovery ?? { settled: 0, retried: 0, recovered: 0, remainingFailed: 0 }
@@ -4803,14 +4812,10 @@ export class StrataGateRuntime {
     if (jobKind === 'graph-projection' && (!this.graphEnabled || this.graphStore().graphSettings().paused)) {
       return { target: 'job', kind: 'retry', jobKind, id: jobId, recovered: false, error: '知识图谱未启用或已暂停，跳过重试。' }
     }
-    if (jobKind === 'topic-projection' && typeof this.models.topicProjector !== 'function') {
-      return { target: 'job', kind: 'retry', jobKind, id: jobId, recovered: false, error: '当前未配置主题目录模型，无法重试。' }
-    }
     let recovered = false
     let errorMessage: string | undefined
     try {
-      if (jobKind === 'topic-projection') await this.recoverFailedTopic(namespace, jobId, { id: run.id, owner: this.dreamingOwner, epoch: run.epoch })
-      else await this.adminRetryJob(namespace, jobKind, jobId, true)
+      await this.adminRetryJob(namespace, jobKind, jobId, true)
       recovered = true
     } catch (error) {
       this.onIngestError(error)
@@ -4833,28 +4838,12 @@ export class StrataGateRuntime {
     }
   }
 
-  private async recoverFailedTopic(namespace: string, id: string, claim?: { id: string; owner: string; epoch: number }): Promise<void> {
-    const update = this.settingsTail.catch(() => {}).then(async () => {
-      const { memory, owned } = await this.openAdminMemory(namespace, { derivation: true })
-      try {
-        await this.refreshExternalImportMemory(namespace, memory)
-        const job = await this.retryTopicWrite(namespace, memory, () => memory.retryAndClaimTopicProjection(id, claim))
-        try {
-          const result = await this.models.runDetached(`stratagate-recovery:${namespace}`, () =>
-            memory.runTopicProjectionModel(job.jobId, () => this.models.topicProjector(job)), undefined, namespace)
-          await this.retryTopicWrite(namespace, memory, () => memory.completeTopicProjection(job.jobId, result, claim))
-        } catch (error) {
-          await this.retryTopicWrite(namespace, memory, () => memory.failTopicProjection(job.jobId, error, claim))
-          throw error
-        }
-      } finally { if (owned) await memory.close() }
-    })
-    this.settingsTail = update.then(() => {}, () => {})
-    return update
-  }
-
   async adminDreamingControl(namespace: string, action: string, id?: string): Promise<unknown> {
     if (this.closed) throw new Error('Runtime is closed')
+    await this.retireLegacyTopicsIfNeeded()
+    if (this.topicDirectoryMd.isPersistent && existsSync(this.config.database) && !this.legacyTopicsRetired) {
+      throw new Error('旧目录迁移尚未完成，已保留旧表；请解决写入问题后重试。')
+    }
     if (action === 'start') {
       const workspace = await this.dreamingHost?.checkWorkspace?.(namespace)
       if (workspace?.available === false) throw new Error(workspace.reason ?? '工作区目录不存在，无法运行 Dreaming。请先重新打开对应目录。')
@@ -5057,7 +5046,15 @@ export class StrataGateRuntime {
             let result: unknown
             let evidenceIds: string[] = []
             try {
-              if (action.tool === 'dreaming_directory') {
+              if (action.tool === 'dreaming_write' && action.args.target === 'directory' && (action.args.kind === 'write' || action.args.kind === 'edit')) {
+                result = await this.topicDirectoryMd.write(namespace, {
+                  kind: action.args.kind,
+                  content: action.args.content as string,
+                  ...(typeof action.args.old_text === 'string' ? { old_text: action.args.old_text } : {}),
+                  ...(action.args.version !== undefined ? { expectedVersion: action.args.version === null ? null : String(action.args.version) } : {}),
+                  reason: 'dreaming',
+                })
+              } else if (action.tool === 'dreaming_directory') {
                 const written = await mutate({ kind: 'apply', ...claim, operations: action.args.operations as DreamingDirectoryOperation[] })
                 result = { saved: written.changedBatches > run.changedBatches, changedBatches: written.changedBatches }
               } else {
@@ -5856,7 +5853,7 @@ export class StrataGateRuntime {
     const jobId = id.trim()
     if (!key) throw new TypeError('StrataGate admin namespace must not be empty')
     if (!jobId) throw new TypeError('StrataGate job id must not be empty')
-    if (kind === 'topic-projection') return this.adminRetryTopicProjection(key, jobId)
+    if (kind === 'topic-projection') throw new Error('旧主题投影已退役，目录由 directory.md 与 Dreaming 维护。')
     const retryKey = `${key}\u0000${kind}\u0000${jobId}`
     const existing = this.adminJobRetryRuns.get(retryKey)
     if (existing) return existing
@@ -5933,26 +5930,6 @@ export class StrataGateRuntime {
     })
     this.adminJobRetryRuns.set(retryKey, tracked)
     return tracked
-  }
-
-  async adminRetryTopicProjection(namespace: string, id: string): Promise<{ jobId: string; status: 'pending' }> {
-    const key = namespace.trim()
-    const jobId = id.trim()
-    if (!key || !jobId) throw new TypeError('Topic retry requires namespace and job id')
-    const update = this.settingsTail.catch(() => {}).then(async () => {
-      const { memory, owned } = await this.openAdminMemory(key, { derivation: true })
-      try {
-        // Queue one immediate user attempt, durable across restart. Subsequent
-        // automatic attempts retain the historical allowance and backoff.
-        return await this.retryTopicWrite(key, memory, () => memory.retryTopicProjection(jobId))
-      } finally {
-        if (owned) await memory.close()
-      }
-    })
-    this.settingsTail = update.then(() => {}, () => {})
-    const result = await update
-    this.wakeBackgroundWorker()
-    return result
   }
 
   async adminRetryBlockSummary(namespace: string, id: string): Promise<unknown> {

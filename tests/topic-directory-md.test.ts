@@ -1,6 +1,7 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import type { Session } from '@deepseek-ai/dsh-session'
 import {
   DREAMING_AUTO_INTERVAL,
@@ -196,6 +197,8 @@ describe('topic-directory-md core primitives', () => {
     // Representative refs capped at 3 per paragraph
     const refs = [...preview.content.matchAll(/\[evt_[^\]]+\]/g)]
     expect(refs.length).toBe(3)
+    const complete = exportLegacyTopicsToDirectoryMd(legacy, events, true)
+    for (const event of events) expect(complete).toContain(`[${event.id}]`)
 
     // ensureMigrated writes once and marks .migrated
     const migrated = await store.ensureMigrated('ns:test', legacy, events)
@@ -382,6 +385,100 @@ describe('topic-directory-md core primitives', () => {
 })
 
 describe('runtime, Dreaming tools, schedule, diagnostics, and admin HTTP integration', () => {
+  async function legacyFixture() {
+    const dir = await makeTempDir('sg-retire-')
+    const database = join(dir, 'memory.db')
+    let eventId = ''
+    for (const namespace of ['a', 'b']) {
+      const memory = await StrataGate.open({ database, namespace })
+      try {
+        const result = await memory.recordAgentEvent({ content: `旧记录 ${namespace}`, title: `事件 ${namespace}` })
+        if (namespace === 'b') eventId = result.eventId!
+      } finally { await memory.close() }
+    }
+    const db = new DatabaseSync(database)
+    try {
+      db.exec(`DROP TABLE dreaming_state;
+        CREATE TABLE memory_topic_state(namespace TEXT PRIMARY KEY, state_json TEXT NOT NULL, updated_at TEXT NOT NULL);
+        CREATE TABLE memory_topics(namespace TEXT NOT NULL, id TEXT NOT NULL, position INTEGER NOT NULL, payload_json TEXT NOT NULL, updated_at TEXT NOT NULL);
+        CREATE TABLE memory_topic_jobs(namespace TEXT NOT NULL, id TEXT, position INTEGER, payload_json TEXT, lease_until TEXT);
+        CREATE TABLE memory_topic_versions(namespace TEXT NOT NULL, kind TEXT, entry_key TEXT, version TEXT);
+        PRAGMA user_version = 15; UPDATE memory_spaces SET schema_version = 15;`)
+      for (const namespace of ['a', 'b']) {
+        const topic = { id: `topic-${namespace}`, title: `旧主题 ${namespace}`, description: '历史目录', sourceEventIds: [eventId], overview: [], createdAt: '2026-01-01', updatedAt: '2026-01-01', sourceVersions: {}, projectorVersion: 1, invalidated: false }
+        db.prepare('INSERT INTO memory_topics VALUES (?, ?, ?, ?, ?)').run(namespace, topic.id, 0, JSON.stringify(topic), '2026-01-01')
+        db.prepare('INSERT INTO memory_topic_state VALUES (?, ?, ?)').run(namespace, JSON.stringify({ storageFormat: 2, lastAutoDreamingAt: '2026-01-01' }), '2026-01-01')
+      }
+    } finally { db.close() }
+    const runtime = new StrataGateRuntime({ ...makeConfig(database), agentMemoryRetrievalWeight: 0 }, makeModels(), () => {}, async () => {}, () => undefined)
+    return { database, eventId, runtime }
+  }
+
+  function legacyTables(database: string): string[] {
+    const db = new DatabaseSync(database, { readOnly: true })
+    try { return (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'memory_topic%'").all() as Array<{ name: string }>).map(row => row.name) }
+    finally { db.close() }
+  }
+
+  it('exports every namespace including hidden agent events before dropping the legacy tables', async () => {
+    const { database, eventId, runtime } = await legacyFixture()
+    try {
+      const path = runtime.topicDirectoryMd.filePath('a')!
+      await mkdir(runtime.topicDirectoryMd.directory('a'), { recursive: true })
+      await writeFile(path, '用户编辑\r\n')
+      await Promise.all([runtime.retireLegacyTopicsIfNeeded(), runtime.retireLegacyTopicsIfNeeded()])
+      expect(await readFile(path, 'utf8')).toBe('用户编辑\r\n')
+      const content = await readFile(runtime.topicDirectoryMd.filePath('b')!, 'utf8')
+      expect(content).toContain('旧主题 b')
+      expect(content).toContain(eventId.slice(0, 12))
+      expect(legacyTables(database)).toEqual([])
+      const db = new DatabaseSync(database, { readOnly: true })
+      try { expect(db.prepare('SELECT count(*) AS count FROM dreaming_state').get()).toMatchObject({ count: 2 }) } finally { db.close() }
+      await runtime.retireLegacyTopicsIfNeeded()
+    } finally { await runtime.close() }
+    const again = new StrataGateRuntime(makeConfig(database), makeModels(), () => {}, async () => {}, () => undefined)
+    try { await again.retireLegacyTopicsIfNeeded(); expect(legacyTables(database)).toEqual([]) } finally { await again.close() }
+  })
+
+  it('skips orphan legacy namespaces and still exports live namespaces', async () => {
+    const { database, runtime } = await legacyFixture()
+    const db = new DatabaseSync(database)
+    try {
+      db.prepare('INSERT INTO memory_topics VALUES (?, ?, ?, ?, ?)').run('orphan', 'old', 0, JSON.stringify({ id: 'old', title: 'orphan' }), 'time')
+    } finally { db.close() }
+    try {
+      await runtime.retireLegacyTopicsIfNeeded()
+      expect(legacyTables(database)).toEqual([])
+      expect((await runtime.topicDirectoryMd.read('b')).content).toContain('旧主题 b')
+    } finally { await runtime.close() }
+  })
+
+  it('keeps old tables when export fails and retries after the failure is repaired', async () => {
+    const { database, runtime } = await legacyFixture()
+    try {
+      const original = runtime.topicDirectoryMd.ensureMigrated.bind(runtime.topicDirectoryMd)
+      const failure = vi.spyOn(runtime.topicDirectoryMd, 'ensureMigrated').mockRejectedValueOnce(new Error('disk failure'))
+      await runtime.retireLegacyTopicsIfNeeded()
+      expect(legacyTables(database)).toEqual(expect.arrayContaining(['memory_topics', 'memory_topic_state']))
+      failure.mockImplementation(original)
+      await runtime.retireLegacyTopicsIfNeeded()
+      expect((await runtime.topicDirectoryMd.read('b')).content).toContain('旧主题 b')
+      expect(legacyTables(database)).toEqual([])
+    } finally { await runtime.close() }
+  })
+
+  it('rejects both retired retry routes and the runtime retry', async () => {
+    const { runtime } = await legacyFixture()
+    try {
+      await expect(runtime.adminRetryJob('b', 'topic-projection', 'old')).rejects.toThrow('已退役')
+      for (const path of ['/api/stratagate/topics/retry?namespace=b&jobId=old', '/api/stratagate/jobs/retry?namespace=b&kind=topic-projection&jobId=old']) {
+        const response = await adminCall(runtime, 'POST', path)
+        expect(response.status).toBe(410)
+        expect(JSON.stringify(response.body)).toContain('已退役')
+      }
+    } finally { await runtime.close() }
+  })
+
   it('requires a workspace when a Markdown chapter ID exists in multiple workspaces', async () => {
     const dir = await makeTempDir('sg-dir-md-ambiguous-')
     const database = join(dir, 'memory.db')

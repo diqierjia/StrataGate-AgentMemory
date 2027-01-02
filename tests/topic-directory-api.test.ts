@@ -233,51 +233,6 @@ describe('read-only Topic Directory admin data', () => {
     expect((await request(runtime, 'dashboard', 'GET', { 'if-none-match': current.headers.ETag! })).status).toBe(304)
   })
 
-  it('queues only a selected current visible failure through POST and rejects stale or hidden retries', async () => {
-    const snapshot = emptySnapshot()
-    snapshot.events = [event('history')]
-    snapshot.agentEvents = [event('agent-history')]
-    snapshot.memoryTopicState = freeze([...snapshot.events, ...snapshot.agentEvents])
-    snapshot.memoryTopicState.jobs = [
-      failedJob('visible-failure', snapshot.events),
-      failedJob('agent-failure', snapshot.agentEvents),
-    ]
-    let weight = 1
-    const runtime = fakeRuntime(snapshot, () => weight)
-    const retry = vi.fn(async () => ({ jobId: 'new-attempt', status: 'pending' as const }))
-    runtime.adminRetryTopicProjection = retry
-    const first = await request(runtime)
-    expect((await request(runtime, 'topics/retry&jobId=visible-failure&expectedRevision=' + first.body.revision)).status).toBe(405)
-    expect((await request(runtime, 'topics/retry&jobId=visible-failure', 'POST')).status).toBe(400)
-    expect((await request(runtime, 'topics/retry&jobId=visible-failure&expectedRevision=stale', 'POST')).status).toBe(409)
-    expect((await request(runtime, 'topics/retry&jobId=unknown&expectedRevision=' + first.body.revision, 'POST')).status).toBe(409)
-    expect(retry).not.toHaveBeenCalled()
-    expect((await request(runtime, 'topics/retry&jobId=visible-failure&expectedRevision=' + first.body.revision, 'POST')).body)
-      .toMatchObject({ namespace, jobId: 'new-attempt', status: 'pending' })
-    expect(retry).toHaveBeenCalledExactlyOnceWith(namespace, 'visible-failure')
-    retry.mockClear()
-    weight = 0
-    const changed = await request(runtime)
-    expect((await request(runtime, 'topics/retry&jobId=agent-failure&expectedRevision=' + changed.body.revision, 'POST')).status).toBe(409)
-    snapshot.events[0]!.status = 'forgotten'
-    expect((await request(runtime, 'topics/retry&jobId=visible-failure&expectedRevision=' + changed.body.revision, 'POST')).status).toBe(409)
-    expect(retry).not.toHaveBeenCalled()
-  })
-
-  it('routes generic Topic retry to the same queue-only lifecycle without requiring model readiness', async () => {
-    const snapshot = emptySnapshot(); snapshot.events = [event('history')];
-    snapshot.memoryTopicState = freeze(snapshot.events); snapshot.memoryTopicState.jobs = [failedJob('failure', snapshot.events)];
-    const runtime = fakeRuntime(snapshot);
-    const queue = vi.fn(async () => ({ jobId: 'fresh-topic', status: 'pending' as const }));
-    runtime.adminRetryTopicProjection = queue; runtime.adminRetryJob = StrataGateRuntime.prototype.adminRetryJob;
-    const result = await request(runtime, 'jobs/retry&kind=topic-projection&jobId=failure', 'POST');
-    expect(result.status).toBe(200); expect(result.body).toMatchObject({ jobId: 'fresh-topic', status: 'pending' });
-    expect(queue).toHaveBeenCalledExactlyOnceWith(namespace, 'failure');
-    queue.mockRejectedValueOnce(new Error('Topic retry conflict: no longer current'));
-    expect((await request(runtime, 'jobs/retry&kind=topic-projection&jobId=failure', 'POST')).status).toBe(409);
-    expect((await request(runtime, 'jobs/retry&kind=topic-projection&jobId=unknown', 'POST')).status).toBe(404);
-  });
-
   it('retires legacy topic-projection failure banners from directory and overview APIs', async () => {
     const snapshot = emptySnapshot(); snapshot.events = [event('history')]; snapshot.memoryTopicState = freeze(snapshot.events);
     snapshot.memoryTopicState.jobs = [failedJob('failure', snapshot.events, {
@@ -291,19 +246,6 @@ describe('read-only Topic Directory admin data', () => {
     expect(overview.taskStatus.topicProjection.terminalFailed).toBe(0);
     expect(overview.failedJobDetails).toEqual([]);
   });
-
-  it('converts a source race after the directory check into a refresh conflict', async () => {
-    const snapshot = emptySnapshot()
-    snapshot.events = [event('history')]
-    snapshot.memoryTopicState = freeze(snapshot.events)
-    snapshot.memoryTopicState.jobs = [failedJob('failure', snapshot.events)]
-    const runtime = fakeRuntime(snapshot)
-    runtime.adminRetryTopicProjection = vi.fn(async () => { throw new Error('Topic retry conflict: source changed') })
-    const directory = await request(runtime)
-    const result = await request(runtime, 'topics/retry&jobId=failure&expectedRevision=' + directory.body.revision, 'POST')
-    expect(result.status).toBe(409)
-    expect(result.body.code).toBe('directory-changed')
-  })
 
   it('exposes every chapter with counts while loading Event references in bounded pages', async () => {
     const snapshot = emptySnapshot()
@@ -707,7 +649,7 @@ describe('read-only Topic Directory admin data', () => {
     await memory.addEvent({ id: 'legacy-event', title: '旧记忆', summary: '仍可正常查看', sourceBlockId: block.id, sourceMessageIds: [block.l5Raw[0]!.id] })
     await memory.close()
     const legacy = new DatabaseSync(database)
-    legacy.exec('DROP TABLE memory_topic_state')
+    legacy.exec('DROP TABLE IF EXISTS memory_topic_state')
     legacy.close()
     const beforeBytes = await readFile(database)
     const modelCall = vi.fn(() => { throw new Error('Browsing must not call a model') })

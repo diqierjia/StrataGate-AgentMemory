@@ -1,5 +1,5 @@
 import { createRequire } from 'node:module'
-import { DERIVATION_MAX_ATTEMPTS, TOPIC_MAX_ATTEMPTS, buildGraphViewIndex, effectiveGraphNodeView, estimateTokens, dreamingEventVersion, dreamingPhaseActivity, memoryTopicEventFingerprint, memoryTopicMembershipSections, memoryTopicOverviewMatchesSection, renderBlock,
+import { DERIVATION_MAX_ATTEMPTS, buildGraphViewIndex, effectiveGraphNodeView, estimateTokens, dreamingEventVersion, dreamingPhaseActivity, memoryTopicEventFingerprint, memoryTopicMembershipSections, memoryTopicOverviewMatchesSection, renderBlock,
   dreamingEventContent, dreamingEventContentVersion, dreamingTopicVersion, DREAMING_SOURCE_PAGE_CHARACTERS,
   normalizeMemoryTopicLabel,
   type BlockLevel, type DreamingEventRollbackRecord, type DreamingRun, type EventCard, type MemoryTopic, type StrataGate } from '@diqier/stratagate'
@@ -138,7 +138,7 @@ export function dreamingEvents(memory: StrataGate, run: DreamingRun): EventCard[
     && run.sourceVersions[event.id] === memoryTopicEventFingerprint(event))
 }
 export interface DreamingFailedJobItem {
-  kind: 'block-summary' | 'event-extraction' | 'graph-projection' | 'topic-projection'
+  kind: 'block-summary' | 'event-extraction' | 'graph-projection'
   id: string
   blockId?: string
   sourceEventIds?: string[]
@@ -164,7 +164,7 @@ export function listDreamingFailedJobs(memory: StrataGate, version = STRATAGATE_
   const classify = (kind: DreamingFailedJobItem['kind'], id: string, job: { attempts: number; nextRetryAt: string | null; updatedAt: string }) => {
     const deferral = deferrals[`${kind}\0${id}`]
     if (deferral && deferral.version === version && deferral.updatedAt === job.updatedAt) return { category: 'deferred' as const, deferral: { version: deferral.version, reason: deferral.reason } }
-    const max = kind === 'topic-projection' ? TOPIC_MAX_ATTEMPTS : DERIVATION_MAX_ATTEMPTS
+    const max = DERIVATION_MAX_ATTEMPTS
     return { category: job.attempts < max && job.nextRetryAt && Number.isFinite(Date.parse(job.nextRetryAt)) ? 'waiting' as const : 'terminal' as const }
   }
   for (const job of memory.listSummaryJobs()) {

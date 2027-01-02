@@ -6,6 +6,12 @@ import { StrataGate, renderBlock } from '../src/index.js';
 import { SqliteStorage } from '../src/sqlite.js';
 import type { BlockSummarizer, ToolTrace } from '../src/types.js';
 
+// The retired Topic projection is intentionally not part of durable snapshots.
+function withoutRetiredTopics<T extends { memoryTopicState?: unknown }>(snapshot: T): unknown {
+  const { memoryTopicState: _retired, ...rest } = snapshot;
+  return JSON.parse(JSON.stringify(rest));
+}
+
 function isDeferred(target: object, key: string): boolean {
   return Object.getOwnPropertyDescriptor(target, key)?.get !== undefined;
 }
@@ -378,7 +384,7 @@ describe('SQLite lazy loading and on-demand hydration', () => {
 
       // exportSnapshot hydrates everything and matches the full snapshot identically
       const exported = reader.exportSnapshot();
-      expect(exported).toEqual(expectedFull);
+      expect(withoutRetiredTopics(exported)).toEqual(withoutRetiredTopics(expectedFull));
       expect(blockPayloadSpy).toHaveBeenCalledTimes(1);
       expect(toolCallSpy).toHaveBeenCalledTimes(1);
       expect(contentSpy).toHaveBeenCalledTimes(1);
@@ -783,7 +789,7 @@ describe('SQLite lazy loading and on-demand hydration', () => {
       expect(() => memory.exportSnapshot()).toThrow('Missing deferred message content');
       expect(memory.listBlocks().every(block => isDeferred(block, 'l3Condensed'))).toBe(true);
       const exported = memory.exportSnapshot();
-      expect(exported).toEqual(original);
+      expect(withoutRetiredTopics(exported)).toEqual(withoutRetiredTopics(original));
       for (const block of memory.listBlocks()) {
         expect(isDeferred(block, 'l4Readable')).toBe(true);
         expect(block.l5Raw.every(message => isDeferred(message, 'content'))).toBe(true);
@@ -791,11 +797,11 @@ describe('SQLite lazy loading and on-demand hydration', () => {
       }
       exported.blocks[0]!.l3Condensed = '';
       exported.blocks[0]!.l5Raw[1]!.toolCalls!.length = 0;
-      expect(memory.exportSnapshot()).toEqual(original);
+      expect(withoutRetiredTopics(memory.exportSnapshot())).toEqual(withoutRetiredTopics(original));
       await memory.setBlockDecayLambda(0.51);
       const saved = await durable();
       expect(saved.blocks).toEqual(original.blocks);
-      expect(memory.exportSnapshot()).toEqual(saved);
+      expect(withoutRetiredTopics(memory.exportSnapshot())).toEqual(withoutRetiredTopics(saved));
     } finally { await memory.close(); }
   });
 

@@ -1,10 +1,10 @@
-import { MemoryTopicDirectory, MEMORY_TOPIC_PROJECTOR_VERSION, TOPIC_RECOVERY_VERSION, type MemoryTopicState } from './topics.js';
+import { MEMORY_TOPIC_PROJECTOR_VERSION, TOPIC_RECOVERY_VERSION, type MemoryTopicState } from './topics.js';
 import { DERIVATION_MAX_ATTEMPTS, KNOWLEDGE_GRAPH_PROJECTOR_VERSION, graphProjectionNeedsRecovery, graphProjectionSourceIds,
   type BlockSummaryJob, type ExtractionJob, type GraphProjectionJob } from './storage.js';
 import type { EventCard } from './types.js';
 
 // A persisted derived index must be rebuilt when its eligibility rules change.
-export const BACKGROUND_WORK_INDEX_VERSION = JSON.stringify([5, KNOWLEDGE_GRAPH_PROJECTOR_VERSION,
+export const BACKGROUND_WORK_INDEX_VERSION = JSON.stringify([6, KNOWLEDGE_GRAPH_PROJECTOR_VERSION,
   MEMORY_TOPIC_PROJECTOR_VERSION, TOPIC_RECOVERY_VERSION]);
 
 export interface BackgroundWorkInput {
@@ -33,7 +33,7 @@ function jobWake(job: { status: string; attempts: number; nextRetryAt: string | 
 }
 
 /** No business state is written here. The persisted Jobs and Topic ledger remain authoritative. */
-export function backgroundWorkTimes(input: BackgroundWorkInput, now = Date.now()): BackgroundWorkTimes {
+export function backgroundWorkTimes(input: BackgroundWorkInput, _now = Date.now()): BackgroundWorkTimes {
   const due: number[] = input.sealableTail ? [0] : [];
   const summaries = new Map(input.summaryJobs.map((job) => [job.blockId, job]));
   const extractions = new Map(input.extractionJobs.map((job) => [job.blockId, job]));
@@ -69,22 +69,5 @@ export function backgroundWorkTimes(input: BackgroundWorkInput, now = Date.now()
   }
   const finite = due.filter(Number.isFinite);
   const core = finite.length ? finite.reduce((min, value) => Math.min(min, value), Infinity) : null;
-  if (input.precomputedTopicWakeTimes) return { core, ...input.precomputedTopicWakeTimes };
-  const directory = new MemoryTopicDirectory();
-  if (input.memoryTopicState) {
-    // Scheduling only inspects job/version/membership eligibility; strip bulky
-    // watermark, rollback snapshots, and already-sectioned prose before restore.
-    const { dreamingWatermark: _wm, dreamingSnapshots: _snaps, topics, ...rest } = input.memoryTopicState;
-    directory.restore({
-      ...rest,
-      topics: topics.map((topic) => (topic.sections !== undefined && topic.projectorVersion === MEMORY_TOPIC_PROJECTOR_VERSION
-        ? { ...topic, overview: [] }
-        : topic)),
-    });
-  } else {
-    directory.restore(undefined);
-  }
-  if (directory.needsInitialization()) directory.initializeBootstrap(events, new Date(now).toISOString());
-  const versions = directory.synchronize(events, new Date(now).toISOString());
-  return { core, ...directory.nextWakeTimes(events, now, versions) };
+  return { core, incremental: null, bootstrap: null };
 }

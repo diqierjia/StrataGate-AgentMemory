@@ -324,7 +324,7 @@ describe('extraction completion record transaction', () => {
       expect(loaded?.snapshot.extractionJobs).toEqual(snapshot.extractionJobs);
       expect(loaded?.snapshot.elementProjectionJobs).toEqual(snapshot.elementProjectionJobs);
       expect(f.db.prepare('SELECT 1 FROM background_work_dirty WHERE namespace = ?').get('complete')).toBeUndefined();
-      if (count) expect(f.db.prepare("SELECT due_at FROM background_work_schedule WHERE namespace = ? AND kind = 'incremental'").get('complete')).toMatchObject({ due_at: 0 });
+      expect(f.db.prepare("SELECT due_at FROM background_work_schedule WHERE namespace = ? AND kind = 'incremental'").get('complete')).toBeUndefined();
     } finally { await f.memory.close(); await f.storage.close(); }
   });
 
@@ -500,7 +500,7 @@ describe('extraction completion record transaction', () => {
       await f.internals.extractEligibleBlock();
       const rows = f.db.prepare('SELECT kind, due_at FROM background_work_schedule WHERE namespace = ? ORDER BY kind').all('complete');
       expect(rows).toContainEqual(expect.objectContaining({ kind: 'bootstrap', due_at: 4321 }));
-      expect(rows).toContainEqual(expect.objectContaining({ kind: 'incremental', due_at: 0 }));
+      expect(rows).not.toContainEqual(expect.objectContaining({ kind: 'incremental' }));
       expect(rows).not.toContainEqual(expect.objectContaining({ kind: 'core', due_at: 1234 }));
       expect(f.db.prepare('SELECT 1 FROM background_work_dirty WHERE namespace = ?').get('complete')).toBeUndefined();
     } finally { await f.memory.close(); await f.storage.close(); }

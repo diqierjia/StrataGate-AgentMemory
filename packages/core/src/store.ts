@@ -385,6 +385,16 @@ const undoJson = (value: unknown): string => JSON.stringify(value ?? null, (_key
     ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a.localeCompare(b))) : item);
 const undoHash = (value: unknown): string => createHash('sha256').update(undoJson(value)).digest('hex');
 type DuplicateReviewSlice = Pick<StrataGateSnapshot, 'events' | 'agentEvents' | 'elementProjectionJobs' | 'graphProjectionJobs' | 'experiences' | 'memoryTopicState' | 'elements' | 'graphNodes' | 'graphEdges'>;
+function durableDreamingState(state: StrataGateSnapshot['memoryTopicState']): unknown {
+  if (!state) return {};
+  const watermark = { ...state.dreamingWatermark };
+  for (const [id, version] of Object.entries(state.projectedVersions ?? {})) if (watermark[`event:${id}`] === undefined) watermark[`event:${id}`] = version;
+  const failedJobDeferrals = Object.fromEntries(Object.entries(state.failedJobDeferrals ?? {}).filter(([key]) => !key.startsWith('topic-projection\u0000')));
+  return { ...(state.dreaming ? { dreaming: state.dreaming } : {}), ...(Object.keys(watermark).length ? { dreamingWatermark: watermark } : {}),
+    ...(state.lastAutoDreamingAt ? { lastAutoDreamingAt: state.lastAutoDreamingAt } : {}), ...(state.dreamingSnapshots?.length ? { dreamingSnapshots: state.dreamingSnapshots } : {}),
+    ...(Object.keys(failedJobDeferrals).length ? { failedJobDeferrals } : {}) };
+}
+
 function duplicateUndoProjections(snapshot: DuplicateReviewSlice, ids: string[]): string {
   return undoHash([snapshot.elementProjectionJobs, snapshot.graphProjectionJobs].map(jobs => jobs
     .filter(job => job.sourceEventIds.some(id => ids.includes(id))).sort((a, b) => a.id.localeCompare(b.id))));
@@ -719,7 +729,7 @@ export class StrataGate {
         options.storage.markEventQuoteBackfillComplete?.(namespace);
       }
     }
-    await memory.initializeTopicBootstrap();
+    if (!loaded) await memory.commitMutation(() => memory.topicDirectory.initializeBootstrap([], toUtc8Iso(memory.now())));
     if (!loaded && options.storage.eventQuoteBackfillPending?.(namespace)) {
       options.storage.markEventQuoteBackfillComplete?.(namespace);
     }
@@ -803,21 +813,6 @@ export class StrataGate {
           });
         }
       }, epoch);
-    }
-  }
-
-  private async initializeTopicBootstrap(): Promise<void> {
-    for (let attempt = 0; attempt < 3; attempt += 1) {
-      if (!this.topicDirectory.needsInitialization()) return;
-      try {
-        await this.commitMutation(() => this.topicDirectory.initializeBootstrap(this.listAllEvents(), toUtc8Iso(this.now())));
-        return;
-      } catch (error) {
-        if (!(error instanceof StorageConflictError) || attempt === 2) throw error;
-        // A competing opener may have frozen the boundary already. Adopt that
-        // committed generation rather than refreezing it around later Events.
-        await this.reloadFromStorage();
-      }
     }
   }
 
@@ -4276,7 +4271,7 @@ export class StrataGate {
       if (undo.changes.every(change => undoJson(find(change)) === undoJson(change.before))) return true;
       if (undo.version !== 1 || undo.changes.some(change => undoJson(find(change)) !== undoJson(change.after))
         || undo.derivedFingerprint !== duplicateUndoDerived(current, undo.affectedEventIds)
-        || undoJson(current.memoryTopicState) !== undoJson(undo.topicAfter)
+        || undoJson(durableDreamingState(current.memoryTopicState)) !== undoJson(durableDreamingState(undo.topicAfter))
         || undo.projectionFingerprint !== duplicateUndoProjections(current, undo.affectedEventIds)) {
         throw new Error('处理后记忆已被编辑、采用或后台投影已更新，无法安全撤销；新数据已保留。');
       }

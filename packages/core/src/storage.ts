@@ -2,9 +2,10 @@ import { BLOCK_DECAY_LAMBDA } from './blocks.js';
 import { normalizeEventMetadata, normalizeEventTemporal, normalizeStandardEventType } from './events.js';
 import { DEFAULT_EVENT_DECAY_LAMBDA } from './weights.js';
 import type { ElementCard, EventCard, ExtractionCheckpoint, ExternalMemoryImportJob, GraphEdge, GraphNode, MemoryBlock, RawMessage, ToolTrace } from './types.js';
-import type { MemoryTopicState } from './topics.js';
+import type { MemoryTopicState, StoredMemoryTopic } from './topics.js';
+export type { StoredMemoryTopic } from './topics.js';
 
-export const STRATAGATE_STORAGE_SCHEMA_VERSION = 15;
+export const STRATAGATE_STORAGE_SCHEMA_VERSION = 16;
 export const KNOWLEDGE_GRAPH_PROJECTOR_VERSION = 1;
 export const DERIVATION_MAX_ATTEMPTS = 3;
 export const MAX_EXTRACTION_PAUSE_WAVES = 8;
@@ -282,6 +283,8 @@ export type RecordMutation =
 export interface RecordMutationResult { revision: number; changed: boolean; suppressedGraphJobs?: boolean }
 
 export interface StorageAdapter {
+  listLegacyTopicNamespaces?(): Array<{ namespace: string; topics: StoredMemoryTopic[] }>;
+  dropRetiredLegacyTopicTables?(): boolean;
   loadGraphState?(namespace: string): LoadedGraphState;
   listDreamingReports?(namespace: string): import('./dreaming.js').DreamingReport[];
   /** Read-only adapters never initialize or recover writer-owned state. */
@@ -585,7 +588,7 @@ export function normalizeSnapshot(value: unknown, options?: { clone?: boolean })
       schemaVersion: STRATAGATE_STORAGE_SCHEMA_VERSION,
       agentEvents: [],
     };
-  } else if (schemaVersion === 12 || schemaVersion === 13 || schemaVersion === 14) {
+  } else if (schemaVersion === 12 || schemaVersion === 13 || schemaVersion === 14 || schemaVersion === 15) {
     snapshot = { ...structuredClone(value as StrataGateSnapshot), schemaVersion: STRATAGATE_STORAGE_SCHEMA_VERSION };
   } else if (schemaVersion === STRATAGATE_STORAGE_SCHEMA_VERSION) {
     snapshot = options?.clone === false ? (value as StrataGateSnapshot) : (structuredClone(value) as StrataGateSnapshot);

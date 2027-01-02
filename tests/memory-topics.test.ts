@@ -12,6 +12,7 @@ import type { ResolvedConfig } from '../src/config.js'
 import type { DshModelBridge } from '../src/llm.js'
 import { StrataGateRuntime } from '../src/runtime.js'
 import { SqliteStorage } from '@diqier/stratagate/sqlite'
+import { TopicDirectoryMdStore, parseTopicDirectoryMd } from '../src/topic-directory-md.js'
 
 interface SeedEvent {
   id: string
@@ -81,7 +82,7 @@ function makeConfig(database: string, namespaceMode: 'session' | 'project' = 'se
   }
 }
 
-async function seed(database: string, namespace: string, events: SeedEvent[], projectTopics = true): Promise<MemoryTopic[]> {
+async function seed(database: string, namespace: string, events: SeedEvent[], projectTopics = true) {
   const memory = await StrataGate.open({ database, namespace, blockTurnSize: 1 })
   try {
     await memory.appendTurn({ user: '历史资料来源', assistant: '已保存', threadId: 'historical-source' }, { deferDerivation: true })
@@ -90,39 +91,17 @@ async function seed(database: string, namespace: string, events: SeedEvent[], pr
       id: event.id, title: event.title, summary: event.summary,
       sourceBlockId: block.id, sourceMessageIds: [block.l5Raw[0]!.id],
     })
-    if (projectTopics) {
-      const byId = new Map(events.map((event) => [event.id, event]))
-      while (true) {
-        const context = await memory.claimNextTopicProjection()
-        if (!context) break
-        const groups = new Map<string, string[]>()
-        for (const event of context.events) {
-          const label = byId.get(event.id)!.topic
-          groups.set(label, [...(groups.get(label) ?? []), event.id])
-        }
-        await memory.completeTopicProjection(context.jobId, {
-          topics: [...groups].map(([title, sourceEventIds]) => ({
-            ...(context.existingTopics.find((topic) => topic.title === title)?.id
-              ? { topicId: context.existingTopics.find((topic) => topic.title === title)!.id }
-              : {}),
-            title, description: `包含${title}的讨论记录，需查看事件核实。`, sourceEventIds,
-            overview: [{ kind: 'history' as const, text: `${title}记录过相关选择；当前状态需核实。`, sourceEventIds }],
-          })),
-        })
-      }
-    }
+    const groups = new Map<string, SeedEvent[]>()
+    for (const event of events) groups.set(event.topic, [...(groups.get(event.topic) ?? []), event])
+    const markdown = [...groups].map(([title, items]) =>
+      `# ${title}\n\n> 包含${title}的讨论记录，需查看事件核实。\n\n${items.map(event => `- ${event.summary} [${event.id}]`).join('\n')}`,
+    ).join('\n\n')
+    if (projectTopics) await new TopicDirectoryMdStore(database).write(namespace, { kind: 'write', content: markdown })
     expect(memory.listGraphNodes()).toHaveLength(0)
-    return memory.listMemoryTopics()
+    return projectTopics ? parseTopicDirectoryMd(markdown, memory.listAllEvents()).chapters : []
   } finally {
     await memory.close()
   }
-}
-
-/** Simulate a namespace created by the released pre-topic writer. */
-function removeLegacyTopicState(database: string, namespace: string): void {
-  const legacy = new DatabaseSync(database)
-  try { legacy.prepare('DELETE FROM memory_topic_state WHERE namespace = ?').run(namespace) }
-  finally { legacy.close() }
 }
 
 function adoption(snapshot: StrataGateSnapshot | null): unknown {
@@ -146,9 +125,9 @@ function manualWorker(runtime: StrataGateRuntime): { runBackgroundNamespace: (na
 }
 
 const deploymentEvents: SeedEvent[] = [
-  { id: 'event-pnpm', title: 'pnpm 部署决定', summary: '历史部署采用 pnpm。', topic: '部署与迁移' },
-  { id: 'event-migration', title: 'pnpm 迁移计划', summary: 'pnpm 迁移只是计划，尚未确认完成。', topic: '部署与迁移' },
-  { id: 'event-other', title: 'pnpm 另一个项目', summary: '另一个项目也讨论过 pnpm。', topic: '其他项目资料' },
+  { id: 'evt_00000000event-pnpm', title: 'pnpm 部署决定', summary: '历史部署采用 pnpm。', topic: '部署与迁移' },
+  { id: 'evt_00000000event-migration', title: 'pnpm 迁移计划', summary: 'pnpm 迁移只是计划，尚未确认完成。', topic: '部署与迁移' },
+  { id: 'evt_00000000event-other', title: 'pnpm 另一个项目', summary: '另一个项目也讨论过 pnpm。', topic: '其他项目资料' },
 ]
 
 describe('memory topic runtime boundaries', () => {
@@ -174,8 +153,7 @@ describe('memory topic runtime boundaries', () => {
       const expanded = await runtime.expandTopic(session, topic.id)
       expect(expanded).toMatchObject({
         namespace, navigationOnly: true,
-        topic: { id: topic.id, sourceEventIds: expect.arrayContaining(['event-pnpm', 'event-migration']) },
-        eventRetrieval: { tool: 'memory_search', kind: 'events', topic_id: topic.id },
+        topic: { id: topic.id, sourceEventIds: expect.arrayContaining(['evt_00000000event-pnpm', 'evt_00000000event-migration']) },
       })
       expect(expanded).not.toHaveProperty('batchId')
       expect(expanded).not.toHaveProperty('evidenceRefs')
@@ -202,17 +180,8 @@ describe('memory topic runtime boundaries', () => {
     try {
       const namespace = runtime.namespaceFor(session)
       await seed(database, namespace, deploymentEvents.slice(0, 2), false)
-      const writer = await StrataGate.open({ database, namespace })
-      try {
-        const context = (await writer.claimNextTopicProjection())!
-        const sources = context.events.map(({ id }) => id)
-        await writer.completeTopicProjection(context.jobId, { topics: [{
-          title: 'StrataGate', description: '系统开发与发布事项', sourceEventIds: sources,
-          sections: [{ title: '缺陷排查与修复', sourceEventIds: [sources[0]!] },
-            { title: '版本发布与安装', sourceEventIds: [sources[1]!] }],
-          overview: [{ kind: 'history', title: '缺陷排查与修复', text: '临时排查正文不应注入', sourceEventIds: [sources[0]!] }],
-        }] })
-      } finally { await writer.close() }
+      await runtime.topicDirectoryMd.write(namespace, { kind: 'write', content:
+        `# StrataGate\n\n> 系统开发与发布事项\n\n## 缺陷排查与修复\n- 临时排查正文 [${deploymentEvents[0]!.id}]\n\n## 版本发布与安装\n- 版本记录 [${deploymentEvents[1]!.id}]\n` })
       reader = new DatabaseSync(database, { readOnly: true })
       const version = () => reader!.prepare('PRAGMA data_version').get()
       for (const active of [false, true]) {
@@ -237,14 +206,13 @@ describe('memory topic runtime boundaries', () => {
       expect(await runtime.buildMemoryDirectory(makeSession('unknown-directory'))).toContain('其他有记忆的工作区')
       expect(version()).toEqual(before)
       // A pre-topic namespace stays pre-topic: reading must not persist bootstrap/migration state.
-      removeLegacyTopicState(database, namespace)
       const legacyVersion = version()
       const legacyRuntime = new StrataGateRuntime(makeConfig(database), models)
       manualWorker(legacyRuntime)
       try { expect(await legacyRuntime.buildMemoryDirectory(session)).toContain('pnpm') }
       finally { await legacyRuntime.close() }
       expect(version()).toEqual(legacyVersion)
-      expect(reader.prepare('SELECT namespace FROM memory_topic_state WHERE namespace = ?').get(namespace)).toBeUndefined()
+      expect(reader.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'memory_topic_state'").get()).toBeUndefined()
     } finally {
       save.mockRestore()
       for (const spy of modelSpies) spy.mockRestore()
@@ -265,14 +233,14 @@ describe('memory topic runtime boundaries', () => {
       const topic = topics.find((item) => item.title === '部署与迁移')!
       const before = (await runtime.adminSnapshot(namespace))!
       const batch = await runtime.searchEvents(session, 'pnpm', { topicId: topic.id }) as EventBatch
-      expect(new Set(eventItems(batch).map(({ id }) => id))).toEqual(new Set(['event-pnpm', 'event-migration']))
+      expect(new Set(eventItems(batch).map(({ id }) => id))).toEqual(new Set(['evt_00000000event-pnpm', 'evt_00000000event-migration']))
       expect(eventItems(batch).every(({ cite }) => /^\[M\d+\]$/.test(cite))).toBe(true)
-      await finalizeCitations(runtime, session, `原事件记录了选择。${eventItems(batch).find(({ id }) => id === 'event-pnpm')!.cite}`)
+      await finalizeCitations(runtime, session, `原事件记录了选择。${eventItems(batch).find(({ id }) => id === 'evt_00000000event-pnpm')!.cite}`)
       const after = (await runtime.adminSnapshot(namespace))!
       const mentions = (snapshot: StrataGateSnapshot, id: string) => snapshot.events.find((event) => event.id === id)!.weight.mentionCount
-      expect(mentions(after, 'event-pnpm')).toBe(mentions(before, 'event-pnpm') + 1)
-      expect(mentions(after, 'event-migration')).toBe(mentions(before, 'event-migration'))
-      expect(mentions(after, 'event-other')).toBe(mentions(before, 'event-other'))
+      expect(mentions(after, 'evt_00000000event-pnpm')).toBe(mentions(before, 'evt_00000000event-pnpm') + 1)
+      expect(mentions(after, 'evt_00000000event-migration')).toBe(mentions(before, 'evt_00000000event-migration'))
+      expect(mentions(after, 'evt_00000000event-other')).toBe(mentions(before, 'evt_00000000event-other'))
       await expect(runtime.searchEvents(session, 'pnpm', { topicId: 'missing-topic' })).rejects.toThrow()
     } finally {
       await runtime.close()
@@ -288,28 +256,30 @@ describe('memory topic runtime boundaries', () => {
     try {
       const namespace = runtime.namespaceFor(session)
       const topics = await seed(database, namespace, [
-        { id: 'secret', title: '私密代号海棠', summary: '海棠是私密来源。', topic: '海棠私密资料' },
-        { id: 'public', title: '普通部署资料', summary: '普通部署资料仍可查看。', topic: '海棠私密资料' },
+        { id: 'evt_00000000secret', title: '私密代号海棠', summary: '海棠是私密来源。', topic: '海棠私密资料' },
+        { id: 'evt_00000000public', title: '普通部署资料', summary: '普通部署资料仍可查看。', topic: '普通部署资料' },
       ])
-      const id = topics[0]!.id
+      const secretId = topics.find((topic) => topic.title === '海棠私密资料')!.id
+      const publicId = topics.find((topic) => topic.title === '普通部署资料')!.id
       expect(await runtime.buildMemoryDirectory(session)).toContain('海棠')
-      await runtime.expandTopic(session, id)
+      await runtime.expandTopic(session, secretId)
       const other = await StrataGate.open({ database, namespace })
-      try { await other.forgetEvent('secret') } finally { await other.close() }
+      try { await other.forgetEvent('evt_00000000secret') } finally { await other.close() }
       expect(JSON.stringify((await runtime.adminSnapshot(namespace))!.memoryTopicState)).not.toContain('海棠')
       const adminEntries = await runtime.adminSnapshotEntries()
       expect(JSON.stringify(adminEntries.find((entry) => entry.namespace === namespace)!.snapshot.memoryTopicState)).not.toContain('海棠')
       expect(await runtime.buildMemoryDirectory(session)).not.toContain('海棠')
       const page = await runtime.listTopics(session) as TopicPage
       expect(JSON.stringify(page)).not.toContain('海棠')
-      const expanded = await runtime.expandTopic(session, id)
+      await expect(runtime.expandTopic(session, secretId)).rejects.toThrow()
+      const expanded = await runtime.expandTopic(session, publicId)
       expect(JSON.stringify(expanded)).not.toContain('海棠')
-      expect(expanded).toMatchObject({ topic: { sourceEventIds: ['public'], overview: [], isFallback: true } })
+      expect(expanded).toMatchObject({ topic: { sourceEventIds: ['evt_00000000public'] } })
       expect((await runtime.listTopics(session, { query: '海棠' }) as TopicPage).topics).toEqual([])
       const forgottenAll = await StrataGate.open({ database, namespace })
-      try { await forgottenAll.forgetEvent('public') } finally { await forgottenAll.close() }
+      try { await forgottenAll.forgetEvent('evt_00000000public') } finally { await forgottenAll.close() }
       expect((await runtime.listTopics(session) as TopicPage).topics).toEqual([])
-      await expect(runtime.expandTopic(session, id)).rejects.toThrow()
+      await expect(runtime.expandTopic(session, publicId)).rejects.toThrow()
     } finally {
       await runtime.close()
       await rm(directory, { recursive: true, force: true })
@@ -327,25 +297,25 @@ describe('memory topic runtime boundaries', () => {
       const secondNamespace = runtime.namespaceFor(second)
       expect(firstNamespace).not.toBe(secondNamespace)
       const firstTopics = await seed(database, firstNamespace, [
-        { id: 'same-id', title: '甲项目资料', summary: '甲项目私有内容。', topic: '甲项目主题' },
+        { id: 'evt_00000000same-id', title: '甲项目资料', summary: '甲项目私有内容。', topic: '甲项目主题' },
       ])
       await seed(database, secondNamespace, [
-        { id: 'same-id', title: '乙项目资料', summary: '乙项目私有内容。', topic: '乙项目主题' },
+        { id: 'evt_00000000same-id', title: '乙项目资料', summary: '乙项目私有内容。', topic: '乙项目主题' },
       ])
       expect(await runtime.buildMemoryDirectory(first)).toContain('甲项目主题')
       expect(await runtime.buildMemoryDirectory(second)).not.toContain('甲项目主题')
       expect(JSON.stringify(await runtime.listTopics(second))).toContain('乙项目主题')
       expect(await runtime.expandTopic(second, firstTopics[0]!.id)).toMatchObject({ namespace: firstNamespace })
       const crossTopic = await runtime.searchEvents(second, '项目', { topicId: firstTopics[0]!.id }) as EventBatch
-      expect(eventItems(crossTopic).map(event => event.id)).toContain('same-id')
+      expect(eventItems(crossTopic).map(event => event.id)).toContain('evt_00000000same-id')
       await expect(runtime.searchEvents(second, '项目', { topicId: firstTopics[0]!.id, scope: 'current' })).rejects.toThrow('Unknown or unavailable memory topic')
 
       runtime.applyLiveDefaultSearchScope('current')
       await expect(runtime.searchEvents(second, '项目', { topicId: firstTopics[0]!.id })).rejects.toThrow('Unknown or unavailable memory topic')
       const explicitAllTopic = await runtime.searchEvents(second, '项目', { topicId: firstTopics[0]!.id, scope: 'all' }) as EventBatch
-      expect(eventItems(explicitAllTopic).map(event => event.id)).toContain('same-id')
+      expect(eventItems(explicitAllTopic).map(event => event.id)).toContain('evt_00000000same-id')
       const explicitWorkspaceTopic = await runtime.searchEvents(second, '项目', { topicId: firstTopics[0]!.id, workspace: firstNamespace }) as EventBatch
-      expect(eventItems(explicitWorkspaceTopic).map(event => event.id)).toContain('same-id')
+      expect(eventItems(explicitWorkspaceTopic).map(event => event.id)).toContain('evt_00000000same-id')
     } finally {
       await runtime.close()
       await rm(directory, { recursive: true, force: true })
@@ -360,7 +330,7 @@ describe('memory topic runtime boundaries', () => {
     try {
       const namespace = runtime.namespaceFor(session)
       const events = Array.from({ length: 65 }, (_, index) => ({
-        id: `entry-${index}`, title: `资料 ${index}`, summary: `讨论资料 ${index} 的历史选择。`,
+        id: `evt_00000000entry-${index}`, title: `资料 ${index}`, summary: `讨论资料 ${index} 的历史选择。`,
         topic: `主题 ${index} ${'有来源的资料覆盖说明'.repeat(5)}`,
       }))
       await seed(database, namespace, events)
@@ -396,7 +366,7 @@ describe('memory topic runtime boundaries', () => {
     try {
       const namespace = runtime.namespaceFor(session)
       const events = Array.from({ length: 25 }, (_, index) => ({
-        id: `topic-source-${index}`, title: `部署记录 ${index}`, summary: `部署历史记录 ${index}。`, topic: '完整部署历史',
+        id: `evt_00000000topic-source-${index}`, title: `部署记录 ${index}`, summary: `部署历史记录 ${index}。`, topic: '完整部署历史',
       }))
       const [topic] = await seed(database, namespace, events)
       const first = await runtime.searchEvents(session, '', { topicId: topic!.id, offset: 0, limit: 20 }) as TopicEventBatch
@@ -417,33 +387,50 @@ describe('memory topic runtime boundaries', () => {
     }
   })
 
-  it('exposes summary-free sections through the actual Agent expand path without full memberships', async () => {
-    const directory = await mkdtemp(join(tmpdir(), 'stratagate-topic-section-index-'));
-    const database = join(directory, 'memory.db'); const session = makeSession('topic-section-index');
-    const runtime = new StrataGateRuntime(makeConfig(database), makeModels().models);
+  it('exposes chapter sections and citations through the actual Agent expand path without model calls', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'stratagate-topic-section-index-'))
+    const database = join(directory, 'memory.db')
+    const session = makeSession('topic-section-index')
+    const runtime = new StrataGateRuntime(makeConfig(database), makeModels().models)
     try {
-      const namespace = runtime.namespaceFor(session); await seed(database, namespace, deploymentEvents.slice(0, 2), false);
-      const writer = await StrataGate.open({ database, namespace }); let topicId: string;
-      try {
-        const context = (await writer.claimNextTopicProjection())!; const sources = context.events.map(({ id }) => id);
-        topicId = (await writer.completeTopicProjection(context.jobId, { topics: [{ title: '学术背景', description: '学术资料',
-          sourceEventIds: sources, overview: [], sections: [
-            { title: '研究方向', sourceEventIds: [sources[0]!] }, { title: '教育背景', sourceEventIds: [sources[1]!] },
-          ],
-        }] })).topicIds[0]!;
-      } finally { await writer.close(); }
-      const expanded = await runtime.expandTopic(session, topicId) as { topic: {
-        overview: unknown[]; sections: Array<{ title: string; sourceEventCount: number }>; totalSections: number; omittedSections: number;
-      } };
-      expect(expanded.topic.overview).toEqual([]);
-      expect(expanded.topic.sections).toEqual([{ title: '研究方向', sourceEventCount: 1 }, { title: '教育背景', sourceEventCount: 1 }]);
-      expect(expanded.topic.totalSections).toBe(2); expect(expanded.topic.omittedSections).toBe(0);
-      expect(expanded.topic.sections.every((section) => !('sourceEventIds' in section))).toBe(true);
-      expect(estimateTokens(JSON.stringify(expanded))).toBeLessThanOrEqual(2_400);
-    } finally { await runtime.close(); await rm(directory, { recursive: true, force: true }); }
-  });
+      const namespace = runtime.namespaceFor(session)
+      await seed(database, namespace, deploymentEvents.slice(0, 2), false)
+      const [first, second] = deploymentEvents.slice(0, 2)
+      const markdown = [
+        '# 学术背景',
+        '',
+        '> 学术资料',
+        '',
+        '## 研究方向',
+        `- 研究方向记录 [${first!.id}]`,
+        '',
+        '## 教育背景',
+        `- 教育背景记录 [${second!.id}]`,
+      ].join('\n')
+      await new TopicDirectoryMdStore(database).write(namespace, { kind: 'write', content: markdown })
+      const topicId = parseTopicDirectoryMd(markdown, (await runtime.adminSnapshot(namespace))!.events).chapters[0]!.id
+      const expanded = await runtime.expandTopic(session, topicId) as {
+        navigationOnly: boolean
+        topic: {
+          title: string
+          sourceEventIds: string[]
+          sections: Array<{ title: string; citations: Array<{ eventId: string }> }>
+        }
+      }
+      expect(expanded.navigationOnly).toBe(true)
+      expect(expanded.topic.title).toBe('学术背景')
+      expect(expanded.topic.sections.map((section) => section.title)).toEqual(['研究方向', '教育背景'])
+      expect(expanded.topic.sections[0]!.citations.map((c) => c.eventId)).toEqual([first!.id])
+      expect(expanded.topic.sections[1]!.citations.map((c) => c.eventId)).toEqual([second!.id])
+      expect(expanded.topic.sections.every((section) => !('sourceEventIds' in section))).toBe(true)
+      expect(estimateTokens(JSON.stringify(expanded))).toBeLessThanOrEqual(2_400)
+    } finally {
+      await runtime.close()
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
 
-  it('bounds the whole expanded response and reports omitted overview paragraphs', async () => {
+  it('expands a multi-paragraph directory.md chapter cleanly and reports missing retired legacy topic ids', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'stratagate-topic-expanded-budget-'))
     const database = join(directory, 'memory.db')
     const session = makeSession('topic-expanded-budget')
@@ -451,34 +438,29 @@ describe('memory topic runtime boundaries', () => {
     try {
       const namespace = runtime.namespaceFor(session)
       await seed(database, namespace, [deploymentEvents[0]!], false)
-      const writer = await StrataGate.open({ database, namespace })
-      let topicId: string
-      try {
-        const context = (await writer.claimNextTopicProjection())!
-        const sourceEventIds = context.events.map(({ id }) => id)
-        const result = await writer.completeTopicProjection(context.jobId, {
-          topics: [{
-            title: '主题'.repeat(60), description: '范围'.repeat(200), sourceEventIds,
-            overview: Array.from({ length: 8 }, (_, index) => ({
-              kind: 'scope' as const, text: `${index} ${'资料覆盖'.repeat(149)}`, sourceEventIds,
-            })),
-          }],
-        })
-        topicId = result.topicIds[0]!
-      } finally { await writer.close() }
+      const markdown = [
+        '# 长期部署主题',
+        '',
+        '> 覆盖范围说明',
+        '',
+        ...Array.from({ length: 8 }, (_, index) => `## 阶段 ${index}\n- 第 ${index} 阶段资料覆盖记录 [${deploymentEvents[0]!.id}]\n`),
+      ].join('\n')
+      await new TopicDirectoryMdStore(database).write(namespace, { kind: 'write', content: markdown })
+      const topicId = parseTopicDirectoryMd(markdown, (await runtime.adminSnapshot(namespace))!.events).chapters[0]!.id
       const expanded = await runtime.expandTopic(session, topicId) as {
-        topic: { overview: unknown[]; omittedOverviewParagraphs: number }
+        navigationOnly: boolean
+        topic: { sections: Array<{ title: string }> }
       }
-      expect(estimateTokens(JSON.stringify(expanded))).toBeLessThanOrEqual(2_400)
-      expect(expanded.topic.omittedOverviewParagraphs).toBeGreaterThan(0)
-      expect(expanded.topic.overview.length + expanded.topic.omittedOverviewParagraphs).toBe(8)
+      expect(expanded.navigationOnly).toBe(true)
+      expect(expanded.topic.sections).toHaveLength(8)
+      await expect(runtime.expandTopic(session, 'topic_retired_legacy_id')).rejects.toThrow('章节不存在')
     } finally {
       await runtime.close()
       await rm(directory, { recursive: true, force: true })
     }
   })
 
-  it('hides agent-dependent topic prose even when the model claims only passive sources', async () => {
+  it('hides agent-dependent topic prose when agent memory retrieval weight is zero', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'stratagate-topic-disabled-agent-'))
     const database = join(directory, 'memory.db')
     const session = makeSession('topic-disabled-agent')
@@ -487,32 +469,36 @@ describe('memory topic runtime boundaries', () => {
       const namespace = runtime.namespaceFor(session)
       await seed(database, namespace, [deploymentEvents[0]!], false)
       const worker = await StrataGate.open({ database, namespace })
+      let agentEventId!: string
       try {
         const recorded = await worker.recordAgentEvent({
           content: '个人特别偏好海棠编辑器', category: 'preference', threadId: 'historical-source',
         })
         expect(recorded.eventId).toBeDefined()
-        const context = await worker.claimNextTopicProjection()
-        expect(context).not.toBeNull()
-        expect(context!.events.map(({ id }) => id)).toContain(recorded.eventId)
-        const sourceEventIds = ['event-pnpm']
-        await worker.completeTopicProjection(context!.jobId, {
-          topics: [{
-            title: '海棠与部署混合资料', description: '海棠编辑器偏好及部署记录。', sourceEventIds,
-            overview: [{ kind: 'history', text: '曾记录海棠偏好和 pnpm 部署。', sourceEventIds }],
-          }, {
-            title: '海棠偏好', description: '包含编辑器偏好。', sourceEventIds: [recorded.eventId!],
-            overview: [{ kind: 'history', text: '曾记录海棠编辑器偏好。', sourceEventIds: [recorded.eventId!] }],
-          }],
-        })
+        agentEventId = recorded.eventId!
       } finally { await worker.close() }
+      const markdown = [
+        '# 部署与迁移',
+        '',
+        '> 包含部署记录。',
+        '',
+        `- 曾记录海棠编辑器偏好 [${agentEventId}]`,
+        `- 历史部署采用 pnpm [${deploymentEvents[0]!.id}]`,
+        '',
+        '# 海棠偏好',
+        '',
+        '> 仅包含编辑器偏好。',
+        '',
+        `- 个人特别偏好海棠编辑器 [${agentEventId}]`,
+      ].join('\n')
+      await new TopicDirectoryMdStore(database).write(namespace, { kind: 'write', content: markdown })
       const before = adoption(await runtime.adminSnapshot(namespace))
       expect(await runtime.buildMemoryDirectory(session)).not.toContain('海棠')
       const page = await runtime.listTopics(session) as TopicPage
       expect(JSON.stringify(page)).not.toContain('海棠')
-      expect(page.topics).toEqual([expect.objectContaining({ isFallback: true, sourceEventCount: 1 })])
+      expect(page.topics).toEqual([expect.objectContaining({ title: '部署与迁移', sourceEventCount: 1 })])
       const expanded = await runtime.expandTopic(session, page.topics[0]!.id)
-      expect(expanded).toMatchObject({ topic: { sourceEventIds: ['event-pnpm'], overview: [], isFallback: true } })
+      expect(expanded).toMatchObject({ topic: { sourceEventIds: ['evt_00000000event-pnpm'] } })
       expect(JSON.stringify(expanded)).not.toContain('海棠')
       expect(adoption(await runtime.adminSnapshot(namespace))).toEqual(before)
     } finally {
@@ -521,7 +507,7 @@ describe('memory topic runtime boundaries', () => {
     }
   })
 
-  it('keeps pending and failed projections discoverable through fallback entries and ordinary Event search', async () => {
+  it('keeps Events discoverable through ordinary search without directory.md or topic projection', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'stratagate-topic-fallback-'))
     const database = join(directory, 'memory.db')
     const session = makeSession('topic-fallback')
@@ -530,18 +516,12 @@ describe('memory topic runtime boundaries', () => {
     try {
       const namespace = runtime.namespaceFor(session)
       await seed(database, namespace, [deploymentEvents[0]!], false)
-      const worker = await StrataGate.open({ database, namespace })
-      try {
-        const context = await worker.claimNextTopicProjection()
-        expect(context).not.toBeNull()
-        await worker.failTopicProjection(context!.jobId, new Error('模拟模型失败'))
-      } finally { await worker.close() }
       const before = adoption(await runtime.adminSnapshot(namespace))
       const page = await runtime.listTopics(session) as TopicPage
       expect(page.topics).toEqual([expect.objectContaining({ isFallback: true, sourceEventCount: 1 })])
       expect(await runtime.buildMemoryDirectory(session)).toContain('pnpm 部署决定')
       const batch = await runtime.searchEvents(session, 'pnpm') as EventBatch
-      expect(eventItems(batch).map(({ id }) => id)).toEqual(['event-pnpm'])
+      expect(eventItems(batch).map(({ id }) => id)).toEqual(['evt_00000000event-pnpm'])
       expect(adoption(await runtime.adminSnapshot(namespace))).toEqual(before)
       expect(topicCalls).not.toHaveBeenCalled()
     } finally {
@@ -561,10 +541,10 @@ describe('memory topic runtime boundaries', () => {
       const legacy = new DatabaseSync(database)
       try {
         // This table did not exist in the previously released schema 12.
-        legacy.exec('DROP TABLE memory_topic_state')
+        legacy.exec('DROP TABLE IF EXISTS memory_topic_state; DROP TABLE IF EXISTS dreaming_state; PRAGMA user_version = 12')
       } finally { legacy.close() }
       const before = (await runtime.adminSnapshot(namespace))!
-      expect(before.events.map(({ id }) => id)).toEqual(['event-pnpm'])
+      expect(before.events.map(({ id }) => id)).toEqual(['evt_00000000event-pnpm'])
       expect((await runtime.adminSnapshotEntries()).find((entry) => entry.namespace === namespace)?.snapshot.events)
         .toEqual(before.events)
       expect(await runtime.buildMemoryDirectory(session)).toContain('pnpm 部署决定')

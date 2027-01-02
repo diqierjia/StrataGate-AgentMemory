@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { link, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import {
   estimateTokens,
@@ -210,6 +210,7 @@ export function computeWarehouseEvents(
 export function exportLegacyTopicsToDirectoryMd(
   legacyTopics: readonly MemoryTopic[],
   visibleEvents: readonly EventCard[],
+  lossless = false,
 ): string {
   const formal = sortMemoryTopics(legacyTopics.filter((topic) => !topic.isFallback))
   if (!formal.length) return ''
@@ -228,10 +229,9 @@ export function exportLegacyTopicsToDirectoryMd(
 
     const sections = memoryTopicSections(chapter)
     if (!sections.length) {
-      const sampleRefs = chapter.sourceEventIds
-        .filter((id) => eventById.has(id))
-        .slice(0, 2)
-        .map((id) => `[${formatShortEventRef(id, index)}]`)
+      const eligible = chapter.sourceEventIds.filter((id) => eventById.has(id))
+      const sampleRefs = (lossless ? eligible : eligible.slice(0, 2))
+        .map((id) => `[${lossless ? id : formatShortEventRef(id, index)}]`)
       if (sampleRefs.length) {
         lines.push(`## 概览`)
         lines.push(`- 已归档 ${chapter.sourceEventIds.length} 条相关事件 ${sampleRefs.join(' ')}`)
@@ -243,6 +243,7 @@ export function exportLegacyTopicsToDirectoryMd(
     for (const section of sections) {
       lines.push(`## ${section.title.trim() || '相关记录'}`)
       const paragraphs = section.paragraphs.filter((part) => typeof part.text === 'string' && part.text.trim())
+      const emitted = new Set<string>()
       if (paragraphs.length > 0) {
         for (const part of paragraphs) {
           const body = part.text.trim().replace(/\r\n/g, '\n')
@@ -251,20 +252,31 @@ export function exportLegacyTopicsToDirectoryMd(
               .map((ref) => resolveEventByIdOrShortPrefix(index, ref).event?.id)
               .filter((id): id is string => Boolean(id)),
           )
-          const validIds = [...new Set(part.sourceEventIds.filter((id) => eventById.has(id) && !inlineResolvedIds.has(id)))].slice(0, 3)
-          const refs = validIds.map((id) => `[${formatShortEventRef(id, index)}]`).join(' ')
+          const ids = [...new Set(part.sourceEventIds.filter((id) => eventById.has(id) && !inlineResolvedIds.has(id)))]
+          const validIds = lossless ? ids : ids.slice(0, 3)
+          for (const id of [...inlineResolvedIds, ...validIds]) emitted.add(id)
+          const refs = validIds.map((id) => `[${lossless ? id : formatShortEventRef(id, index)}]`).join(' ')
           lines.push(refs ? `${body} ${refs}` : body)
           lines.push('')
         }
       } else {
         const validMemberIds = section.sourceEventIds.filter((id) => eventById.has(id))
-        const sampleEvents = validMemberIds.slice(-2)
+        const sampleEvents = lossless ? validMemberIds : validMemberIds.slice(-2)
         if (sampleEvents.length > 0) {
-          const refs = sampleEvents.map((id) => `[${formatShortEventRef(id, index)}]`).join(' ')
+          const refs = sampleEvents.map((id) => `[${lossless ? id : formatShortEventRef(id, index)}]`).join(' ')
           lines.push(`- 已归档 ${validMemberIds.length} 条相关记录 ${refs}`)
           lines.push('')
         }
       }
+      if (lossless && paragraphs.length > 0) {
+        const unreferenced = section.sourceEventIds.filter((id) => eventById.has(id) && !emitted.has(id))
+        if (unreferenced.length) lines.push(`- 章节关联事件 ${[...new Set(unreferenced)].map(id => `[${id}]`).join(' ')}`, '')
+      }
+    }
+    if (lossless) {
+      const assigned = new Set(sections.flatMap(section => section.sourceEventIds))
+      const unassigned = [...new Set(chapter.sourceEventIds.filter(id => eventById.has(id) && !assigned.has(id)))]
+      if (unassigned.length) lines.push('## 其他关联事件', `- ${unassigned.map(id => `[${id}]`).join(' ')}`, '')
     }
   }
 
@@ -347,16 +359,17 @@ export function filterDirectoryMdForVisibleEvents(
     segments.push({ kind: 'paragraph', lines: paraLines })
   }
 
-  const kept: RawSegment[] = []
+  type FilteredEntry = { segment: RawSegment; hidden: boolean }
+  const entries: FilteredEntry[] = []
   for (const segment of segments) {
     if (segment.kind === 'blank') {
-      kept.push(segment)
+      entries.push({ segment, hidden: false })
       continue
     }
     const text = segment.lines.join('\n')
     const refs = extractEventRefs(text)
     if (refs.length === 0) {
-      kept.push(segment)
+      entries.push({ segment, hidden: false })
       continue
     }
     let hasInvalidRef = false
@@ -372,10 +385,68 @@ export function filterDirectoryMdForVisibleEvents(
     }
     if (hasInvalidRef) {
       hiddenBlockCount++
+      entries.push({ segment, hidden: true })
       continue
     }
     for (const id of matchedIds) visibleEventIds.add(id)
-    kept.push(segment)
+    entries.push({ segment, hidden: false })
+  }
+
+  // Drop empty `#` chapters or `##` sections whose cited body blocks were all
+  // stripped due to forgotten/hidden events, while preserving hand-written
+  // headings that never referenced hidden events.
+  type SectionBucket = { entries: FilteredEntry[]; hadHidden: boolean; hasVisibleBody: boolean }
+  type ChapterBucket = {
+    isChapter: boolean
+    preamble: FilteredEntry[]
+    preambleHadHidden: boolean
+    preambleHasVisibleBody: boolean
+    sections: SectionBucket[]
+  }
+  const chapters: ChapterBucket[] = []
+  let currentChapter: ChapterBucket = { isChapter: false, preamble: [], preambleHadHidden: false, preambleHasVisibleBody: false, sections: [] }
+  let currentSection: SectionBucket | null = null
+  const isBody = (seg: RawSegment): boolean => seg.kind === 'list' || seg.kind === 'paragraph'
+
+  for (const entry of entries) {
+    const firstLine = entry.segment.lines[0] ?? ''
+    if (entry.segment.kind === 'heading' && /^#\s+/.test(firstLine)) {
+      if (currentChapter.isChapter || currentChapter.preamble.length || currentChapter.sections.length) {
+        chapters.push(currentChapter)
+      }
+      currentChapter = { isChapter: true, preamble: [entry], preambleHadHidden: entry.hidden, preambleHasVisibleBody: false, sections: [] }
+      currentSection = null
+      continue
+    }
+    if (entry.segment.kind === 'heading' && /^##\s+/.test(firstLine)) {
+      currentSection = { entries: [entry], hadHidden: entry.hidden, hasVisibleBody: false }
+      currentChapter.sections.push(currentSection)
+      continue
+    }
+    if (currentSection) {
+      currentSection.entries.push(entry)
+      if (entry.hidden) currentSection.hadHidden = true
+      else if (isBody(entry.segment)) currentSection.hasVisibleBody = true
+    } else {
+      currentChapter.preamble.push(entry)
+      if (entry.hidden) currentChapter.preambleHadHidden = true
+      else if (isBody(entry.segment)) currentChapter.preambleHasVisibleBody = true
+    }
+  }
+  if (currentChapter.isChapter || currentChapter.preamble.length || currentChapter.sections.length) {
+    chapters.push(currentChapter)
+  }
+
+  const kept: RawSegment[] = []
+  for (const chapter of chapters) {
+    const survivingSections = chapter.sections.filter((sec) => !(sec.hadHidden && !sec.hasVisibleBody))
+    const chapterHadHidden = chapter.preambleHadHidden || chapter.sections.some((sec) => sec.hadHidden)
+    const chapterHasVisibleContent = chapter.preambleHasVisibleBody || survivingSections.length > 0
+    if (chapter.isChapter && chapterHadHidden && !chapterHasVisibleContent) continue
+    for (const entry of chapter.preamble) if (!entry.hidden) kept.push(entry.segment)
+    for (const sec of survivingSections) {
+      for (const entry of sec.entries) if (!entry.hidden) kept.push(entry.segment)
+    }
   }
 
   const output = kept
@@ -616,6 +687,14 @@ export class TopicDirectoryMdStore {
     return join(this.directory(namespace), '.migrated')
   }
 
+  async hasMigratedMarker(namespace: string): Promise<boolean> {
+    if (!this.isPersistent) return this.memoryRecords.get(namespace)?.migrated === true
+    try { await stat(this.migratedMarker(namespace)); return true } catch (error) {
+      if (isMissing(error)) return false
+      throw error
+    }
+  }
+
   async readVersionSignature(namespace: string): Promise<string> {
     if (!this.isPersistent) {
       const rec = this.memoryRecords.get(namespace)
@@ -830,6 +909,7 @@ export class TopicDirectoryMdStore {
     legacyTopics: readonly MemoryTopic[],
     visibleEvents: readonly EventCard[],
     seedWatermark?: () => Promise<unknown>,
+    lossless = false,
   ): Promise<TopicDirectoryMdSnapshot> {
     const key = this.isPersistent ? this.filePath(namespace)! : `memory:${namespace}`
     return this.enqueue(key, async () => {
@@ -847,7 +927,7 @@ export class TopicDirectoryMdStore {
         await seedWatermark?.()
         return current
       }
-      const exported = exportLegacyTopicsToDirectoryMd(legacyTopics, visibleEvents)
+      const exported = exportLegacyTopicsToDirectoryMd(legacyTopics, visibleEvents, lossless)
       if (!exported) { await seedWatermark?.(); return current }
       const nowIso = new Date().toISOString()
       if (!this.isPersistent) {
@@ -859,11 +939,21 @@ export class TopicDirectoryMdStore {
         const temp = `${path}.${randomUUID()}.tmp`
         try {
           await writeFile(temp, exported, { flag: 'wx' })
-          await rename(temp, path)
+          // Publish without replacing a directory written by another process.
+          try { await link(temp, path) } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+          }
         } finally {
           await rm(temp, { force: true })
         }
-        await writeFile(this.migratedMarker(namespace), `${nowIso}\n`).catch(() => {})
+        const marker = this.migratedMarker(namespace)
+        const markerTemp = `${marker}.${randomUUID()}.tmp`
+        try {
+          await writeFile(markerTemp, `${nowIso}\n`, { flag: 'wx' })
+          try { await link(markerTemp, marker) } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+          }
+        } finally { await rm(markerTemp, { force: true }) }
       }
       this.contentCache.delete(namespace)
       const next = await this.read(namespace)
