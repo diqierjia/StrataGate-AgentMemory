@@ -2189,6 +2189,9 @@ describe('StrataGate Web client contract', () => {
     expect(JSON.stringify(profileTree)).not.toContain('两者独立，不会因旅行或临时所在地自动更改')
     expect(JSON.stringify(profileTree)).not.toContain('默认使用语言')
     expect(JSON.stringify(profileTree)).not.toContain('调整上限')
+    expect(source).toContain('.sg-memory .sg-profile-group .sg-profile-summary>.sg-profile-action{display:none}')
+    expect(source).not.toContain('.sg-memory .sg-profile-group .sg-profile-action{display:none}')
+    expect(source).toContain(':is(.sg-profile-conflict,.sg-profile-save-feedback) .sg-profile-action{display:inline-flex')
     expect(source).toContain('.sg-cap-num{color:var(--sg-muted);font-family:inherit;font-size:12px;font-variant-numeric:tabular-nums')
     expect(source).toContain('.sg-cap-num b{font:inherit;font-weight:650')
     const settings = loadSupportHelpers().SettingsPage
@@ -2295,6 +2298,8 @@ describe('StrataGate Web client contract', () => {
     let nextTimer = 0
     let mounted = false
     let reads = 0
+    let failPatch = false
+    let failReads = false
     let changes = 0
     let onVisibilityChange = () => {}
     const document = { hidden: false, addEventListener: (_name: string, listener: () => void) => { onVisibilityChange = listener }, removeEventListener: () => {} }
@@ -2323,12 +2328,14 @@ describe('StrataGate Web client contract', () => {
         if (options.method === 'PATCH') {
           const body = JSON.parse(options.body || '{}') as { field: string; value: string; expectedValue: string; expectedRevision: number }
           writes.push(body)
+          if (failPatch) throw new Error('network failure')
           if (server[body.field as keyof typeof server] !== body.expectedValue || revisions[body.field] !== body.expectedRevision) return { ok: false, status: 409, json: async () => ({ error: '该项刚刚在其他位置更新' }) }
           server = { ...server, [body.field]: body.value }
           revisions[body.field] = (revisions[body.field] || 0) + 1
           return { ok: true, json: async () => ({ field: body.field, value: body.value, modified: true, snapshot: { ...server, _revisions: { ...revisions } } }) }
         }
         reads++
+        if (failReads) throw new Error('read failed')
         return { ok: true, json: async () => ({ ...server, _revisions: { ...revisions } }) }
       },
     })
@@ -2412,6 +2419,37 @@ describe('StrataGate Web client contract', () => {
     expect(server.defaultLocation).toBe('广州天河')
     expect(server.currentCity).toBe('深圳')
     expect(server.homeCity).toBe('')
+    // A lost write response exposes the check action; it performs a fresh read.
+    deepElementProps(render()).filter((props) => props.className === 'sg-profile-action')[6]!.onClick()
+    deepElementProps(render()).find((props) => props.id === 'sg-profile-responsePreferences')!.onChange({ target: { value: 'uncertain draft' } })
+    failPatch = true
+    deepElementProps(render()).find((props) => props.className === 'sg-save-button')!.onClick()
+    await flush()
+    const check = buttonProps(render(), '检查保存结果')!
+    expect(check.disabled).toBe(false)
+    const readsBeforeCheck = reads
+    check.onClick()
+    await flush()
+    expect(reads).toBeGreaterThan(readsBeforeCheck)
+    // Cancel the uncertain draft, then save successfully while the follow-up read fails.
+    deepElementProps(render()).find((props) => props.className === 'sg-quiet-button')!.onClick()
+    await flush()
+    failPatch = false
+    deepElementProps(render()).filter((props) => props.className === 'sg-profile-action')[6]!.onClick()
+    deepElementProps(render()).find((props) => props.id === 'sg-profile-responsePreferences')!.onChange({ target: { value: 'saved with read error' } })
+    failReads = true
+    deepElementProps(render()).find((props) => props.className === 'sg-save-button')!.onClick()
+    await flush()
+    const retry = buttonProps(render(), '重新读取')!
+    expect(retry.disabled).toBe(false)
+    let stopped = false
+    const readsBeforeRetry = reads
+    failReads = false
+    retry.onClick({ stopPropagation: () => { stopped = true } })
+    await flush()
+    expect(stopped).toBe(true)
+    expect(reads).toBeGreaterThan(readsBeforeRetry)
+    expect(deepElementProps(render()).find((props) => props.id === 'sg-profile-responsePreferences')).toBeUndefined()
     document.hidden = true
     onVisibilityChange()
     expect([...timers.values()].filter((timer) => timer.delay === 5000)).toHaveLength(0)

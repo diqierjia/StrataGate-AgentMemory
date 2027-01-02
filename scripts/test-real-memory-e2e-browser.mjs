@@ -240,6 +240,70 @@ try {
 
   await inspectAndCapture('01-overview', '总览')
   await inspectAndCapture('02-profile', '常驻画像')
+  // Exercise actual profile state transitions against the disposable shadow database.
+  let failNextPatch = false
+  let failProfileReads = false
+  await page.route('**/api/stratagate/profile', async (route) => {
+    if (route.request().method() === 'PATCH' && failNextPatch) {
+      failNextPatch = false
+      return route.fulfill({ status: 504, contentType: 'application/json', body: '{"error":"gateway timeout"}' })
+    }
+    if (route.request().method() === 'GET' && failProfileReads) {
+      return route.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"read failed"}' })
+    }
+    return route.continue()
+  })
+  const assertVisibleAndFits = async (locator, label) => {
+    await locator.waitFor({ state: 'visible' })
+    const geometry = await locator.evaluate((el) => {
+      const box = el.getBoundingClientRect()
+      return { display: getComputedStyle(el).display, width: box.width, height: box.height, scrollWidth: el.scrollWidth, clientWidth: el.clientWidth }
+    })
+    assert.ok(geometry.display !== 'none' && geometry.width > 0 && geometry.height > 0 && geometry.scrollWidth <= geometry.clientWidth, `${label}: ${JSON.stringify(geometry)}`)
+  }
+  for (const theme of ['light', 'dark']) for (const width of [960, 360]) {
+    await page.setViewportSize({ width, height: 900 })
+    await page.goto(`http://127.0.0.1:${port}/?theme=${theme}`)
+    await page.getByRole('button', { name: '常驻画像', exact: true }).click()
+    const row = page.locator('.sg-profile-row').filter({ hasText: '回复方式' })
+    await row.locator('.sg-profile-value').waitFor()
+    assert.equal(await row.locator('.sg-profile-summary > .sg-profile-action').evaluate((el) => getComputedStyle(el).display), 'none')
+    await row.locator('.sg-profile-value').click()
+    await row.locator('textarea').fill(`draft ${theme} ${width}`)
+    const current = await (await page.request.get(`http://127.0.0.1:${port}/api/stratagate/profile`)).json()
+    const latest = `other ${theme} ${width}`
+    const changed = await page.request.patch(`http://127.0.0.1:${port}/api/stratagate/profile`, { data: { field: 'responsePreferences', value: latest, expectedValue: current.responsePreferences, expectedRevision: current._revisions.responsePreferences || 0 } })
+    assert.ok(changed.ok(), `concurrent profile update failed: ${changed.status()}`)
+    const conflict = row.getByRole('button', { name: '放弃草稿并载入最新内容' })
+    await assertVisibleAndFits(conflict, `conflict ${theme} ${width}`)
+    assert.equal(await page.locator('.sg-memory').evaluate((el) => el.scrollWidth <= el.clientWidth), true)
+    await conflict.click()
+    await page.waitForFunction((value) => document.querySelector('#sg-profile-responsePreferences')?.value === value, latest)
+    await row.locator('textarea').fill(`unknown ${theme} ${width}`)
+    failNextPatch = true
+    await row.getByRole('button', { name: '保存', exact: true }).click()
+    const check = row.getByRole('button', { name: '检查保存结果' })
+    await assertVisibleAndFits(check, `unknown ${theme} ${width}`)
+    await check.click()
+    await row.getByRole('button', { name: '取消编辑' }).click()
+    await row.locator('.sg-profile-value').click()
+    await row.locator('textarea').fill(`saved ${theme} ${width}`)
+    // The PATCH succeeds; the subsequent automatic GET is deliberately failed.
+    failProfileReads = true
+    await row.getByRole('button', { name: '保存', exact: true }).click()
+    const retry = row.getByRole('button', { name: '重新读取' })
+    await assertVisibleAndFits(retry, `saved read error ${theme} ${width}`)
+    failProfileReads = false
+    const read = page.waitForResponse((response) => response.request().method() === 'GET' && new URL(response.url()).pathname === '/api/stratagate/profile' && response.ok())
+    await retry.click()
+    await read
+    assert.equal(await row.locator('textarea').count(), 0, 'retry must not open the row editor')
+    assert.equal(await page.locator('.sg-memory').evaluate((el) => el.scrollWidth <= el.clientWidth), true)
+  }
+  await page.unroute('**/api/stratagate/profile')
+  await page.setViewportSize({ width: 960, height: 900 })
+  await page.goto(`http://127.0.0.1:${port}/?theme=light`)
+  await page.locator('.sg-tabs button').first().waitFor()
   await inspectAndCapture('03-session-blocks', '会话记忆')
   await inspectAndCapture('04-daily-notes', '短期记忆')
 
